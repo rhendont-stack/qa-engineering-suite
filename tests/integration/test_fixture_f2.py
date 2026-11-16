@@ -460,6 +460,10 @@ PERFORMANCE_PREFIX = ["python3", "<skill-dir>/scripts/qa.py", "--role", "verifie
 K6_SERVE = SERVE + " --preload 300"
 LOAD_LIMITS = {"max_vus": 10, "max_rps": 100, "max_duration_s": 60}
 LEG_SCRIPT = "f2-orders-listing"
+LEG_WORKLOAD = {"name": LEG_SCRIPT, "model": "closed", "vus": 5, "duration_s": 30, "think_time_s": 0.2,
+                "requests": [{"name": "list orders", "method": "GET", "path": "/orders", "headers": {"Authorization": "Bearer user-a-token"},
+                              "expect": 200, "weight": 1}],
+                "thresholds": {"http_req_duration": ["p(95)<200"], "http_req_failed": ["rate<0.01"]}}
 
 
 def performance_legs():
@@ -491,9 +495,9 @@ def performance_script(project, name, *args):
 
 
 def leg_script(project):
-    """The leg's workload from workload-model.md, written as the skill writes it, and its script from k6_script.py."""
-    text = (PERFORMANCE / "references" / "workload-model.md").read_text(encoding="utf-8")
-    block = re.search(r"^```qa-workload %s\n(.*?)\n```$" % LEG_SCRIPT, text, re.M | re.S).group(1)
+    """The leg's workload for this fixture (the shape workload-model.md documents), written as the skill writes it, and its
+    script from k6_script.py."""
+    block = json.dumps(LEG_WORKLOAD, indent=2)
     folder = project.root / ".qa" / "work" / "performance"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / (LEG_SCRIPT + ".json")).write_text(block, encoding="utf-8")

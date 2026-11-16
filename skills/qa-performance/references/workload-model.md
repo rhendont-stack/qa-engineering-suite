@@ -42,19 +42,19 @@ Durations are milliseconds; `http_req_failed` counts responses outside 200–399
 - The data volume changes the result (a listing over 10 orders and over 10,000 are different tests). Start the service with the volume the objective is about, through its own options (for example `--preload N`), and say which volume you used.
 - A run on this machine against a local copy is `simulated` for any question about the real deployment (`references/labels.md`).
 
-## The leg on fixture F2
+## A worked workload
 
-The workload the suite's own k6 leg runs on the orders API (5 users for 30 seconds, `--max-vus 5 --max-duration-s 60 --max-rps 100`), with the service started with `--preload 300`:
+A workload for a small invoicing service, in the shape `k6_script.py` takes (5 users for 30 seconds, `--max-vus 5 --max-duration-s 60 --max-rps 100`), with the service started with the data-volume option its objective names (here 300 invoices):
 
-```qa-workload f2-orders-listing
+```qa-workload invoice-listing
 {
-  "name": "f2-orders-listing",
+  "name": "invoice-listing",
   "model": "closed",
   "vus": 5,
   "duration_s": 30,
   "think_time_s": 0.2,
   "requests": [
-    {"name": "list orders", "method": "GET", "path": "/orders", "headers": {"Authorization": "Bearer user-a-token"}, "expect": 200, "weight": 1}
+    {"name": "list invoices", "method": "GET", "path": "/invoices", "headers": {"Authorization": "Bearer example-token"}, "expect": 200, "weight": 1}
   ],
   "thresholds": {
     "http_req_duration": ["p(95)<200"],

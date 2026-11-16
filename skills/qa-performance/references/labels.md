@@ -7,7 +7,7 @@ Every number in an answer about performance carries one of four labels, in the s
 | `measured` | Read from the report of a recorded run whose status is `passed` or `failed`, in an environment of class `staging` or `production` | `perf_table.py --execution EXE-…` | "p(95) 143 ms (measured, EXE-…)" |
 | `simulated` | Read from the report of a recorded run in a class below `staging` (`local`, `ci`, `ephemeral`, `shared-test`): this copy on this machine, standing in for the real deployment | `perf_table.py`, which labels it so | "p(95) 143 ms on the local copy with 300 orders (simulated, EXE-…); production may differ" |
 | `derived` | Computed from labelled numbers, with the formula | `perf_table.py`'s derived rows, or your arithmetic on rows you cite | "41.2 successful requests a second (derived: rate times one minus the error rate, EXE-…)" |
-| `estimated` | Reasoned or modelled, not observed: a count from the code, a capacity from a formula | your reading, said as such | "each listing copies the store once per order it returns, about 150 copies at 300 orders (estimated from orders_api/app.py:73-80)" |
+| `estimated` | Reasoned or modelled, not observed: a count from the code, a capacity from a formula | your reading, said as such | "each listing copies the whole store once per invoice it returns, about 150 copies at 300 invoices (estimated from billing/ledger.py:210-226)" |
 
 ## Rules
 

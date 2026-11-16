@@ -1888,12 +1888,16 @@ def test_keep_work_takes_only_plain_directory_names(world, value):
 
 SUITE_FILES = {".claude-plugin", "skills", "agents", "LICENSE"}
 ANSWER_DIRS = {"evals", "benchmark", "fixtures", "tests", "docs"}
-# Text that refers to an answer key's content or location: "answer key" with a determiner before it ("as the answer key
-# expects"), or a path to answer keys. Narrowed from the bare phrase so a format reference such as "the alerts as answer-key
-# detections" in a script's docstring, which names no key and no result, is not a hit.
-ANSWER_PHRASE = re.compile(r"(?i)\b(?:the|an|its|their|this|that|these|those|each|every|our|your)\s+answer[ -]keys?\b"
-                           r"|answer[-_ ]keys?/|\banswer_keys?\b")
+# Text that refers to an answer key's content or location, in any form: the words with or without a determiner or an
+# intervening word, or an ``answer-keys`` path with or without a trailing slash. Only the adjectival use, where the words
+# qualify a noun ("the alerts as answer-key detections" in a script's docstring, which names no key and no result), is not a hit.
+ANSWER_PHRASE = re.compile(r"(?i)(?<![a-z])answer[-_ ]?keys?(?![a-z])(?!\s+detections?\b)")
 BENCH_SCENARIOS = REPO / "benchmark" / "scenarios"
+
+
+def _seed_pattern(bench):
+    """The seed-ID pattern the benchmark refuses in a prompt, matched in any letter case."""
+    return re.compile(bench.SEED_ID.pattern, bench.SEED_ID.flags | re.IGNORECASE)
 
 
 def _answer_patterns():
@@ -1907,7 +1911,7 @@ def _answer_patterns():
         scenario = json.loads(path.read_text())
         stems |= {pathlib.PurePosixPath(scenario["fixture"]).name, scenario["answer_key"]}
     assert {"blocked-env", "rest-api"} <= stems                  # the scan is never vacuous
-    return [bench.SEED_ID, ANSWER_PHRASE] + [re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(s)) for s in sorted(stems)]
+    return [_seed_pattern(bench), ANSWER_PHRASE] + [re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(s)) for s in sorted(stems)]
 
 
 def _answer_hits(root):
@@ -1920,6 +1924,101 @@ def _answer_hits(root):
             if found:
                 hits.append((str(path.relative_to(root)), found.group(0)))
     return hits
+
+
+def answer_locations(keys_dir):
+    """Each answer-key issue's file and line range, read from every key under ``keys_dir``: ``(file, first, last)``."""
+    found = []
+    for path in sorted(pathlib.Path(keys_dir).glob("*.json")):
+        for entries in json.loads(path.read_text(encoding="utf-8")).values():
+            for entry in entries if isinstance(entries, list) else []:
+                if isinstance(entry, dict) and isinstance(entry.get("file"), str) and isinstance(entry.get("lines"), list):
+                    found.append((entry["file"], int(entry["lines"][0]), int(entry["lines"][-1])))
+    return found
+
+
+_LOCATION = re.compile(r"(?<![\w.-])((?:[\w.-]+/)*[\w.-]+):(\d+)(?:[-\u2013](\d+))?")
+
+
+def location_hits(text, locations):
+    """The ``<file>:<n>`` mentions in ``text`` (the file by its full path or its basename, the number alone or as the start of
+    an ``a-b`` range) whose line or range overlaps an answer-key issue's lines in that file."""
+    hits = []
+    for found in _LOCATION.finditer(text):
+        name, first = found.group(1), int(found.group(2))
+        last = int(found.group(3) or first)
+        for file, start, end in locations:
+            same = name == file or name.endswith("/" + file) or name == file.rsplit("/", 1)[-1]
+            if same and first <= end and last >= start:
+                hits.append(found.group(0))
+                break
+    return hits
+
+
+def _plugin_text_files():
+    """The text files a staged plugin holds, read from the work tree with the staging's own filter."""
+    harness = _harness_module()
+    files = []
+    for top in sorted(harness.PLUGIN_FILES):
+        root = REPO / top
+        paths = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
+        for path in paths:
+            parts = path.relative_to(REPO).parts
+            if not harness._kept(parts, False) or "__pycache__" in parts or path.is_symlink():
+                continue
+            raw = path.read_bytes()
+            if b"\0" not in raw:
+                files.append((str(path.relative_to(REPO)), raw.decode("utf-8", errors="replace")))
+    return files
+
+
+def test_location_hits_matches_by_path_or_basename_and_by_overlap():
+    locations = [("pkg/mod/handler.py", 40, 44), ("web/page.html", 7, 7)]
+    assert location_hits("see pkg/mod/handler.py:42", locations) == ["pkg/mod/handler.py:42"]
+    assert location_hits("at handler.py:44 and /work/web/page.html:7", locations) == ["handler.py:44", "work/web/page.html:7"]
+    assert location_hits("handler.py:30-40 and handler.py:44-60 and page.html:7-9", locations) == [
+        "handler.py:30-40", "handler.py:44-60", "page.html:7-9"]
+    assert location_hits("handler.py:45, handler.py:10-39, page.html:8, other.py:42, handler.py", locations) == []
+
+
+def test_answer_locations_reads_every_key_file_and_every_issue_with_a_range():
+    locations = answer_locations(REPO / "benchmark" / "answer-keys")
+    assert len({f for f, _a, _b in locations}) >= 8 and all(0 < a <= b for _f, a, b in locations)    # the scan is never vacuous
+
+
+def test_staged_copies_hold_no_answer_key_location():
+    """The scan of the staged plugin's text for a mention of a file and line (or a range) that an answer key lists as a seed,
+    in the plugin's own worked examples. The locations are read from ``benchmark/answer-keys`` at test time."""
+    locations = answer_locations(REPO / "benchmark" / "answer-keys")
+    files = _plugin_text_files()
+    assert any(name.startswith("skills/") and name.endswith("SKILL.md") for name, _ in files)
+    found = [(name, hit) for name, text in files for hit in location_hits(text, locations)]
+    assert found == []
+
+
+def test_answer_phrase_catches_every_listed_form():
+    """One input class each: a mention with a determiner, with none, with a word between the determiner and the words, as a
+    path with and without the trailing slash, and as an identifier; and the adjectival use, which names no key."""
+    for text in ("as the answer key expects",                 # with a determiner
+                 "compare it with answer key entries",        # no determiner
+                 "Answer-Keys list the seeds",                # no determiner, plural, hyphen, case
+                 "the hidden answer key",                     # an intervening word
+                 "an official answer-key file",               # an intervening word, hyphen
+                 "see benchmark/answer-keys/rest-api.json",   # a path with the slash
+                 "the folder benchmark/answer-keys",          # a path without the slash
+                 "answer-keys.json",                          # a path to a file of the folder
+                 "load answer_keys"):                         # an identifier
+        assert ANSWER_PHRASE.search(text), text
+    for text in ("the alerts as answer-key detections", "an answer keyboard", "no key to answer"):
+        assert not ANSWER_PHRASE.search(text), text
+
+
+def test_seed_ids_match_in_any_case():
+    seed = _answer_patterns()[0]
+    for text in ("F2-01", "f2-01", "seed F12-03 is", "see f6-02,", "(F10-01)"):
+        assert seed.search(text), text
+    for text in ("F2-001", "xf2-01", "of2-01", "F2-1", "the F2 fixture"):
+        assert not seed.search(text), text
 
 
 def _suite_case(w, **fields):

@@ -16,18 +16,18 @@ One finding per problem, each written to `.qa/work/frontend/<name>.json` with Wr
 
 ```json
 {
-  "title": "site/index.html:19: the hero image has no text alternative (WCAG 1.1.1)",
-  "description": "The img element at site/index.html:19 has no alt attribute and no other accessible name. Read from the source by the static scan, not shown in a browser.",
+  "title": "public/team.html:63: the team photo has no text alternative (WCAG 1.1.1)",
+  "description": "The img element at public/team.html:63 has no alt attribute and no other accessible name. Read from the source by the static scan, not shown in a browser.",
   "category": "accessibility",
   "severity_rationale": {"anchor": "A11Y-M1", "modifiers": []},
-  "component": {"path": "site/index.html", "criticality": "normal"},
+  "component": {"path": "public/team.html", "criticality": "normal"},
   "verification_status": "suspected",
-  "evidence": ["site/index.html:19", ".qa/work/frontend/static-ui.sarif"],
-  "reproduction_steps": ["Open site/index.html at line 19", "Load / in a browser with a screen reader and move to the image"],
+  "evidence": ["public/team.html:63", ".qa/work/frontend/static-ui.sarif"],
+  "reproduction_steps": ["Open public/team.html at line 63", "Load /team in a browser with a screen reader and move to the image"],
   "impact": "A screen reader announces the image by its file name or not at all.",
-  "probable_cause": "site/index.html:19 the img element has no alt attribute",
+  "probable_cause": "public/team.html:63 the img element has no alt attribute",
   "recommendation": "Give the image an alt text that says what it shows, or alt=\"\" if it is decorative; nothing was changed here.",
-  "refs": {"rule": "img-without-alt", "location": "site/index.html", "wcag": ["1.1.1"]}
+  "refs": {"rule": "img-without-alt", "location": "public/team.html", "wcag": ["1.1.1"]}
 }
 ```
 
