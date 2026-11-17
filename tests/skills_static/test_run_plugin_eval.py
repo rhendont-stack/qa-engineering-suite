@@ -1,9 +1,16 @@
 """Tests for tools/run_plugin_eval.py, driven by a fake ``claude`` executable (no real agent, no network, no key).
 
 Each test builds a throwaway repository holding a copy of the wrapper and of the harness it imports, plus two skills with
-``claude plugin eval`` cases, so the wrapper's ``git archive`` export is of that repository and never of this one."""
+``claude plugin eval`` cases, so the wrapper's ``git archive`` export is of that repository and never of this one.
+
+The test images are hosts whose process environments are readable as files, where the wrapper refuses every run. So the
+tests start the wrapper through ``DRIVER``, a script of their own that imports it and calls its internal entry point
+with a host check that answers False: a Python-level parameter, which no argument, environment variable or file of a
+caller reaches. ``test_plugin_eval_refuses_where_process_environments_are_files`` runs the file itself, with the real
+check."""
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import os
@@ -22,13 +29,15 @@ from helpers import REPO
 WRAPPER = REPO / "tools" / "run_plugin_eval.py"
 HARNESS = REPO / "tools" / "run_skill_eval.py"
 SECRET = "sk-test-0123456789-plugin-eval-not-a-real-key"
+MARKER = "[REDACTED:ANTHROPIC_API_KEY]"
 # Names the platform adds to a child's environment on its own: Python sets LC_CTYPE, macOS sets __CF_USER_TEXT_ENCODING.
 OS_ADDED = {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
 CLEAN = {"PATH", "HOME", "CLAUDE_CONFIG_DIR", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"}
 FORBIDDEN_FLAGS = ("--allow-tools", "--scaffold", "--publish-report", "--keep-temp", "--allow-real-servers")
 
 # The fake CLI. Its environment is the wrapper's clean one, so it reads its behaviour (MODE, COST, PASS, EXIT, HELP_OMIT,
-# RUN_ERROR, SKIPPED, SHAPE, FIFO, LEDGER_GONE) from claude.cfg beside it and appends one JSON line per call to LOG. For
+# RUN_ERROR, SKIPPED, SHAPE, FIFO, LEDGER_GONE, DROP, EXTRA, EARLY_LEAK, HANG_SECONDS, ENCODED_LEAK, DEEP, HUGE) from
+# claude.cfg beside it and appends one JSON line per call to LOG. For
 # ``plugin eval`` it records what it was given (the export's files, its manifest, the staged prompts) and writes a result
 # shaped like the real CLI's: ``runsPerCase`` comes from the case's ``runs:`` frontmatter, ``--runs`` limits the runs
 # made, and ``casesPassed`` counts every case, as the real CLI does under ``--threshold 0``.
@@ -64,16 +73,23 @@ FAKE = textwrap.dedent('''\
     manifest = os.path.join(root, ".claude-plugin", "plugin.json")
     prompts = {}
     for name in sorted(os.listdir(eval_dir)):
-        if os.path.isfile(os.path.join(eval_dir, name, "prompt.md")) and fnmatch.fnmatchcase(name, opt("--case") or "*"):
+        chosen = fnmatch.fnmatchcase(name, opt("--case") or "*") or name == cfg.get("EXTRA")   # EXTRA: one more case
+        if os.path.isfile(os.path.join(eval_dir, name, "prompt.md")) and chosen:
             prompts[name] = open(os.path.join(eval_dir, name, "prompt.md")).read()
+    key = os.environ.get("ANTHROPIC_API_KEY", "")
+    if cfg.get("EARLY_LEAK"):                           # the key in a file under the output dir before the run hangs
+        os.makedirs(opt("--output-dir"), exist_ok=True)
+        with open(os.path.join(opt("--output-dir"), "early.txt"), "w") as fh:
+            fh.write("early " + key + "\\n")
     log({"argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "files": files, "prompts": prompts,
          "manifest": open(manifest).read() if os.path.exists(manifest) else None})
     if mode == "hang":
-        time.sleep(60)
-    key = os.environ.get("ANTHROPIC_API_KEY", "")
+        time.sleep(float(cfg.get("HANG_SECONDS", 60)))
     runs = int(opt("--runs") or 3)
     cases = []
     for name, prompt in prompts.items():
+        if name == cfg.get("DROP"):                         # a case the run was asked for that the result leaves out
+            continue
         found = re.search(r"(?m)^runs: (\\d+)$", prompt)
         per_case = 3 if mode == "runs3" or not found else int(found.group(1))
         passed = cfg.get("PASS", {}).get(name, True)
@@ -110,11 +126,22 @@ FAKE = textwrap.dedent('''\
         report = "<html>%s %s %s</html>" % (base64.b64encode(b"x" + raw).decode(), raw.hex(), raw.hex().upper())
         print("stdout has " + key)
         print("stderr has " + base64.urlsafe_b64encode(b"yz" + raw + b"!").decode(), file=sys.stderr)
+    if cfg.get("ENCODED_LEAK"):         # CLI text holding a non-ASCII character next to key-form characters
+        hexed = key.encode().hex()
+        doc["partialReason"] = doc["claudeVersion"] = chr(int(hexed[:4], 16)) + hexed[4:]
+    body = json.dumps(doc)
+    if cfg.get("DEEP"):                 # a value nested DEEP levels deep where the wrapper copies the result's values
+        doc["partialReason"] = "@DEEP@"
+        doc["cases"][0]["arms"]["with"][0]["graders"][0]["explanation"] = "@DEEP@"
+        body = json.dumps(doc).replace('"@DEEP@"', "[" * cfg["DEEP"] + "]" * cfg["DEEP"])
+    if cfg.get("HUGE"):                 # amounts too large for a float, an integer and a float
+        doc["costUsd"], doc["durationSeconds"] = "@HUGE-INT@", "@HUGE-FLOAT@"
+        body = json.dumps(doc).replace('"@HUGE-INT@"', "1" + "0" * 400).replace('"@HUGE-FLOAT@"', "1e306")
     os.makedirs(opt("--output-dir"), exist_ok=True)
     if mode != "noresult":
         for path in (opt("--json"), os.path.join(opt("--output-dir"), "aggregate-result.json")):
             with open(path, "w") as fh:
-                json.dump(doc, fh)
+                fh.write(body)
         with open(os.path.join(opt("--output-dir"), "report.html"), "w") as fh:
             fh.write(report)
         if mode == "leak":
@@ -128,6 +155,17 @@ FAKE = textwrap.dedent('''\
         os.rename(cfg["LEDGER_GONE"], cfg["LEDGER_GONE"] + ".moved")
         os.mkdir(cfg["LEDGER_GONE"])
     sys.exit(int(cfg.get("EXIT", 0)))
+''')
+
+# The tests' own launcher: the wrapper's internal entry point with a host check that answers False (see the docstring).
+DRIVER = textwrap.dedent('''\
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location("run_plugin_eval_under_test", sys.argv[1])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    sys.exit(module._main(sys.argv[2:], lambda: False))
 ''')
 
 
@@ -195,13 +233,14 @@ def suite(tmp_path):
     exe.chmod(0o755)
     for name in ("home", "tmp"):
         (tmp_path / name).mkdir()
+    (tmp_path / "driver.py").write_text(DRIVER)
 
     class Suite:
         pass
 
     s = Suite()
     s.root, s.repo, s.bin, s.log = tmp_path, repo, bin_dir, tmp_path / "fake.log"
-    s.wrapper = repo / "tools" / "run_plugin_eval.py"
+    s.wrapper, s.driver = repo / "tools" / "run_plugin_eval.py", tmp_path / "driver.py"
     s.ledger = tmp_path / "ledger" / "m5a-costs.jsonl"
     s.home, s.tmp = tmp_path / "home", tmp_path / "tmp"
     s.base = _git(repo, "rev-parse", "HEAD")
@@ -214,14 +253,20 @@ def set_fake(s, **cfg):
     (s.bin / "claude.cfg").write_text(json.dumps(cfg))
 
 
-def start(s, *extra, budget="5", runs="1", case="trigger-*", out=None, env=None, skill="qa-demo", **cfg):
-    """Starts the wrapper with a minimal caller environment; ``env`` adds (or, with None, removes) variables."""
+def start(s, *extra, budget="5", runs="1", case="trigger-*", out=None, env=None, skill="qa-demo", stage="test-stage",
+          stage_cap="10", real_host=False, hangup=None, **cfg):
+    """Starts the wrapper with a minimal caller environment; ``env`` adds (or, with None, removes) variables. It runs
+    through ``DRIVER`` (host check False); ``real_host`` runs the file itself, as a caller does. A ``stage`` or
+    ``stage_cap`` of None leaves that flag out; ``hangup`` sets the child's SIGHUP disposition before it starts."""
     set_fake(s, **cfg)
     s.count += 1
     s.out = out or s.repo / ".superpowers" / "runs" / str(s.count)
-    argv = [sys.executable, "-I", str(s.wrapper), "--skill", skill, "--runs", runs, "--model", "test-model",
-            "--budget-usd", budget, "--ledger", str(s.ledger), "--out", str(s.out)] + (["--case", case] if case else []) \
-        + list(extra)
+    flags = ["--skill", skill, "--runs", runs, "--model", "test-model", "--budget-usd", budget,
+             "--ledger", str(s.ledger), "--out", str(s.out)]
+    flags += ["--stage", stage] if stage is not None else []
+    flags += ["--stage-cap-usd", stage_cap] if stage_cap is not None else []
+    flags += (["--case", case] if case else []) + list(extra)
+    entry = [str(s.wrapper)] if real_host else [str(s.driver), str(s.wrapper)]
     environ = {"PATH": str(s.bin) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(s.home),
                "TMPDIR": str(s.tmp), "ANTHROPIC_API_KEY": SECRET}
     for k, v in (env or {}).items():
@@ -229,7 +274,9 @@ def start(s, *extra, budget="5", runs="1", case="trigger-*", out=None, env=None,
             environ.pop(k, None)
         else:
             environ[k] = v
-    return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environ)
+    preexec = (lambda: signal.signal(signal.SIGHUP, hangup)) if hangup is not None else None
+    return subprocess.Popen([sys.executable, "-I"] + entry + flags, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, env=environ, preexec_fn=preexec)
 
 
 def run(s, *extra, **kw):
@@ -265,6 +312,24 @@ def assert_no_key_saved(s, r):
     blobs += [p.read_bytes() for p in s.ledger.parent.rglob("*") if p.is_file()]
     for form in key_forms():
         assert not [b for b in blobs if form in b], form
+
+
+def load_wrapper(name="run_plugin_eval_in_process"):
+    spec = importlib.util.spec_from_file_location(name, str(WRAPPER))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def max_cost(call):
+    return call["argv"][call["argv"].index("--max-cost-usd") + 1]
+
+
+def wait_for_eval(s, proc):
+    deadline = time.time() + 60
+    while not eval_calls(s) and time.time() < deadline and proc.poll() is None:
+        time.sleep(0.1)
+    assert eval_calls(s), "the fake CLI never started"
 
 
 def test_plugin_eval_refuses_tool_grants_and_redacts_the_key(suite):
@@ -400,7 +465,7 @@ def test_plugin_eval_passes_no_publish_and_the_remaining_budget(suite):
     assert end["engine"] == "claude plugin eval" and end["skill"] == "qa-demo" and end["case_id"] == "plugin-eval:qa-demo"
     assert end["cases"] == ["trigger-en-01", "trigger-en-02"] and end["runs"] == 2 and end["exit_code"] == 0
     assert end["partial"] is False and end["cost_usd"] == 0.42 and end["cost_unknown"] is False
-    assert end["duration_ms"] == 12000 and end["status"] == "ok"
+    assert end["duration_ms"] == 12000 and end["status"] == "ok" and end["stage"] == "test-stage"
 
     assert run(suite, "--judge-model", "judge-x").returncode == 0
     argv = eval_calls(suite)[1]["argv"]
@@ -558,6 +623,10 @@ def test_plugin_eval_refuses_bad_arguments_before_anything_runs(suite):
     assert run(suite, skill="qa-missing").returncode == 2
     assert run(suite, runs="0").returncode == 2
     assert run(suite, budget="0").returncode == 2
+    for stage, cap in ((None, "10"), ("s", None), ("s", "0"), ("s", "-1"), ("s", "nan"), ("s", "inf"), ("a b", "10"),
+                       ("", "10"), ("x" * 65, "10"), ("../s", "10")):
+        r = run(suite, stage=stage, stage_cap=cap)
+        assert r.returncode == 2 and "--stage" in r.stderr, (stage, cap, r.stderr)
     assert run(suite, case="a/b").returncode == 2
     assert run(suite, case="no-such-case-*").returncode == 2
     assert run(suite, "--commit", "no-such-rev").returncode == 2
@@ -576,3 +645,258 @@ def test_plugin_eval_refuses_bad_arguments_before_anything_runs(suite):
     assert not (elsewhere / "run").exists() and not (suite.repo / "skills" / "run").exists()
     assert not (suite.repo / "skills" / "qa-demo" / "evals" / "run").exists()
     assert eval_calls(suite) == [] and not suite.ledger.exists()
+
+
+# -- review findings closed before the next paid plugin-eval run (milestone 5a's ledger and final review) -------------
+
+def test_plugin_eval_refuses_a_grant_it_cannot_read(suite):
+    """L187: a line that names the grant key in a form the grant check does not parse refuses the run
+    (unreadable_grant), in a case the glob does not select, in prompt.md's frontmatter or in case.yaml. Input classes:
+    other YAML key forms (quoted, explicit, tagged, written with an escape, split over an escaped line break, inside a
+    list item or a flow mapping) and a leading byte-order mark. Every form grants read-only tools only: the refusal is
+    for a grant that cannot be read, not for what it grants."""
+    plain = "allowed_tools: [Skill, Read]"
+    good = _case_files("qa-demo", "x", "p", "[Skill, Read]")["x/prompt.md"]
+    case_yaml = 'schema_version: "1.1"\nname: trigger-en-02\n'
+    forms = {
+        "prompt.md": {"a double-quoted key": '"allowed_tools": [Skill, Read]',
+                      "a single-quoted key": "'allowed_tools': [Skill, Read]",
+                      "an explicit key": "? allowed_tools\n: [Skill, Read]",
+                      "a tagged key": "!!str allowed_tools: [Skill, Read]",
+                      "a key written with an escape": '"allowed\\x5ftools": [Skill, Read]',
+                      "a key split over an escaped line break": '? "allowed\\\n  _tools"\n: [Skill, Read]',
+                      "a key inside a list item": "extra:\n  - allowed_tools: [Skill, Read]",
+                      "a key inside a flow mapping": "extra: {allowed_tools: [Skill, Read]}",
+                      "a byte-order mark before the key": "﻿" + plain},
+        "case.yaml": {"a leading byte-order mark": "﻿" + plain + "\n" + case_yaml,
+                      "a quoted key under execution": case_yaml + 'execution:\n  "allowed_tools": [Read]\n'},
+    }
+    case = suite.repo / "skills/qa-demo/evals/plugin/trigger-en-02"
+    for name, shown in forms.items():
+        for label, form in shown.items():
+            files = {"prompt.md": good, "case.yaml": case_yaml}
+            files[name] = good.replace(plain, form) if name == "prompt.md" else form
+            for file, text in files.items():
+                (case / file).write_bytes(text.encode("utf-8"))
+            r = run(suite, "--commit", commit(suite, {}, label), case="trigger-en-01")
+            assert r.returncode == 3, (label, r.stdout, r.stderr)
+            assert json.loads(r.stdout)["status"] == "unreadable_grant", (label, r.stdout)
+            assert "trigger-en-02/%s: unreadable_grant:" % name in r.stderr, (label, r.stderr)
+    assert eval_calls(suite) == [] and not suite.ledger.exists()
+    (case / "prompt.md").write_text(good)
+    (case / "case.yaml").write_text(case_yaml)
+    assert run(suite, "--commit", commit(suite, {}, "clean"), case="trigger-en-01").returncode == 0
+
+
+def test_plugin_eval_refuses_symlinked_case_files(suite):
+    """L175: a symbolic link anywhere in the eval directory refuses the run, in a case the glob does not select: a
+    linked prompt.md, case.yaml or grader file, a linked case directory, and a link that leads out of the eval
+    directory."""
+    base = suite.repo / "skills/qa-demo/evals/plugin"
+    forms = {"a linked prompt.md": ("trigger-en-02/prompt.md", "../trigger-en-01/prompt.md"),
+             "a linked case.yaml": ("trigger-en-02/case.yaml", "../trigger-en-01/case.yaml"),
+             "a linked grader": ("trigger-en-02/graders/01-loads-qa-demo.md",
+                                 "../../trigger-en-01/graders/01-loads-qa-demo.md"),
+             "a linked case directory": ("trigger-en-03", "trigger-en-01"),
+             "a link out of the eval directory": ("trigger-en-02/prompt.md", "../../../SKILL.md")}
+    for label, (rel, target) in forms.items():
+        path = base / rel
+        kept = path.read_bytes() if path.exists() else None
+        if kept is not None:
+            path.unlink()
+        path.symlink_to(target)
+        r = run(suite, "--commit", commit(suite, {}, label), case="trigger-en-01")
+        assert r.returncode == 3, (label, r.stdout, r.stderr)
+        assert "symbolic link" in r.stderr and rel in r.stderr, (label, r.stderr)
+        path.unlink()
+        if kept is not None:
+            path.write_bytes(kept)
+        commit(suite, {}, "restore: " + label)
+    assert eval_calls(suite) == [] and not suite.ledger.exists()
+    assert run(suite, case="trigger-en-01").returncode == 0
+
+
+def test_plugin_eval_flags_a_selected_case_missing_from_the_result(suite):
+    """L176: a case the wrapper selected that the CLI's result leaves out is named in the end line's runs_mismatch, and
+    so is a result case the wrapper did not select (the end line's cases and the projection come from its selection);
+    either makes the run not ok."""
+    module = load_wrapper()
+    shown = [{"name": "a", "runs_per_case": 1, "runs": [{}]}, {"name": 7, "runs_per_case": 1, "runs": [{}]}]
+    assert module.runs_differ(shown, 1, ["a", "b"]) == ["b", "cases[1]"]
+    r = run(suite, DROP="trigger-en-02")
+    end = ledger(suite)[-1]
+    assert r.returncode == 1 and end["status"] == "runs_mismatch" and end["runs_mismatch"] == ["trigger-en-02"]
+    assert end["cases"] == ["trigger-en-01", "trigger-en-02"] and end["cost_usd"] == 0.42
+    assert json.loads(r.stdout)["status"] == "runs_mismatch"
+    r = run(suite, EXTRA="near-en-01")
+    end = ledger(suite)[-1]
+    assert r.returncode == 1 and end["status"] == "runs_mismatch" and end["runs_mismatch"] == ["near-en-01"]
+    assert run(suite).returncode == 0 and ledger(suite)[-1]["runs_mismatch"] == []
+
+
+def test_plugin_eval_end_line_and_failure_print_are_redacted_after_encoding(suite):
+    """L183. Input class: CLI text that the end line copies, holding a non-ASCII character next to key-form characters,
+    so that a key form shows only once the line is encoded. The ledger's end line, its copy in costs.jsonl,
+    summary.json and the record printed when the ledger cannot be written hold no form of the key, and each still
+    parses as JSON."""
+    r = run(suite, ENCODED_LEAK=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    end = ledger(suite)[-1]
+    assert end["event"] == "end" and end["partial_reason"] == MARKER and end["claude_version"] == MARKER
+    assert [json.loads(line) for line in (suite.out / "costs.jsonl").read_text().splitlines()] == [end]
+    assert json.loads((suite.out / "summary.json").read_text())["status"] == "ok"
+    assert_no_key_saved(suite, r)
+    r = run(suite, ENCODED_LEAK=True, LEDGER_GONE=str(suite.ledger))
+    assert r.returncode == 1 and "LEDGER WRITE FAILED" in r.stderr, r.stderr
+    printed = r.stderr.split("the record follows so the spend is not lost:\n", 1)[1].splitlines()[0]
+    assert json.loads(printed)["partial_reason"] == MARKER
+    assert_no_key_saved(suite, r)
+
+
+@pytest.mark.parametrize("shape", ["deep-600", "deep-5000", "deep-200000", "huge", "raising"])
+def test_plugin_eval_deep_or_huge_values_still_write_the_end_line(suite, tmp_path, monkeypatch, shape):
+    """L184, L188: whatever the CLI's result holds, a paid run's end line is written and parses, and the scan still
+    runs. Input classes: a value nested deeper than a recursive copy or a JSON reader allows (in text the end line
+    copies and in a grader's result), amounts too large for a float (an integer and a float), and, in process, any
+    error raised while the record is built."""
+    if shape == "raising":
+        module = load_wrapper()
+
+        def broken(_doc):
+            raise RuntimeError("an unforeseen value")
+
+        monkeypatch.setattr(module, "verdicts", broken)
+        out = tmp_path / "out"
+        out.mkdir()
+        (out / "result.json").write_text(json.dumps({"costUsd": 0.42, "cases": []}))
+        books = module.Ledger(tmp_path / "books" / "costs.jsonl")
+        args = argparse.Namespace(model="m", judge_model="j", skill="qa-demo", case=None, runs=1, stage="s",
+                                  stage_cap_usd=1.0)
+        outcome = {"interrupted": False, "timed_out": False, "exit_code": 0, "stdout": "", "stderr": "", "swept": [],
+                   "sweeper_blind": False, "wall_ms": 5}
+        staged = {"eval_dir": "plugin-evals/qa-demo", "evals_removed": 2, "manifest_written": True}
+        written = module._record(args, SECRET, tmp_path, "0" * 40, staged, ["trigger-en-01"], out, books, "rid",
+                                 "plugin-eval:qa-demo", ["claude", "plugin", "eval"], outcome, 0.1)
+        end = json.loads(books.path.read_text())
+        assert written[0] == "failed" and end["event"] == "end" and end["run_id"] == "rid" and end["stage"] == "s"
+        assert end["cost_unknown"] is True and end["cost_usd"] is None and end["record_error"] == "RuntimeError"
+        return
+    r = run(suite, MODE="leak", **({"HUGE": True} if shape == "huge" else {"DEEP": int(shape.split("-")[1])}))
+    assert "Traceback" not in r.stderr, r.stderr
+    start_line, end = ledger(suite)
+    assert end["event"] == "end" and end["run_id"] == start_line["run_id"] and end["stage"] == "test-stage"
+    assert "record_error" not in end            # each value is handled where it is read, not by the last resort
+    assert_no_key_saved(suite, r)
+    if shape == "huge":
+        assert r.returncode == 1 and end["status"] == "failed" and end["cost_unknown"] is True
+        assert end["cost_usd"] is None and end["duration_ms"] is None
+        assert run(suite).returncode == 3                   # an unknown cost refuses every later run
+    elif end["cost_unknown"]:                   # the JSON reader gave up on the nesting: an unreadable result
+        assert shape != "deep-600" and r.returncode == 1 and end["status"] == "failed"
+    else:                                       # read, then copied only down to a fixed depth
+        assert load_wrapper().DEEPER in json.dumps(end["partial_reason"])
+        assert load_wrapper().DEEPER in (suite.out / "summary.json").read_text()
+
+
+def test_plugin_eval_sighup_writes_the_end_line_and_scans(suite):
+    """L189: a hang-up while the CLI runs ends the run as a termination does: the end line (interrupted, unknown cost),
+    the scan of the output directory (here a file the CLI wrote the key into before it hung) and a non-zero exit. A
+    hang-up the caller set to be ignored stays ignored, and the run goes on."""
+    proc = start(suite, MODE="hang", EARLY_LEAK=True, hangup=signal.SIG_DFL)
+    wait_for_eval(suite, proc)
+    proc.send_signal(signal.SIGHUP)
+    out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 1, (proc.returncode, out, err)
+    start_line, end = ledger(suite)
+    assert end["run_id"] == start_line["run_id"] and end["status"] == "interrupted" and end["cost_unknown"] is True
+    assert (suite.out / "results" / "early.txt").read_bytes() == ("early %s\n" % MARKER).encode("ascii")
+    blobs = [p.read_bytes() for p in suite.out.rglob("*") if p.is_file()] + [out.encode(), err.encode()]
+    blobs += [p.read_bytes() for p in suite.ledger.parent.rglob("*") if p.is_file()]
+    for form in key_forms():
+        assert not [b for b in blobs if form in b], form
+
+    suite.ledger = suite.root / "ledger-2" / "costs.jsonl"
+    proc = start(suite, MODE="hang", HANG_SECONDS=3, hangup=signal.SIG_IGN)
+    wait_for_eval(suite, proc)
+    proc.send_signal(signal.SIGHUP)
+    out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 0, (proc.returncode, out, err)
+    assert ledger(suite)[-1]["status"] == "ok"
+
+
+def test_plugin_eval_stage_cap_refuses_a_projection_over_the_cap(suite):
+    """m4: what the stage has spent (its end lines in the ledger) plus the run's projection (each selected case's worst
+    cost by kind, times --runs) must not pass --stage-cap-usd, and the CLI's --max-cost-usd is the smaller of the
+    ledger's remainder and the stage's. A case of a kind with no worst cost cannot be projected, which refuses the run
+    too."""
+    module = load_wrapper()
+    assert module.CASE_WORST_USD == {"trigger": 0.10, "near": 0.10, "boundary": 0.20}
+    cases = [pathlib.Path("plugin-evals/x/trigger-en-01"), pathlib.Path("near-es-02"), pathlib.Path("boundary-host")]
+    assert module.projection(cases, 3) == 1.2 and module.projection(cases[:1], 1) == 0.1
+
+    r = run(suite, stage="s1", stage_cap="0.19", COST="0.15")          # two trigger cases, one run each: 0.20
+    assert r.returncode == 3 and json.loads(r.stdout)["status"] == "stage_cap_reached", r.stdout + r.stderr
+    assert "stage_cap_reached" in r.stderr and eval_calls(suite) == [] and ledger(suite) == []
+    assert run(suite, stage="s1", stage_cap="0.2", COST="0.15").returncode == 0
+    assert max_cost(eval_calls(suite)[-1]) == "0.2000" and ledger(suite)[-1]["stage"] == "s1"
+    assert run(suite, stage="s1", stage_cap="0.5", COST="0.15").returncode == 0          # 0.15 spent in s1
+    assert max_cost(eval_calls(suite)[-1]) == "0.3500"
+    r = run(suite, stage="s1", stage_cap="0.49", COST="0.15")          # 0.30 spent and 0.20 projected
+    assert r.returncode == 3 and json.loads(r.stdout)["status"] == "stage_cap_reached" and len(eval_calls(suite)) == 2
+    assert run(suite, stage="s2", stage_cap="0.49", COST="0.15").returncode == 0         # s1's spend does not count
+    assert max_cost(eval_calls(suite)[-1]) == "0.4900"
+    assert run(suite, stage="s3", stage_cap="9", budget="0.6", COST="0.15").returncode == 0   # 0.45 of 0.60 spent
+    assert max_cost(eval_calls(suite)[-1]) == "0.1500"
+
+    boundary = {"skills/qa-demo/evals/plugin/" + k: v for k, v in _case_files("qa-demo", "boundary-host", "B.").items()}
+    rev = commit(suite, boundary)                       # every kind: four cases, two runs each, 2 x 0.50
+    r = run(suite, "--commit", rev, stage="s4", stage_cap="0.99", runs="2", case=None)
+    assert r.returncode == 3 and json.loads(r.stdout)["status"] == "stage_cap_reached"
+    assert run(suite, "--commit", rev, stage="s4", stage_cap="1", runs="2", case=None).returncode == 0
+    assert max_cost(eval_calls(suite)[-1]) == "1.0000"
+    other = {"skills/qa-demo/evals/plugin/" + k: v for k, v in _case_files("qa-demo", "other-en-01", "O.").items()}
+    r = run(suite, "--commit", commit(suite, other), stage="s5", case=None)
+    assert r.returncode == 3 and json.loads(r.stdout)["status"] == "stage_cap_reached" and "other-en-01" in r.stderr
+    assert len(eval_calls(suite)) == 5
+
+
+def test_plugin_eval_unknown_stage_spend_refuses(suite):
+    """m4: an end line of the stage whose cost is unknown makes the stage's spend unknown, which refuses the run
+    (stage_cap_reached) before anything is paid; another stage's lines and start lines do not count toward it."""
+    module = load_wrapper()
+    end = {"event": "end", "run_id": "a", "stage": "s", "cost_usd": 0.1, "cost_unknown": False}
+    assert module.stage_spend([end, dict(end, run_id="b", cost_usd=0.2)], "s") == 0.3
+    for unknown in ({"cost_unknown": True}, {"cost_usd": None}, {"cost_usd": "0.1"}, {"cost_usd": -1},
+                    {"cost_usd": float("nan")}, {"cost_usd": True}):
+        assert module.stage_spend([end, dict(end, run_id="b", **unknown)], "s") is None, unknown
+        assert module.stage_spend([end, dict(end, run_id="b", stage="other", **unknown)], "s") == 0.1, unknown
+    assert module.stage_spend([{"event": "start", "run_id": "c", "stage": "s"}], "s") == 0.0
+
+    suite.ledger.parent.mkdir()
+    lines = [{"event": "start", "run_id": "a", "timestamp": "t"}, dict(end, cost_usd=None, cost_unknown=True)]
+    suite.ledger.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    r = run(suite, stage="s")
+    assert r.returncode == 3 and json.loads(r.stdout)["status"] == "stage_cap_reached", r.stdout + r.stderr
+    assert "unknown" in r.stderr
+    with suite.ledger.open("a") as fh:          # a later end line of the same run does not hide the unknown one
+        fh.write(json.dumps(end) + "\n")
+    r = run(suite, stage="s")
+    assert r.returncode == 3 and json.loads(r.stdout)["status"] == "stage_cap_reached", r.stdout + r.stderr
+    assert eval_calls(suite) == []
+
+
+def test_plugin_eval_refuses_where_process_environments_are_files(suite):
+    """m5: the wrapper run as a caller runs it, with the only host check its command line has. On a host whose process
+    environments are readable as files (procfs class; the Linux test images are such hosts) it refuses before anything
+    is exported: no CLI call (not even the help probe), no ledger line, no output directory and no scratch copy."""
+    exposed = load_wrapper().environ_exposed()
+    assert exposed or not sys.platform.startswith("linux")
+    r = run(suite, real_host=True)
+    if not exposed:                                     # a host with no such filesystem runs as usual
+        assert r.returncode == 0, r.stdout + r.stderr
+        return
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert json.loads(r.stdout)["status"] == "key_reachable_by_read_tools"
+    assert "key_reachable_by_read_tools" in r.stderr
+    assert calls(suite) == [] and not suite.ledger.exists() and not suite.out.exists()
+    assert list(suite.tmp.iterdir()) == []
