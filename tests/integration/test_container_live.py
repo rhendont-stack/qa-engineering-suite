@@ -293,8 +293,8 @@ PLAYWRIGHT = next(image for name, image in CATALOG if name == "playwright")
 CHROME = ("/ms-playwright/chromium-1255/chrome-linux64/chrome --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage "
           "--window-size=320,200")
 # Chromium in the pinned playwright image writes two screenshots; beside them, a file under a .png name that is not a PNG
-# (a copy of the image's os-release: the guard denies a redirect onto a project path, not a copy) and a link to one of the
-# screenshots. The junit report makes the run's own result structured.
+# (a copy of a file the image holds) and a link to one of the screenshots. The junit report makes the run's own result
+# structured.
 SHOTS = ("mkdir shots\n"
          "%s --screenshot=/work/shots/one.png 'data:text/html,<p>one</p>'\n"
          "%s --screenshot=/work/shots/two.png 'data:text/html,<p>two</p>'\n"
