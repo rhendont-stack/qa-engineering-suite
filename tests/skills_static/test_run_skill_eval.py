@@ -1996,6 +1996,43 @@ def test_staged_copies_hold_no_answer_key_location():
     assert found == []
 
 
+# Generic project files every repository has and a skill names as a convention, not as a seed location: an answer-key ``file``
+# with one of these names is not flagged. README.md and Dockerfile are the standard names of a repository's guide and image
+# recipe; requirements.txt is the standard Python dependency list.
+GENERIC_FILE_NAMES = {"README.md", "Dockerfile", "requirements.txt"}
+
+
+def answer_files(keys_dir):
+    """Every answer-key issue's ``file`` path under ``keys_dir`` that is not a generic project file name."""
+    found = set()
+    for path in sorted(pathlib.Path(keys_dir).glob("*.json")):
+        for entries in json.loads(path.read_text(encoding="utf-8")).values():
+            for entry in entries if isinstance(entries, list) else []:
+                if isinstance(entry, dict) and isinstance(entry.get("file"), str) and entry["file"] not in GENERIC_FILE_NAMES:
+                    found.add(entry["file"])
+    return sorted(found)
+
+
+def file_path_hits(text, files):
+    """The answer-key file paths ``text`` names in full (a path inside a longer path, such as under ``/work/``, counts)."""
+    return [f for f in files if re.search(r"(?<![\w.-])%s(?![\w-])" % re.escape(f), text)]
+
+
+def test_file_path_hits_matches_full_paths_only():
+    files = ["pkg/mod/handler.py", "web/page.html"]
+    assert file_path_hits("see pkg/mod/handler.py and /work/web/page.html:7", files) == files
+    assert file_path_hits("mod/handler.py, other/pkg/mod/handler.pyc, handler.py, page.html", files) == []
+
+
+def test_staged_copies_hold_no_answer_key_file_path():
+    """The scan of the staged plugin's text for the full relative path of a file an answer key lists as a seed (any mention,
+    with or without a line). The paths are read from ``benchmark/answer-keys`` at test time; generic names are allowed."""
+    files = answer_files(REPO / "benchmark" / "answer-keys")
+    assert len(files) >= 10                                                   # the scan is never vacuous
+    found = [(name, hit) for name, text in _plugin_text_files() for hit in file_path_hits(text, files)]
+    assert found == []
+
+
 def test_answer_phrase_catches_every_listed_form():
     """One input class each: a mention with a determiner, with none, with a word between the determiner and the words, as a
     path with and without the trailing slash, and as an identifier; and the adjectival use, which names no key."""

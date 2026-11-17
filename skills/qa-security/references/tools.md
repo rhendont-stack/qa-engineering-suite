@@ -114,7 +114,7 @@ Active (write the plan first: `python3 <skill-dir>/scripts/run_inputs.py --kind 
 python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-security run --container ghcr.io/zaproxy/zaproxy@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af --service python@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 --service-run '<serve>' --service-user 65534:65534 --category security --timeout 1500 --input .qa/work/security/zap-active.yaml --report 'sarif:{evidence}/zap.json' --shell -- 'sleep 3; QA_TARGET=http://127.0.0.1:8000 zap.sh -cmd -notel -autorun /work/.qa-input/security/zap-active.yaml'
 ```
 
-- `<serve>` starts the application on `127.0.0.1:8000` from the copy at `/work`, in the foreground, for example `cd /work && exec python3 lab/app.py --host 127.0.0.1 --port 8000`. It runs in the service container as an unprivileged user and shares only loopback with ZAP. The project's code never runs on this machine.
+- `<serve>` starts the application on `127.0.0.1:8000` from the copy at `/work`, in the foreground, for example `cd /work && exec python3 portal/main.py --host 127.0.0.1 --port 8000`. It runs in the service container as an unprivileged user and shares only loopback with ZAP. The project's code never runs on this machine.
 - The report job writes `/qa-evidence/zap.json`, which is SARIF. A ZAP rule names its CWE through a relationship; `sarif_triage.py` reads it. An alert's location is a URL (`GET http://127.0.0.1:8000/…`), so the finding's component is the endpoint.
 - ZAP exits nonzero when its plan has errors (`failOnError`); the run is then `failed` with the reason in `stdout.log`.
 
