@@ -2104,12 +2104,14 @@ SUITE_CREATED_ENTRY = {"activity": "db-ephemeral", "environment": "fixture-pg", 
                        "basis": "suite-created"}
 
 
-def _fixture_pg_config(ws, actor):
-    """``ws`` initialised, with fixture-pg declared and a standing authorization for its tests and db-ephemeral."""
+def _fixture_pg_config(ws, actor, extra=()):
+    """``ws`` initialised, with fixture-pg declared and a standing authorization for its tests and db-ephemeral (and
+    ``extra`` activities)."""
     config.record_initialized(ws, actor)
     cfg = config.load_config(ws)
     cfg["environments"].append(dict(FIXTURE_PG))
-    cfg["standing_authorizations"].append({"environment": "fixture-pg", "activities": ["test-execution-local", "db-ephemeral"]})
+    cfg["standing_authorizations"].append({"environment": "fixture-pg",
+                                           "activities": ["test-execution-local", "db-ephemeral", *extra]})
     config.write_config(ws, cfg)
     config.accept(ws, actor, "ok")
     return ws
@@ -2176,3 +2178,42 @@ def test_a_service_left_on_the_engine_is_a_limitation(ws, actor, fake_engine):
     assert record["container"]["service"]["removed"] is False
     assert any(text.startswith("service_not_removed") for text in result["limitations"])
     assert any(text.startswith("container_cleanup_failed") for text in result["limitations"])
+
+
+def test_install_step_activities_never_take_the_suite_created_basis(ws, actor, fake_engine, tmp_path):
+    """Rule: the suite-created basis covers the tests and the run's own service, which share the service's network
+    namespace (§12.2, "containers the suite creates"); the install step runs before them, in its own container, with a
+    network. Input class: a service run on an ephemeral environment whose install script carries database work the guard
+    classifies as db-ephemeral, naming the server in no form the guard reports as a host. That activity is judged on the
+    environment as declared: allowed on the declared basis with no basis recorded, and refused in a CI-pinned workspace.
+    The test command's own db-ephemeral, in the same run, still takes the basis."""
+    import test_run_container as daemon
+
+    daemon.answer_with_a_service(daemon.answer_as_a_daemon(fake_engine))
+    _fixture_pg_config(ws, actor, extra=("install-dependencies",))
+    declared = {k: v for k, v in SUITE_CREATED_ENTRY.items() if k != "basis"}
+    result, record = _db_run(ws, actor, command="echo ready", activity="test-execution-local", install=CREATE_TABLE)
+    assert (result["status"], result["reason"]) == ("passed", None), result
+    assert _db_entries(record) == [declared]
+    assert all("basis" not in entry for entry in record["authorizations"])
+    # The test command's db-ephemeral is judged through the widened view, the install step's on the declared one.
+    result, record = _db_run(ws, actor, install=CREATE_TABLE)
+    assert (result["status"], result["reason"]) == ("passed", None), result
+    assert _db_entries(record) == [SUITE_CREATED_ENTRY, declared]
+    # A CI-pinned workspace on the same configuration: only the suite-created basis confines db-ephemeral there.
+    root = tmp_path / "pinned"
+    (root / ".qa").mkdir(parents=True)
+    (root / ".qa" / "config.json").write_bytes(ws.path("config.json").read_bytes())
+    from qa import ci
+
+    assert ci.begin(root, actor, config_hash=config.current_hash(ws), environ={})["matched"] is True
+    pinned = workspace.init_workspace(root)[0]
+    # A blocked record lists the checks that passed: the test command's own, on its basis, and never the install step's.
+    for over, passed in ((dict(command="echo ready", activity="test-execution-local", install=CREATE_TABLE), []),
+                         (dict(install=CREATE_TABLE), [SUITE_CREATED_ENTRY])):
+        result, record = _db_run(pinned, actor, **over)
+        assert (result["status"], result["reason"]) == ("blocked", "policy_denied"), (over, result)
+        assert any("db-ephemeral" in text and "the suite created" in text for text in result["limitations"]), result
+        assert _db_entries(record) == passed, (over, record["authorizations"])
+    result, record = _db_run(pinned, actor)  # no install step: the run's own service still gives the basis
+    assert (result["status"], _db_entries(record)) == ("passed", [SUITE_CREATED_ENTRY]), result

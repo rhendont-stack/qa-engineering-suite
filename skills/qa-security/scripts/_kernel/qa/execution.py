@@ -153,6 +153,11 @@ class _Gate:
     authorization: Optional[str] = None
     authorizations: List[dict] = field(default_factory=list)
     engine: Optional[container.Engine] = None
+    # What the guard required of the test command and the service script, which share the service's network namespace,
+    # and of the install step, which runs before them in its own container with a network: only the former are judged on
+    # the environment ``authz.suite_created`` widens (§12.2, "containers the suite creates").
+    widenable_activities: Tuple[str, ...] = ()
+    install_activities: Tuple[str, ...] = ()
 
     @property
     def blocked(self) -> bool:
@@ -379,16 +384,19 @@ def _gate(run: _Run) -> _Gate:
                       "the main working tree, not the worktree's commit", cwd=tree)
     decision = guard.classify(req.command, shell=req.shell, ws_root=run.ws.root, qa_dir=run.ws.qa_dir, config=run.cfg,
                               declared_activity=req.activity, cwd=req.cwd)
+    widenable, installing = decision.required_activities, ()
     if req.install is not None:
-        decision = _with_script(run, decision, req.install, _INSTALL_ACTIVITY)
+        install = _script_decision(run, req.install, _INSTALL_ACTIVITY)
+        decision, installing = _with_script(decision, install), install.required_activities
     if req.service_run is not None:
-        decision = _with_script(run, decision, req.service_run, _SERVICE_ACTIVITY)
+        service = _script_decision(run, req.service_run, _SERVICE_ACTIVITY)
+        decision, widenable = _with_script(decision, service), widenable + service.required_activities
     git, git_limitation = gitinfo.git_info(run.ws.root if tree is None else run.ws.root / tree)
     if git_limitation is not None:
         run.note(git_limitation)
     elif tree is not None:
         git = dict(git, worktree=tree)
-    gate = _Gate(decision, git)
+    gate = _Gate(decision, git, widenable_activities=widenable, install_activities=installing)
     if decision.decision == "deny":
         gate.policy_denied = True
         run.note("guard rule %s denied the command: %s" % (decision.rule_id, decision.reason))
@@ -409,11 +417,16 @@ def _gate(run: _Run) -> _Gate:
     return gate
 
 
-def _with_script(run: _Run, decision: guard.GuardDecision, script: str, activity: str) -> guard.GuardDecision:
-    """``decision`` widened by a script that runs beside the command (the install step, or the service), which the guard
-    reads as one more command under ``activity``: its activities and hosts join the run's, and a denial wins."""
-    extra = guard.classify(script, shell=True, ws_root=run.ws.root, qa_dir=run.ws.qa_dir, config=run.cfg,
-                           declared_activity=activity, cwd=run.req.cwd)
+def _script_decision(run: _Run, script: str, activity: str) -> guard.GuardDecision:
+    """A script that runs beside the command (the install step, or the service), read by the guard as one more command
+    under ``activity``."""
+    return guard.classify(script, shell=True, ws_root=run.ws.root, qa_dir=run.ws.qa_dir, config=run.cfg,
+                          declared_activity=activity, cwd=run.req.cwd)
+
+
+def _with_script(decision: guard.GuardDecision, extra: guard.GuardDecision) -> guard.GuardDecision:
+    """``decision`` widened by a script's own decision (``_script_decision``): its activities and hosts join the run's,
+    and a denial wins. ``_Gate`` keeps which step required which activity."""
     if "deny" in (decision.decision, extra.decision):
         return decision if decision.decision == "deny" else extra
     return dataclasses.replace(
@@ -459,10 +472,12 @@ def _authorization_groups(cfg: dict, run_environment: dict, hosts: Tuple[str, ..
 
 
 def _authorize(run: _Run, gate: _Gate) -> None:
-    """Every required activity against every group, each with that group's hosts only. Each group's environment is
-    seen through ``authz.suite_created`` first: a run that starts its own service, in a container, naming loopback
-    hosts only, gives an ephemeral environment the suite-created basis (§12.2), and an allowed db-ephemeral on that
-    basis records it (this supersedes deviation 79)."""
+    """Every required activity against every group, each with that group's hosts only. An activity of the test command
+    or the service script is judged on the group's environment as ``authz.suite_created`` sees it: a run that starts its
+    own service, in a container, naming loopback hosts only, gives an ephemeral environment the suite-created basis
+    (§12.2), and an allowed db-ephemeral on that basis records it (this supersedes deviation 79). An activity of the
+    install step is judged on the environment as declared, and never carries the basis: that step runs before the
+    service, in its own container, with a network. An activity both require is judged both ways."""
     groups = _authorization_groups(run.cfg, run.environment, gate.decision.hosts, gate.decision.environments)
     now = ids.now_utc()
     containerized = run.req.container is not None
@@ -472,27 +487,32 @@ def _authorize(run: _Run, gate: _Gate) -> None:
     checks = [(activity, environment, hosts) for activity in gate.decision.required_activities
               for environment, hosts in groups
               if hosts or activity not in vocab.PER_TARGET_ACTIVITIES or len(groups) == 1]
-    for position, (activity, environment, hosts) in enumerate(checks):
+    first = True
+    for activity, environment, hosts in checks:
         # Every host the run names (the command's, the install's and the service's), not this group's alone.
-        seen = authz.suite_created(environment, kernel_service=kernel_service, containerized=containerized,
-                                   hosts=gate.decision.hosts)
-        verdict = authz.check(run.st, run.cfg, activity=activity, environment=seen, hosts=tuple(hosts), now=now,
-                              containerized=containerized)
-        if position == 0:
-            gate.authorization = verdict.authorization
-        if verdict.allowed:
-            entry = {"activity": activity, "environment": environment["id"], "authorization": verdict.authorization}
-            if activity == _DB_EPHEMERAL and seen.get("ephemeral_basis") == authz.SUITE_CREATED:
-                entry["basis"] = authz.SUITE_CREATED
-            if entry not in gate.authorizations:
-                gate.authorizations.append(entry)
-            continue
-        gate.policy_denied = gate.policy_denied or verdict.reason == "policy_denied"
-        gate.not_authorized = gate.not_authorized or verdict.reason == "not_authorized"
-        detail = verdict.detail
-        if detail == authz.untrusted_host(activity) and worktree.containing(run.ws, run.st, run.cwd) is not None:
-            detail = authz.UNTRUSTED_IN_WORKTREE  # the container route the usual hint names is refused inside a worktree
-        run.note("%s on environment %s: %s: %s" % (activity, environment["id"], verdict.reason, detail))
+        widened = authz.suite_created(environment, kernel_service=kernel_service, containerized=containerized,
+                                      hosts=gate.decision.hosts)
+        views = [widened] if activity in gate.widenable_activities else []
+        if activity not in gate.widenable_activities or (activity in gate.install_activities and widened is not environment):
+            views.append(environment)
+        for seen in views:
+            verdict = authz.check(run.st, run.cfg, activity=activity, environment=seen, hosts=tuple(hosts), now=now,
+                                  containerized=containerized)
+            if first:
+                gate.authorization, first = verdict.authorization, False
+            if verdict.allowed:
+                entry = {"activity": activity, "environment": environment["id"], "authorization": verdict.authorization}
+                if activity == _DB_EPHEMERAL and seen is widened and widened is not environment:
+                    entry["basis"] = authz.SUITE_CREATED  # only the view suite_created gave, never a basis config.json holds
+                if entry not in gate.authorizations:
+                    gate.authorizations.append(entry)
+                continue
+            gate.policy_denied = gate.policy_denied or verdict.reason == "policy_denied"
+            gate.not_authorized = gate.not_authorized or verdict.reason == "not_authorized"
+            detail = verdict.detail
+            if detail == authz.untrusted_host(activity) and worktree.containing(run.ws, run.st, run.cwd) is not None:
+                detail = authz.UNTRUSTED_IN_WORKTREE  # the container route the usual hint names is refused inside a worktree
+            run.note("%s on environment %s: %s: %s" % (activity, environment["id"], verdict.reason, detail))
 
 
 def _git_identity(git: Optional[dict]) -> Tuple[Optional[str], Optional[str]]:
