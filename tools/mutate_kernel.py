@@ -40,6 +40,7 @@ MODULES: Dict[str, Tuple[str, str]] = {
     "compare": (KERNEL + "compare.py", "tests/unit/test_compare.py"),
     "report/check": (KERNEL + "report/check.py", "tests/unit/test_report.py"),
     "trace": (KERNEL + "trace.py", "tests/unit/test_trace.py"),
+    "ci": (KERNEL + "ci.py", "tests/unit/test_ci.py"),
 }
 DEFAULT_MODULES = ("status", "gate", "ledger", "canonical", "compare", "trace")  # report/check: see the module docstring
 # python:3.12-slim (Python 3.12.16), the index digest the mutmut corpus capture was produced in (python:3-slim is 3.15, for

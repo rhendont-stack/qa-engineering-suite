@@ -286,3 +286,20 @@ def test_hooks_json_has_the_documented_shape():
     assert group["matcher"] == "Bash" and len(group["hooks"]) == 1
     assert group["hooks"][0] == {"type": "command", "command": 'python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/guard_hook.py"',
                                  "timeout": 10}
+
+
+def test_hook_without_its_vendored_kernel_asks(ws, tmp_path):
+    """Rule: when the hook cannot import its vendored kernel it still answers, with one ``ask`` that names the import failure
+    (guard_hook.py, the import block and ``_decide``). Input class: a Bash call in a QA workspace, the hook copied to a place
+    that has no ``_kernel/`` beside it."""
+    bare = tmp_path / "bare-plugin"
+    bare.mkdir()
+    (bare / "guard_hook.py").write_bytes(HOOK.read_bytes())
+    assert not (bare / "_kernel").exists()
+    r = subprocess.run([sys.executable, "-I", str(bare / "guard_hook.py")], input=json.dumps(payload("pytest -q", ws.root)),
+                       capture_output=True, text=True, cwd=str(ws.root), timeout=60)
+    assert r.returncode == 0 and r.stderr == ""
+    lines = r.stdout.splitlines()
+    assert len(lines) == 1
+    verdict, reason = decision(json.loads(lines[0]))
+    assert verdict == "ask" and reason == "qa-command-guard could not check this command: ModuleNotFoundError"

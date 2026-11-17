@@ -32,7 +32,7 @@ The skill's scripts read files and write only under `.qa/work/release/`. `workfl
 through `script run`, and `actionlint_to_sarif.py` directly, from the project root:
 
 - `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release script run workflow_scan.py -- --root . --out .qa/work/release/workflow-scan.sarif`:
-  the GitHub workflows (below). `-- --copy-to-work` copies the script to `.qa/work/release/workflow_scan.py` for its container leg.
+  the GitHub workflows (below). `-- --copy-to-work` copies the script and its two modules (`_workflow_rules.py`, `_workflow_yaml.py`) to `.qa/work/release/` for its container leg.
 - `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release script run release_check.py -- --root . --out .qa/work/release/release-check.sarif`:
   rollback documentation, base images, other CI systems (below). `-- --copy-to-work` copies it to `.qa/work/release/release_check.py`.
 - `python3 <skill-dir>/scripts/actionlint_to_sarif.py --input .qa/evidence/<EXE>/stdout.log --out
@@ -62,8 +62,8 @@ deploy tool, a registry client or a GitHub client is used, and none is added: th
    an alias, a merge key, a tab, a value continued on another line, a nested flow collection ...) is listed `unreadable` with
    its line number and reason, and nothing under it is read: name it, never guess what it holds. A composite action's own
    file, a called workflow in another repository and the repository's settings are not read.
-4. Dependencies: Python 3.9 or newer, standard library only. In the container leg, the Python image above and the copy that
-   `--copy-to-work` writes.
+4. Dependencies: Python 3.9 or newer, standard library only. In the container leg, the Python image above and the three files
+   that `--copy-to-work` writes.
 5. Alternatives: zizmor and actionlint (below), which read the same files with full YAML parsers; a person's reading.
 6. License, costs, restrictions: part of this skill (Apache-2.0); no network. Files over 1 MiB, links, files that are not
    regular or not UTF-8 are listed `unreadable`, and nothing is reported from them. A line over 4096 characters is listed
@@ -71,7 +71,7 @@ deploy tool, a registry client or a GitHub client is used, and none is added: th
 7. Reason selected: it runs everywhere with no install and no engine, and cites the file and line.
 
 ```qa-leg workflow-scan grant=none report=sarif
-python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release run --container python@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 --category pipeline --timeout 300 --input .qa/work/release/workflow_scan.py --report 'sarif:{evidence}/workflow-scan.sarif' --shell -- 'cd /work && python3 -I -B /work/.qa-input/release/workflow_scan.py --root . --out /qa-evidence/workflow-scan.sarif'
+python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release run --container python@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 --category pipeline --timeout 300 --input .qa/work/release/workflow_scan.py --input .qa/work/release/_workflow_rules.py --input .qa/work/release/_workflow_yaml.py --report 'sarif:{evidence}/workflow-scan.sarif' --shell -- 'cd /work && python3 -I -B /work/.qa-input/release/workflow_scan.py --root . --out /qa-evidence/workflow-scan.sarif'
 ```
 
 ## The release check

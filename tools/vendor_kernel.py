@@ -36,7 +36,7 @@ STATIC_SCRIPTS_POLICY = ("shared", "policies", "static-scripts.json")
 STATIC_SCRIPTS = (
     ("qa-frontend", "static_ui_scan.py", ("static_ui_scan.py",), ("--root",), ("--out",)),
     ("qa-frontend", "wcag_table.py", ("wcag_table.py", "static_ui_scan.py"), ("--axe-report",), ("--out",)),
-    ("qa-release", "workflow_scan.py", ("workflow_scan.py",), ("--root",), ("--out",)),
+    ("qa-release", "workflow_scan.py", ("workflow_scan.py", "_workflow_rules.py", "_workflow_yaml.py"), ("--root",), ("--out",)),
     ("qa-release", "release_check.py", ("release_check.py",), ("--root",), ("--out",)),
     ("qa-mobile", "mobile_static.py", ("mobile_static.py",), ("--root",), ("--out",)),
     ("qa-security", "unicode_scan.py", ("unicode_scan.py",), (), ("--out",)),

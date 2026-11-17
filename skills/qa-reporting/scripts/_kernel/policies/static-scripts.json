@@ -32,7 +32,9 @@
       "skill": "qa-release",
       "name": "workflow_scan.py",
       "files": {
-        "workflow_scan.py": "sha256:0b7639969bf5799f6434477eb93ebba531f37237ec502c3d4436c9aaa441b596"
+        "workflow_scan.py": "sha256:30ce14ed4834a97e5bd5844c07217eae7d1e3fd78d8d7cddeb2287b60f17719f",
+        "_workflow_rules.py": "sha256:f68000acf8561bb9c712756f92d686b0e78f0f4ce52a2a6997c38a67c95663e7",
+        "_workflow_yaml.py": "sha256:dc34bb4a3aef8e4569045e15676a240d06d994370db2b448ea5d31b4856f0dc9"
       },
       "path_options": [
         "--root"
