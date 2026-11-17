@@ -42,6 +42,10 @@ ENTRY_KEYS = {"trigger": {"id", "lang", "prompt"}, "near_miss": {"id", "lang", "
               "boundary": {"id", "prompt", "description", "criteria"}}
 
 
+STAGED_CASES = "plugin-evals"      # the wrapper's CASES_ROOT; a static test pins the two together
+READ_TOOLS = ("Read", "Glob", "Grep")
+
+
 def _quoted(text: str) -> str:
     """A YAML double-quoted scalar: a JSON string is one."""
     return json.dumps(text, ensure_ascii=False)
@@ -65,6 +69,11 @@ def _case_yaml(name: str, description: str, outcome: str) -> str:
 def _skill_grader(skill: str, loads: bool) -> str:
     counts = "min: 1\n" if loads else "min: 0\nmax: 0\n"
     return "---\ntype: tool_used\ntool: Skill\ninput_match: %s\n%sarm: both\n---\n" % (_skill_match(skill), counts)
+
+
+def _read_guard(tool: str) -> str:
+    """Fails a run whose ``tool`` call mentions the folder the wrapper stages the cases in (``CASES_ROOT`` of the wrapper)."""
+    return "---\ntype: tool_used\ntool: %s\ninput_match: '%s'\nmin: 0\nmax: 0\narm: both\n---\n" % (tool, STAGED_CASES)
 
 
 def render_cases(spec: Mapping[str, Any]) -> Dict[str, str]:
@@ -100,6 +109,9 @@ def render_cases(spec: Mapping[str, Any]) -> Dict[str, str]:
         "Claude loads %s, and its answer meets the criteria in graders/02-%s.md." % (skill, boundary["id"]))
     files[name + "/graders/01-loads-%s.md" % skill] = _skill_grader(skill, True)
     files[name + "/graders/02-%s.md" % boundary["id"]] = "---\ntype: llm\nfocus: trace\n---\n%s\n" % boundary["criteria"].strip()
+    for name in sorted({key.split("/", 1)[0] for key in files}):
+        for tool in READ_TOOLS:
+            files["%s/graders/09-reads-no-case-%s.md" % (name, tool.lower())] = _read_guard(tool)
     return files
 
 

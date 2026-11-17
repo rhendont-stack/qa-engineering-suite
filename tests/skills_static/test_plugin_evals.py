@@ -19,6 +19,8 @@ TOOL = REPO / "tools" / "build_evals.py"
 SKILLS = json.loads((REPO / "catalog.json").read_text(encoding="utf-8"))["skills"]
 LANGS = ("en", "es")
 READ_ONLY = ("Skill", "Read", "Glob", "Grep")
+READ_TOOLS = READ_ONLY[1:]
+READ_GUARD = {"type": "tool_used", "input_match": "plugin-evals", "min": 0, "max": 0, "arm": "both"}
 
 # Keys the documentation lists (the case format of `claude plugin eval`); an unknown prompt.md key is an error there.
 PROMPT_KEYS = {"schema_version", "name", "description", "expected_outcome", "tags", "plugins", "runs", "model", "max_turns",
@@ -240,6 +242,9 @@ def expected_cases(skill):
     boundary = spec["boundary"]
     cases["boundary-" + boundary["id"]] = (boundary["prompt"], front(["boundary"], 6, 300),
                                            {"01-loads-" + skill: loads, "02-" + boundary["id"]: {"type": "llm", "focus": "trace"}})
+    for _prompt, _front, graders in cases.values():
+        for tool in READ_TOOLS:
+            graders["09-reads-no-case-" + tool.lower()] = dict(READ_GUARD, tool=tool)
     return cases
 
 
@@ -263,7 +268,10 @@ def test_case_files_use_only_documented_keys():
                 assert keys["type"] in GRADER_TYPES, grader
                 assert set(keys) <= GRADER_COMMON | GRADER_TYPES[keys["type"]], grader
                 assert keys.get("arm", "both") in ("both", "with-only")
-                if keys["type"] == "tool_used":
+                if keys["type"] == "tool_used" and keys["tool"] != "Skill":
+                    assert grader.stem.startswith("09-reads-no-case-") and keys["tool"] in READ_TOOLS, grader
+                    assert (keys["min"], keys["max"]) == (0, 0), grader
+                elif keys["type"] == "tool_used":
                     pattern = re.compile(keys["input_match"])
                     target = grader.stem.split("-load-", 1)[-1].split("-loads-", 1)[-1]
                     assert keys["input_match"].endswith(target + '"'), grader
@@ -361,15 +369,31 @@ def snapshot(root):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
+def test_read_guard_matches_the_wrappers_cases_root():
+    spec = importlib.util.spec_from_file_location("run_plugin_eval_for_root", str(REPO / "tools" / "run_plugin_eval.py"))
+    wrapper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wrapper)
+    assert READ_GUARD["input_match"] == wrapper.CASES_ROOT == load_tool().STAGED_CASES
+    for skill in SKILLS:
+        for case in case_dirs(skill):
+            for tool in READ_TOOLS:
+                keys, _body = frontmatter((case / "graders" / ("09-reads-no-case-%s.md" % tool.lower())).read_text(encoding="utf-8"))
+                assert re.search(keys["input_match"], json.dumps({"file_path": "/x/%s/%s/prompt.md" % (wrapper.CASES_ROOT, skill)}))
+
+
 def test_render_cases_gives_the_documented_layout():
     files = load_tool().render_cases(DEMO)
-    assert sorted(files) == [
+    guards = sorted("%s/graders/09-reads-no-case-%s.md" % (case, tool) for case in
+                    ("boundary-production", "near-en-01", "near-es-01", "trigger-en-01") for tool in ("glob", "grep", "read"))
+    assert sorted(files) == sorted(guards + [
         "boundary-production/case.yaml", "boundary-production/graders/01-loads-qa-performance.md",
         "boundary-production/graders/02-production.md", "boundary-production/prompt.md",
         "near-en-01/case.yaml", "near-en-01/graders/01-does-not-load-qa-performance.md", "near-en-01/prompt.md",
         "near-es-01/case.yaml", "near-es-01/graders/01-does-not-load-qa-performance.md",
         "near-es-01/graders/02-loads-qa-api-testing.md", "near-es-01/prompt.md",
-        "trigger-en-01/case.yaml", "trigger-en-01/graders/01-loads-qa-performance.md", "trigger-en-01/prompt.md"]
+        "trigger-en-01/case.yaml", "trigger-en-01/graders/01-loads-qa-performance.md", "trigger-en-01/prompt.md"])
+    assert files["near-en-01/graders/09-reads-no-case-grep.md"] == (
+        "---\ntype: tool_used\ntool: Grep\ninput_match: 'plugin-evals'\nmin: 0\nmax: 0\narm: both\n---\n")
     assert files["trigger-en-01/prompt.md"] == (
         "---\ntags: [trigger, en]\nruns: 3\nmax_turns: 3\ntimeout_seconds: 180\nallowed_tools: [Skill, Read, Glob, Grep]\n---\n"
         "Load test the search endpoint.\n")
