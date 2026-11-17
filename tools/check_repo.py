@@ -39,6 +39,7 @@ POLICY_SCHEMAS = {
     "priority-matrix.json": "priority-matrix.schema.json",
     "container-images.json": "container-images.schema.json",
     "ci-actions.json": "ci-actions.schema.json",
+    "static-scripts.json": "static-scripts.schema.json",
 }
 GATE_SCHEMA = "gate-policy.schema.json"
 PLACEHOLDER_WORDS = (b"todo", b"tbd", b"placeholder", b"...")

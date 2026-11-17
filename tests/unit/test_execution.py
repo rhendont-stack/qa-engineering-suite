@@ -1049,7 +1049,7 @@ def test_alert_report_shape(trusted, actor, py):
 def test_execution_record_has_exactly_the_ruled_keys(trusted, actor, py):
     r = execution.execute(trusted, actor, req(py, WRITE_JUNIT, "{evidence}/junit.xml", "pass"))
     doc = schema.load_schema("events/execution.recorded.schema.json")
-    assert doc["additionalProperties"] is False and set(doc["required"]) == set(doc["properties"]) - {"container", "measurements"}  # only a container run has the one, only a run that parsed a measurement the other
+    assert doc["additionalProperties"] is False and set(doc["required"]) == set(doc["properties"]) - {"container", "measurements", "suite_script"}  # only a container run has the first, only a run that parsed a measurement the second, only `qa script run` the third
     assert set(_data(trusted, "execution.recorded")[0]) == set(doc["required"])
     assert set(_record(trusted, r)) == set(doc["required"]) | {"ingested"}
 
@@ -1136,7 +1136,7 @@ def test_results_follow_the_execution_event(trusted, actor, py):
 @pytest.mark.parametrize("name", ["execution.recorded", "result.recorded", "result.reclassified", "command.blocked", "report.ingested"])
 def test_event_schemas_are_closed(name):
     doc = schema.load_schema("events/%s.schema.json" % name)
-    optional = ({"container", "measurements"} if name == "execution.recorded"
+    optional = ({"container", "measurements", "suite_script"} if name == "execution.recorded"
                 else {"totals", "anomalies", "report", "limitations"} if name == "report.ingested" else set())
     assert doc["additionalProperties"] is False and set(doc["required"]) == set(doc["properties"]) - optional
 

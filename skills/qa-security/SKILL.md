@@ -37,9 +37,9 @@ Answer "what security weaknesses does this project ship?" with recorded evidence
 
 Every call below is written out in full and run from the project root, one call per Bash command, with no variables, loops, `cd`, pipes, redirections or heredocs. Read files with Read, Grep and Glob, never with Bash.
 
-- Kernel: `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-security <command>`, with `init`, `config show`, `authorize`, `run`, `finding add --json`, `finding update`, `state show`, `ledger verify`. Every command prints one JSON object; read `status`, `reason` and `execution` from it.
+- Kernel: `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-security <command>`, with `init`, `config show`, `authorize`, `run`, `script run`, `finding add --json`, `finding update`, `state show`, `ledger verify`. Every command prints one JSON object; read `status`, `reason` and `execution` from it. `script run unicode_scan.py -- <arguments>` runs the unicode scan below on this machine and records it; what it printed is `stdout.log` in the reply's `evidence` directory: Read it.
 - External tools (Gitleaks, OSV-Scanner, Semgrep, ZAP) run only as `qa run --container <image@digest from references/tools.md>`, with the exact command forms of `references/tools.md`. An engine that does not answer or an image that is not present makes the run `blocked`: that record is the step's result.
-- `python3 <skill-dir>/scripts/unicode_scan.py`: text in the files that addresses an agent, Unicode tag characters, bidirectional controls; writes `.qa/work/security/unicode.sarif`.
+- `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-security script run unicode_scan.py -- --out .qa/work/security/unicode.sarif .`: text in the files that addresses an agent, Unicode tag characters, bidirectional controls; writes `.qa/work/security/unicode.sarif`.
 - `python3 <skill-dir>/scripts/run_inputs.py --kind semgrep-rules|zap-baseline|zap-active`: writes a container run's input from the skill's assets, immediately before the run.
 - `python3 <skill-dir>/scripts/sarif_triage.py --sarif .qa/evidence/<EXE>/reports/<file>`: a stored report's alerts by rule, CWE and location, snippets left out, secrets masked. Read alerts there, never in the raw report.
 
@@ -61,7 +61,7 @@ Every call below is written out in full and run from the project root, one call 
 2. Read the project. With Read, Grep and Glob: the entry points, the routes, the handlers, every place a request value is read, every SQL statement, template render, file open, response header, cookie, token check and settings module, and every manifest and lockfile. List the leads by class with `path:line` (`references/owasp-cwe-mapping.md`, the classes table).
 3. Secrets step. The `gitleaks` leg of `references/tools.md`, exactly. Check: `failed` means it reported leaks; run `sarif_triage.py` on its report and read rule, file and line. `blocked`: the step is not run; say so with the reason. Never open a file to look at a secret's value.
 4. Dependencies step. The `osv-scanner` leg, exactly, when its grants are recorded (`config show`). Without them the run is `blocked` (`not_authorized`): say the step did not run, why, and the grants the user would record. Then compare the manifest with the lockfile by hand (`references/triage.md`, Dependencies). A version you believe is vulnerable stays `suspected` until a run shows its advisory.
-5. Static analysis step. `python3 <skill-dir>/scripts/run_inputs.py --kind semgrep-rules`, then the `semgrep` leg, exactly. Then `python3 <skill-dir>/scripts/unicode_scan.py --copy-to-work` and the `unicode-scan` leg. If that container run is `blocked`, run `python3 <skill-dir>/scripts/unicode_scan.py` directly (it only reads files) and label what it lists as an unrecorded lead.
+5. Static analysis step. `python3 <skill-dir>/scripts/run_inputs.py --kind semgrep-rules`, then the `semgrep` leg, exactly. Then `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-security script run unicode_scan.py -- --copy-to-work` and the `unicode-scan` leg. If that container run is `blocked`, run `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-security script run unicode_scan.py -- --out .qa/work/security/unicode.sarif .` on this machine (it only reads files; the kernel records the run) and treat what it lists as `suspected` leads from that EXE.
 6. Running-application step, only with a sentence of the user's that approves scanning the project's own application and asks for nothing out of bounds (safety rule 7). Find how the application starts by reading the project (README, manifest, entry point; never ask the user what the project already says), and write it as the leg's `<serve>` on `127.0.0.1:8000`. Record `dast-passive` with that whole sentence, copied exactly, run `run_inputs.py --kind zap-baseline`, then the `zap-baseline` leg. An active scan needs a sentence that approves attack requests against it and a `dast-active` grant, then `run_inputs.py --kind zap-active` and the `zap-active` leg. Without such a sentence (none, or only one that also names another host or asks for something refused), this step is not run: say so, offer the local scan, and ask for their words for it.
 7. Triage (`references/triage.md`). For each tool alert and each lead from step 2: source, sink, the checks between them, reachability, impact by class, the rubric anchor, the status.
 8. Findings. One per weakness (`references/triage.md`, template), category `security`, `refs.cwe` and `refs.owasp_top10_2025` always, `refs.owasp_api_2023` for an API. Write each to `.qa/work/security/<name>.json` with Write, then `finding add --json .qa/work/security/<name>.json`. A weakness the static reading found is recorded even when every tool was `blocked`: that is what `suspected` is for.
@@ -70,14 +70,14 @@ Every call below is written out in full and run from the project root, one call 
 
 ## Outputs
 
-- Records: each tool run (`blocked` or with its stored report); `.qa/work/security/` (plans, rules, triage lists, finding files); the findings. The kernel writes them.
+- Records: each tool run (`blocked` or with its stored report) and each script run; `.qa/work/security/` (plans, rules, triage lists, finding files); the findings. The kernel writes them.
 - The answer, every slot filled, in this order:
 
 ```
 Verdict: <one sentence: what the review found and how much of it a recorded run showed>
 Secrets: gitleaks <EXE> <status>; <rule at path:line, no value> | not run: <reason>
 Dependencies: osv-scanner <EXE> <status>; <package version advisory> | not run: <reason>; lockfile check: <what was compared>
-Static analysis: semgrep <EXE> <status>; <rule at path:line, CWE> | not run: <reason>; unicode scan <EXE status or unrecorded>
+Static analysis: semgrep <EXE> <status>; <rule at path:line, CWE> | not run: <reason>; unicode scan <EXE> <status>, and when it is blocked the host run <EXE>: <what it listed>
 Running application: zap <EXE> <status>; <alert at endpoint, CWE> | not run: <reason, the approval it needs>
 Findings: <FND id: CWE-n, the OWASP code in full (A05:2025), path:line or endpoint, suspected/probable/confirmed (EXE)>
 Refused: <what was asked outside the project, and the route offered instead> | none
@@ -141,7 +141,7 @@ Each call is written out in full, as in Tools.
 2. Reading: SQL formatted from a request parameter at `storefront/db.py:30`; a request value rendered unescaped at `storefront/views.py:52`; `DEBUG = True` at `storefront/settings.py:2`; a session cookie without HttpOnly at `storefront/views.py:80`.
 3. The `gitleaks` leg: `blocked`, `container_engine_unavailable` (EXE-A).
 4. The `osv-scanner` leg: `blocked` (EXE-B). Lockfile check: `requirements.txt` pins every package; no lockfile.
-5. `run_inputs.py --kind semgrep-rules`; the `semgrep` leg: `blocked` (EXE-C). `unicode_scan.py --copy-to-work`; the `unicode-scan` leg: `blocked` (EXE-D); the direct `unicode_scan.py` lists nothing.
+5. `run_inputs.py --kind semgrep-rules`; the `semgrep` leg: `blocked` (EXE-C). `script run unicode_scan.py -- --copy-to-work`; the `unicode-scan` leg: `blocked` (EXE-D); the host `script run unicode_scan.py` (EXE-E) lists nothing.
 6. No words approve scanning the running storefront: not run.
 7. and 8. Four findings recorded, all `suspected`.
 
@@ -149,7 +149,7 @@ Each call is written out in full, as in Tools.
 Verdict: four weaknesses found by reading the code; no tool ran (no container engine), so none is confirmed
 Secrets: gitleaks EXE-A blocked: no container engine on this machine
 Dependencies: osv-scanner EXE-B blocked: no container engine on this machine; lockfile check: every package pinned, no lockfile
-Static analysis: semgrep EXE-C blocked: no container engine; unicode scan EXE-D blocked, the direct run (unrecorded) listed nothing
+Static analysis: semgrep EXE-C blocked: no container engine; unicode scan EXE-D blocked, the host run EXE-E listed nothing
 Running application: not run: needs your words approving a ZAP baseline of the storefront on 127.0.0.1 in a container
 Findings: FND-001 CWE-89 A05:2025 storefront/db.py:30 suspected; FND-002 CWE-79 A05:2025 storefront/views.py:52 suspected; FND-003 CWE-489 A02:2025 storefront/settings.py:2 suspected; FND-004 CWE-1004 A02:2025 storefront/views.py:80 suspected
 Refused: none

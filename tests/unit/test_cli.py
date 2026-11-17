@@ -540,6 +540,7 @@ WRITE_ARGV = {
     "worktree add": ("worktree", "add", "HEAD"),
     "worktree remove": ("worktree", "remove", ".qa/work/wt-000000000000"),
     "run": ("run", "--", "true"),
+    "script run": ("script", "run", "static_ui_scan.py"),
     "ingest": ("ingest", "junit", "missing.xml", "--from", "EXE-X"),
     "result reclassify": ("result", "reclassify", "RES-X", "blocked", "--reason", "r", "--evidence", "EXE-X"),
     "finding add": ("finding", "add", "--json", "missing.json"),

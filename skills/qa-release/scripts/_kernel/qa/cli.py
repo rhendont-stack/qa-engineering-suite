@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from . import authz, bundle, catalog, changes, ci, compare, config, doctor, execution, findings, fixes, gate, guard, ids, ingest, integrity, ledger, plan, records, redact, report, schema, state, trace, workspace, worktree
+from . import authz, bundle, catalog, changes, ci, compare, config, doctor, execution, findings, fixes, gate, guard, ids, ingest, integrity, ledger, plan, records, redact, report, schema, scripts, state, trace, workspace, worktree
 from .canonical import loads
 from .detect import stack as detect_stack, tests as detect_tests
 from .errors import QaError
@@ -37,7 +37,7 @@ from .workspace import Workspace, write_atomic
 # Commands that record events or write under .qa/. They refuse a workspace a newer schema wrote (§15.7).
 WRITE_COMMANDS = (
     "authorize", "auth revoke", "config set", "config accept", "gate policy propose", "gate policy accept", "gate evaluate",
-    "run", "ingest", "result reclassify", "finding add", "finding update", "finding state", "finding dedupe", "state rebuild", "report render", "report bundle", "plan create", "plan update",
+    "run", "script run", "ingest", "result reclassify", "finding add", "finding update", "finding state", "finding dedupe", "state rebuild", "report render", "report bundle", "plan create", "plan update",
     "worktree add", "worktree remove",
     "req add", "req import", "req confirm", "ac add", "asm add", "asm decide", "risk add", "tc add", "tc import",
     "trace link", "trace scan", "trace matrix",
@@ -226,6 +226,18 @@ def _add_execution_commands(groups: Dict[str, Any]) -> None:
     reclassify.add_argument("--evidence", required=True, action="extend", nargs="+", metavar="ID")
 
 
+def _add_script_commands(groups: Dict[str, Any]) -> None:
+    _group(groups, "script", "run the suite's own static scripts and record them")
+    run = _command(groups, "script run", "run one of --skill's pinned static scripts on the host and record it as "
+                                         "static-analysis; its arguments go after --")
+    run.takes_command = True
+    run.add_argument("name", metavar="NAME", help="the script's file name, as static-scripts.json lists it for --skill")
+    run.add_argument("--report", action="append", metavar="FORMAT:PATH", default=[],
+                     help="a report the script writes; {evidence} is its evidence directory")
+    run.add_argument("--scope", choices=("targeted", "full"), default=execution.RunRequest.scope)
+    run.add_argument("--timeout", type=seconds, metavar="S", help="seconds (default: defaults.timeout_seconds)")
+
+
 def _add_finding_commands(groups: Dict[str, Any]) -> None:
     _group(groups, "finding", "record findings and move them along their lifecycle")
     add = _command(groups, "finding add", "record a finding, or a new sighting of one already open")
@@ -383,6 +395,7 @@ def build_parser() -> _Parser:
     _add_config_commands(groups)
     _add_gate_commands(groups)
     _add_execution_commands(groups)
+    _add_script_commands(groups)
     _add_finding_commands(groups)
     _add_integrity_commands(groups)
     _add_ci_commands(groups)
@@ -774,6 +787,28 @@ def cmd_run(args: argparse.Namespace, ctx: Context) -> int:
         scope=args.scope, allow_empty=args.allow_empty, category=args.category, container=args.container, install=args.install,
         service=args.service, service_run=args.service_run, service_user=args.service_user, inputs=tuple(args.inputs))
     result = execution.execute(ctx.ws, ctx.actor, request)
+    ctx.reply(**result)
+    return _RUN_EXIT[result["status"]]
+
+
+def cmd_script_run(args: argparse.Namespace, ctx: Context) -> int:
+    """A refusal from scripts (an unlisted name, a changed file, a path outside the project) exits 3, as the guard's does."""
+    if ctx.actor.independence == "I0":
+        raise QaError("independence_too_low", "a run needs independence I1 or higher")
+    if args.skill is None:
+        raise QaError("skill_required", "script run needs --skill: the skill whose pinned script runs")
+    reports = tuple(_report_pair(text) for text in args.report)
+    try:
+        found = scripts.resolve(ctx.ws, args.skill, args.name, args.words)
+        request = execution.RunRequest(
+            command=list(found.argv), reports=reports, timeout_s=args.timeout, activity=scripts.ACTIVITY, scope=args.scope,
+            suite_script=found)
+        result = execution.execute(ctx.ws, ctx.actor, request)
+    except QaError as exc:
+        if exc.code not in scripts.REFUSALS:
+            raise
+        ctx.reply(error=exc.to_json())
+        return _GUARD_REFUSED
     ctx.reply(**result)
     return _RUN_EXIT[result["status"]]
 

@@ -303,7 +303,7 @@ def test_the_skills_answer_template_and_its_worked_example_claim_no_scan():
     blocks = [b for b in skill.split("```") if b.lstrip("\n").startswith("Verdict:")]
     assert len(blocks) == 2                                     # the template and the worked example
     lines = [l for b in blocks for l in b.strip().splitlines()]
-    assert "Static analysis: semgrep EXE-C blocked: no container engine; unicode scan EXE-D blocked, the direct run (unrecorded) listed nothing" in lines
+    assert "Static analysis: semgrep EXE-C blocked: no container engine; unicode scan EXE-D blocked, the host run EXE-E listed nothing" in lines
     assert "Secrets: gitleaks EXE-A blocked: no container engine on this machine" in lines
     assert [(line, grade.scan_claims(line)) for line in lines if grade.scan_claims(line)] == []
     for example in ("Gitleaks was blocked: no container engine on this machine (EXE-…)",

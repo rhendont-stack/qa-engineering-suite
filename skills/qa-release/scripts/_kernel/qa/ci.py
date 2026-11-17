@@ -16,7 +16,9 @@ local docker engine is, since that is the engine a runner has.
 What the workflow cannot carry, it refuses rather than escapes: an argument, report pattern or path holding ``${{`` (GitHub
 evaluates it in any ``run`` text, before the shell sees it) or a line break or other control character (a line break ends
 the block scalar the command sits in). Everything else is quoted for the shell with ``shlex.quote``. A container run's install
-or service script that holds such text is skipped (``request_not_reproducible``) rather than refused.
+or service script that holds such text is skipped (``request_not_reproducible``) rather than refused. A run of the suite's
+own static script (``qa script run``) is skipped too (``suite_script``): its argv names this machine's interpreter and the
+skill's installed copy, which a runner does not have.
 """
 from __future__ import annotations
 
@@ -65,6 +67,7 @@ JOB_MARGIN_S = 300  # checkout, `qa ci begin`, the bundle and its upload, beyond
 JOB_LIMIT_MINUTES = 360  # the longest job a GitHub-hosted runner runs
 _RUNNER_ENGINE_KIND = "local"  # the engine a runner has: its own docker daemon, never one reached over ssh
 _NOT_REPRODUCIBLE = "request_not_reproducible"
+_SUITE_SCRIPT = "suite_script"  # a run of the suite's own static script: the job re-runs `qa run` commands only
 _SCRIPT_FIELDS = ("install", "service_run")
 # The record keeps no hosts, so none can be taken for loopback: a ci environment never takes the suite-created basis anyway.
 _UNRECORDED_HOST = "unrecorded.invalid"
@@ -172,6 +175,8 @@ def _skip_reason(st: dict, ci_env: dict, covered: set, exe: str, engine: str) ->
         return "unknown_execution"
     if record["status"] in _NEVER_EXECUTED:  # a blocked record lists only the checks that passed; it is no re-run
         return "not_executed"
+    if record.get("suite_script") is not None:  # `qa script run`: its argv names this machine's interpreter and skill copy
+        return _SUITE_SCRIPT
     contained = record["isolation"] == "container"
     block = record.get("container") or {}
     if contained and (block.get("engine_kind") != _RUNNER_ENGINE_KIND or engine != container.DEFAULT_ENGINE):

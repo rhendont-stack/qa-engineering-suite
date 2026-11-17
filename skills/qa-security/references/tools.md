@@ -13,12 +13,13 @@ Every kernel call is written out in full, from the project root:
 | `init`, `config show` | The workspace: `project.trust`, the declared environments, the grants |
 | `run --container IMAGE@DIGEST [--service IMAGE@DIGEST --service-run SHELL --service-user UID:GID] [--input .qa/work/security/FILE] --report FORMAT:{evidence}/FILE --shell -- 'SHELL'` | One tool run in a container. The project is copied to `/work` (files git lists; `.qa/` stays out); an `--input` file under `.qa/work/` is at `/work/.qa-input/<path below .qa/work/>`; `{evidence}` is `/qa-evidence` inside. Only files a declared `--report` names are kept. Exit codes: 0 passed, 1 failed, 3 blocked, 4 inconclusive, 5 not_run |
 | `authorize --environment local --activity dast-passive --target 127.0.0.1 --approval "<the user's sentence>"` | The grant a ZAP baseline needs; add `dast-active` for the active scan. Only one sentence of the user's, copied whole, that approves this scan and asks for nothing out of bounds (SKILL.md, safety rule 7); only `127.0.0.1`, only `local`; it expires at the end of the day |
+| `script run unicode_scan.py -- ARGS` | One run of the skill's own unicode scan on this machine, recorded as `static-analysis`: the kernel checks the script's bytes against the suite's pinned hash, refuses a path outside the project or an output outside `.qa/work/`, and runs it with no shell. What it printed is `stdout.log` in the reply's `evidence` directory |
 | `finding add --json .qa/work/security/<name>.json` | One finding (`references/triage.md`, template) |
 | `state show [executions\|findings\|authorizations]`, `ledger verify` | What was recorded |
 
-The skill's scripts read files and write only under `.qa/work/security/`; they run directly, from the project root:
+The skill's scripts read files and write only under `.qa/work/security/`. `unicode_scan.py` runs through `script run`, and the others directly, from the project root:
 
-- `python3 <skill-dir>/scripts/unicode_scan.py` scans the project for text that addresses an agent ("ignore the previous instructions", in English or Spanish), Unicode tag characters and bidirectional controls, and writes `.qa/work/security/unicode.sarif`. It quotes no line. `--copy-to-work` copies it to `.qa/work/security/unicode_scan.py` for the container run below.
+- `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-security script run unicode_scan.py -- --out .qa/work/security/unicode.sarif .` scans the project for text that addresses an agent ("ignore the previous instructions", in English or Spanish), Unicode tag characters and bidirectional controls, and writes `.qa/work/security/unicode.sarif`. It quotes no line. `-- --copy-to-work` copies it to `.qa/work/security/unicode_scan.py` for the container run below.
 - `python3 <skill-dir>/scripts/run_inputs.py --kind <name>` writes a container run's input, `.qa/work/security/<name>.yaml`, from the committed assets: `semgrep-rules` from `assets/semgrep-rules/`, `zap-baseline` and `zap-active [--openapi PATH]` from the asset of the same name. Call it immediately before every run that passes the file: the run's input must be the asset, not an older or edited copy.
 - `python3 <skill-dir>/scripts/sarif_triage.py --sarif .qa/evidence/<EXE>/reports/<file>` lists a stored report's alerts by rule, CWE and location in `.qa/work/security/triage-<file>.json`, with no snippet and every secret-shaped value masked. Read alerts from there, never from the raw report.
 
@@ -86,7 +87,7 @@ Semgrep exits 0 with findings; the kernel reads the SARIF, so a run with results
 
 ## The unicode scan in a container
 
-The same `unicode_scan.py` as on the host, recorded as an execution with its SARIF. Copy it first (`python3 <skill-dir>/scripts/unicode_scan.py --copy-to-work`), then:
+The same `unicode_scan.py` as on the host, recorded as an execution with its SARIF. Copy it first (`python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-security script run unicode_scan.py -- --copy-to-work`), then:
 
 ```qa-leg unicode-scan grant=none report=sarif
 python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-security run --container python@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 --category security --timeout 300 --input .qa/work/security/unicode_scan.py --report 'sarif:{evidence}/unicode.sarif' --shell -- 'python3 -I -B /work/.qa-input/security/unicode_scan.py --out /qa-evidence/unicode.sarif /work'

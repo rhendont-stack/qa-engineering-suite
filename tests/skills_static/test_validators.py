@@ -1,6 +1,7 @@
 """L0 tests for tools/vendor_kernel.py, tools/validate_skills.py and tools/check_catalog.py (each run as ``python -I``)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -233,6 +234,51 @@ def test_check_repo_holds_a_vendored_policy_to_the_same_schema(tmp_repo):
     (tmp_repo / "skills" / "qa-demo" / "scripts" / "_kernel" / "policies" / "redaction.json").write_text("{}\n")
     code, out = tool("check_repo.py", tmp_repo)
     assert code == 1 and "_kernel/policies/redaction.json: policy_invalid" in out
+
+
+SUITE_SCRIPTS = {("qa-frontend", "static_ui_scan.py"), ("qa-frontend", "wcag_table.py"), ("qa-release", "workflow_scan.py"),
+                 ("qa-release", "release_check.py"), ("qa-mobile", "mobile_static.py"), ("qa-security", "unicode_scan.py")}
+
+
+def test_static_scripts_policy_matches_the_shipped_scripts(tmp_path):
+    """static-scripts.json is what vendor_kernel.py computes from the shipped scripts; a changed byte is drift, and a
+    listed file that is missing refuses the write."""
+    shipped = REPO / "shared" / "policies" / "static-scripts.json"
+    policy = json.loads(shipped.read_text(encoding="utf-8"))
+    assert {(e["skill"], e["name"]) for e in policy["scripts"]} == SUITE_SCRIPTS and len(policy["scripts"]) == 6
+    for entry in policy["scripts"]:
+        source = REPO / "skills" / entry["skill"] / "scripts"
+        assert entry["name"] in entry["files"]
+        for name, digest in entry["files"].items():
+            assert digest == "sha256:" + hashlib.sha256((source / name).read_bytes()).hexdigest(), (entry["skill"], name)
+        text = (source / entry["name"]).read_text(encoding="utf-8")
+        for option in entry["path_options"] + entry["out_options"]:
+            assert '"%s"' % option in text, (entry["name"], option)   # spelled as the script's own parser has it
+    # the repository's copy of the policy is what the tool writes from those files alone
+    shutil.copytree(REPO / "shared", tmp_path / "shared", ignore=shutil.ignore_patterns("__pycache__"))
+    (tmp_path / "shared" / "policies" / "static-scripts.json").write_text('{"version": 1, "scripts": []}\n')
+    for entry in policy["scripts"]:
+        target = tmp_path / "skills" / entry["skill"] / "scripts"
+        target.mkdir(parents=True, exist_ok=True)
+        for name in entry["files"]:
+            shutil.copy(REPO / "skills" / entry["skill"] / "scripts" / name, target / name)
+    code, out = tool("vendor_kernel.py", "--check", "--root", tmp_path)
+    assert code == 1 and "shared/policies/static-scripts.json: static_scripts_drift" in out, out
+    code, out = tool("vendor_kernel.py", "--root", tmp_path)
+    assert code == 0, out
+    assert (tmp_path / "shared" / "policies" / "static-scripts.json").read_bytes() == shipped.read_bytes()
+    assert (tmp_path / "skills" / "qa-security" / "scripts" / "_kernel" / "policies" / "static-scripts.json").read_bytes() == shipped.read_bytes()
+    assert tool("vendor_kernel.py", "--check", "--root", tmp_path)[0] == 0
+    assert tool("check_repo.py", tmp_path)[0] == 0
+    changed = tmp_path / "skills" / "qa-security" / "scripts" / "unicode_scan.py"
+    changed.write_bytes(changed.read_bytes() + b"\n")
+    code, out = tool("vendor_kernel.py", "--check", "--root", tmp_path)
+    assert code == 1 and "static_scripts_drift" in out and "1 difference" in out, out
+    (tmp_path / "skills" / "qa-frontend" / "scripts" / "static_ui_scan.py").unlink()
+    before = (tmp_path / "shared" / "policies" / "static-scripts.json").read_bytes()
+    code, out = tool("vendor_kernel.py", "--root", tmp_path)
+    assert code == 1 and "missing: skills/qa-frontend/scripts/static_ui_scan.py" in out and "refused" in out, out
+    assert (tmp_path / "shared" / "policies" / "static-scripts.json").read_bytes() == before
 
 
 # --------------------------------------------------------------------------- symlinks under a skill

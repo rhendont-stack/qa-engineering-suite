@@ -762,6 +762,24 @@ def test_generate_skips_a_container_run_whose_engine_is_not_docker(ci_ws, actor,
     assert (out["executions"], out["skipped"]) == ([host], [{"execution": local, "reason": "engine_not_on_runner"}])
 
 
+def test_generate_skips_a_suite_script_run(ci_ws, actor):
+    """A `qa script run` record names this machine's interpreter and its skill copy of the script: the job does not re-run
+    it, even from a clean tree, and says why."""
+    clean = clean_git(ci_ws.root)
+    good = synthetic_run(ci_ws, actor, 1, git=clean)
+    pinned_script = {"skill": "qa-frontend", "name": "static_ui_scan.py", "files": {"static_ui_scan.py": "sha256:" + "0" * 64}}
+    script = synthetic_run(ci_ws, actor, 2, git=clean, activity="static-analysis", authorization="default:static-analysis",
+                           command={"argv": ["/usr/bin/python3", "-I", "/skills/qa-frontend/scripts/static_ui_scan.py", "--root", "."],
+                                    "shell": False, "cwd": "."},
+                           suite_script=pinned_script)
+    out = generate(ci_ws, [script, good])
+    assert out["executions"] == [good]
+    assert out["skipped"] == [{"execution": script, "reason": "suite_script"}]
+    blocked = synthetic_run(ci_ws, actor, 3, git=clean, status="blocked", reason="not_executable", strength=None,
+                            suite_script=pinned_script)
+    assert generate(ci_ws, [blocked, good], name="second")["skipped"] == [{"execution": blocked, "reason": "not_executed"}]
+
+
 def test_generate_skips_a_container_request_the_job_cannot_reemit(tmp_path, fake_engine):
     """The container fields live only in the run's command.json: a run whose evidence no longer verifies, that named an
     input (under .qa/work/, which no checkout holds), or whose script a workflow cannot carry is not re-run; a script the

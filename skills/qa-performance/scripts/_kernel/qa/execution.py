@@ -12,6 +12,14 @@
 A request with ``container`` never reaches the host: a failure of the engine or of a pipeline step
 is a ``blocked`` run with a remedy. Only such a request is authorized as ``containerized``.
 
+A request with ``suite_script`` (``qa script run``, deviation 110) runs one of the suite's own pinned static scripts on
+the host as ``static-analysis``. Before any stage, it must be exactly what a fresh ``scripts.resolve`` composes: the
+policy entry, every file's pinned hash, every path argument inside the workspace and every output under ``.qa/work/``.
+At stage 1 the guard reads its argv as any other; only the activities the guard's rules add are not required of it
+(``_suite_script_decision``), since those rules classify a command an agent supplies and this argv is the kernel's. A
+deny stands, and every later stage applies as to any run. The files are hashed once more immediately before the
+process starts; a difference there is a ``blocked`` run in which nothing started.
+
 Everything stored or recorded goes through one redactor built from the run's own environment,
 and is hashed after redaction.
 """
@@ -32,7 +40,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple, Union
 
 from . import (KERNEL_VERSION, authz, config, container, envinfo, findings, gitinfo, guard, ids, ingest, integrity, ledger,
-               redact, runner, schema, state, status, vocab, worktree)
+               redact, runner, schema, scripts, state, status, vocab, worktree)
 from .canonical import dumps, loads, sha256_bytes, sha256_file
 from .errors import QaError
 from .workspace import FileTooLarge, Workspace, read_limited, write_atomic
@@ -104,6 +112,7 @@ class RunRequest:
     service_run: Optional[str] = None  # shell text the service runs
     service_user: Optional[str] = None  # UID or UID:GID the service runs as
     inputs: Tuple[str, ...] = ()     # files under .qa/work/, relative to the workspace root; they land at /work/.qa-input/
+    suite_script: Optional[scripts.SuiteScript] = None  # set by `qa script run`: command is exactly its argv
 
 
 class _Input(NamedTuple):
@@ -216,6 +225,18 @@ def _check_request(req: RunRequest) -> None:
     if not all(map(_encodable, argv + [pattern for _fmt, pattern in req.reports] + [req.attempt_of or ""])):
         raise QaError("invalid_command", "a command that cannot be recorded must not run: it holds text UTF-8 cannot encode")
     _check_container_request(req)
+    if req.suite_script is not None:
+        _check_suite_script_request(req)
+
+
+def _check_suite_script_request(req: RunRequest) -> None:
+    """A suite script runs as the kernel composed it: its argv, on the host, from the workspace root, with no shell, as
+    static-analysis and as no attempt. ``execute`` then checks it against a fresh ``scripts.resolve``."""
+    script = req.suite_script
+    if (not isinstance(script, scripts.SuiteScript) or req.shell or req.command != script.argv or req.cwd is not None
+            or req.container is not None or req.activity != scripts.ACTIVITY or req.attempt_of is not None):
+        raise QaError("invalid_command", "a suite script runs only as `qa script run` composes it: its own argv, on the host, "
+                                         "from the workspace root, with no shell, as static-analysis")
 
 
 def _check_container_request(req: RunRequest) -> None:
@@ -318,6 +339,8 @@ def execute(ws: Workspace, actor: ledger.Actor, req: RunRequest, *, environ: Opt
             grace_s: float = 5.0) -> dict:
     """Decide about ``req``, run it if it may run, and record what happened."""
     _check_request(req)
+    if req.suite_script is not None:
+        scripts.check(ws, req.suite_script)  # refused before anything is recorded: the policy entry, the hashes, the paths
     inputs = _read_inputs(ws, req)
     cfg = config.load_config(ws)
     environment = next((e for e in cfg["environments"] if e["id"] == req.environment), None)
@@ -384,6 +407,8 @@ def _gate(run: _Run) -> _Gate:
                       "the main working tree, not the worktree's commit", cwd=tree)
     decision = guard.classify(req.command, shell=req.shell, ws_root=run.ws.root, qa_dir=run.ws.qa_dir, config=run.cfg,
                               declared_activity=req.activity, cwd=req.cwd)
+    if req.suite_script is not None:
+        decision = _suite_script_decision(decision, req.activity)
     widenable, installing = decision.required_activities, ()
     if req.install is not None:
         install = _script_decision(run, req.install, _INSTALL_ACTIVITY)
@@ -415,6 +440,18 @@ def _gate(run: _Run) -> _Gate:
     if req.container is not None:
         _choose_engine(run, gate)
     return gate
+
+
+def _suite_script_decision(decision: guard.GuardDecision, declared: str) -> guard.GuardDecision:
+    """The guard's decision on a suite script's argv, which ``execute`` has just checked against a fresh
+    ``scripts.resolve`` (deviation 110). The guard's rules classify the program a command runs; here the kernel composed
+    the command from a hash-pinned policy entry, so an activity those rules add is not required of it and the run needs
+    its declared activity alone. A deny stands, and the hosts and DSN environments the guard read still go to
+    authorization. Only ``_gate`` calls this, and only for a request whose ``suite_script`` passed that check."""
+    if decision.decision == "deny":
+        return decision
+    return dataclasses.replace(decision, decision="allow", required_activities=(declared,), rule_id=None,
+                               reason="The suite's own static script, composed by the kernel from its pinned policy entry.")
 
 
 def _script_decision(run: _Run, script: str, activity: str) -> guard.GuardDecision:
@@ -560,6 +597,8 @@ def _execution_data(run: _Run, gate: _Gate, verdict: status.StatusDecision, fact
     """The event's data: ``facts`` holds what differs between a run that started and one that did not."""
     req, actor = run.req, run.actor
     environ = {} if req.container is not None else run.environ  # none of the launcher's environment goes into a container
+    if req.suite_script is not None:
+        facts = dict(facts, suite_script=scripts.recorded(req.suite_script))
     return dict(
         facts,
         id=run.execution_id, command=run.command, git=gate.git, environment_id=req.environment,
@@ -976,6 +1015,8 @@ def _expanded_for_the_shell(command: str, directory: str) -> str:
 
 
 def _concrete_command(req: RunRequest, directory: str) -> Union[List[str], str]:
+    if req.suite_script is not None:  # what was checked is what runs: no token is replaced in a suite script's argv
+        return list(req.command)
     if req.shell:
         return _expanded_for_the_shell(req.command, directory)
     return [argument.replace(EVIDENCE_TOKEN, directory) for argument in req.command]
@@ -993,6 +1034,7 @@ def _write_evidence(run: _Run, directory: Path, streams: Dict[str, Tuple[bytes, 
         run.command, reports=[{"format": fmt, "pattern": pattern} for fmt, pattern in req.reports], timeout_s=timeout_s,
         activity=req.activity, environment=req.environment, scope=req.scope, category=req.category,
         allow_empty=req.allow_empty, attempt_of=req.attempt_of,
+        **({} if req.suite_script is None else {"suite_script": scripts.recorded(req.suite_script)}),
         **({} if req.container is None else {
             "container": req.container, "install": req.install, "service": req.service, "service_run": req.service_run,
             "service_user": req.service_user, "inputs": [{"path": item.path, "sha256": item.sha256} for item in run.inputs]})))
@@ -1016,10 +1058,23 @@ def _result_data(case: ingest.CaseResult, execution_id: str) -> dict:
 def _on_host(run: _Run, directory: Path, timeout_s: float, grace_s: float) -> _Ran:
     req = run.req
     fingerprint = envinfo.environment_fingerprint()
-    outcome = runner.run_process(_concrete_command(req, str(directory)), shell=req.shell, cwd=Path(run.cwd), env=run.environ,
+    command = _concrete_command(req, str(directory))
+    # A suite script's files, hashed again as the last step before the process starts: what remains is the interpreter
+    # opening the same files a moment later, by the same user that could rewrite the kernel itself.
+    differing = scripts.changed(req.suite_script) if req.suite_script is not None else []
+    if differing:
+        run.note("script_hash_mismatch: %s changed after the check; nothing ran" % ", ".join(differing))
+        return _Ran(_not_started("spawn_failed"), fingerprint)  # blocked, not_executable
+    outcome = runner.run_process(command, shell=req.shell, cwd=Path(run.cwd), env=run.environ,
                                  timeout_s=timeout_s, max_bytes=run.max_bytes, grace_s=grace_s)
     _repair_evidence(run, directory)
     return _Ran(outcome, fingerprint)
+
+
+def _not_started(spawn_error: Optional[str] = None) -> runner.RunOutcome:
+    now = ids.format_ts(ids.now_utc())
+    return runner.RunOutcome(exit_code=None, signal=None, timed_out=False, spawn_error=spawn_error, started_at=now, ended_at=now,
+                             duration_ms=0, stdout=b"", stderr=b"", stdout_dropped=0, stderr_dropped=0, orphaned_output=False)
 
 
 def _container_script(req: RunRequest) -> str:
