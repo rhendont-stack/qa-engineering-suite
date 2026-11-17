@@ -498,11 +498,10 @@ def test_a_blocked_dependency_does_not_hold_its_dependents(repo, actor):
     plan.update(repo, actor, "PLAN-0001", "S01", "pending", "approved")
     missing = {s["id"]: s for s in plan.status(repo, installed_skills=["qa-test-execution", "qa-database"])["steps"]}
     assert [(missing[i]["status"], missing[i]["ready"]) for i in ("S01", "S02", "S03")] == [
-        ("pending", True), ("blocked", False), ("pending", True)]            # blocked for want of its skill: settled too
+        ("pending", True), ("blocked", False), ("pending", False)]           # S02 is settled, but its ancestor S01 is pending
 
     # The full audit: the evaluator's step becomes ready once every other step is done, blocked or not_run.
-    audit = json.loads((helpers.REPO / "skills" / "qa-orchestrator" / "assets" / "plans" / "audit.json").read_text(encoding="utf-8"))
-    plan_id = plan.create(repo, actor, audit)["data"]["id"]
+    plan_id = plan.create(repo, actor, _shipped_template("audit"))["data"]["id"]
     recs.chain(repo, actor)                                                  # a requirement and a risk: S01 and S03 are done
 
     def audit_steps():
@@ -524,3 +523,43 @@ def test_a_blocked_dependency_does_not_hold_its_dependents(repo, actor):
     found = audit_steps()
     assert (found["S14"]["status"], found["S14"]["ready"]) == ("pending", True)
     assert all(not s["ready"] for i, s in found.items() if i != "S14")
+
+
+def _shipped_template(mode):
+    return json.loads((helpers.REPO / "skills" / "qa-orchestrator" / "assets" / "plans" / (mode + ".json")).read_text(encoding="utf-8"))
+
+
+def test_reporting_waits_for_every_ancestor_in_the_change_plan(repo, actor):
+    """Readiness waits for every ancestor, not only the steps a step names: in the targeted review, reporting (S04) names S02
+    and S03 only, and both blocked for want of their skills does not make it ready while the map (S01) is still pending."""
+    plan.create(repo, actor, _shipped_template("change"))
+    installed = ["qa-codebase-intelligence", "qa-reporting"]                  # no regression guard, no test execution
+    steps = {s["id"]: s for s in plan.status(repo, installed_skills=installed)["steps"]}
+    assert [(steps[i]["status"], steps[i]["ready"]) for i in ("S01", "S02", "S03", "S04")] == [
+        ("pending", True), ("blocked", False), ("blocked", False), ("pending", False)]
+    plan.update(repo, actor, "PLAN-0001", "S01", "not_run", "the change touches only documentation")
+    steps = {s["id"]: s for s in plan.status(repo, installed_skills=installed)["steps"]}
+    assert (steps["S04"]["status"], steps["S04"]["ready"]) == ("pending", True)
+
+
+def test_records_from_before_the_plan_do_not_satisfy_it(repo, actor):
+    """A requirement or risk output counts the records upserted after the plan was created, in ledger order: an earlier
+    audit's requirements and risk register do not settle this plan's analysis steps. Changing one of them after the plan
+    was created counts, as a new one does."""
+    import test_records as recs
+    from qa import records
+
+    recs.chain(repo, actor)                                                  # REQ-001 and RSK-001, before the plan
+    plan_id = plan.create(repo, actor, _shipped_template("audit"))["data"]["id"]
+
+    def analysis():
+        steps = {s["id"]: s for s in plan.status(repo, plan_id)["steps"]}
+        return [(steps[i]["status"], steps[i]["outputs"][0]["detail"]) for i in ("S01", "S03")]
+
+    assert analysis() == [("pending", "0 of 1 requirement records"), ("pending", "0 of 1 risk records")]
+    assert plan.status(repo, plan_id)["steps"][0]["ready"] is True          # so qa-requirements is dispatched for this plan
+    records.add(repo, actor, "requirement", {"id": "REQ-001", "priority": "should"})
+    assert analysis() == [("done", "1 of 1 requirement records"), ("pending", "0 of 1 risk records")]
+    records.add(repo, actor, "risk", recs.rsk(title="An expired code is still accepted"))   # RSK-002, new
+    assert analysis() == [("done", "1 of 1 requirement records"), ("done", "1 of 1 risk records")]
+    assert set(state.load(repo)["risks"]) == {"RSK-001", "RSK-002"}

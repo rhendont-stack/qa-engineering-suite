@@ -12,9 +12,10 @@ A step's status, first match:
 3. ``blocked``: a recorded hold, or its skill is not installed (§15.3), with a ``remedy`` naming ``/plugin install``.
 4. ``pending``.
 
-A step is ``ready`` when it is ``pending`` and each step it depends on is settled: ``done``, ``not_run`` or ``blocked``. A
-blocked step does not hold its dependents back: the run continues past it and the evaluator records the gap. Readiness
-only orders the work; whether a step may run is decided when it runs (trust, grants, engine).
+A step is ``ready`` when it is ``pending`` and every ancestor (each step it depends on, directly or through another step)
+is settled: ``done``, ``not_run`` or ``blocked``. A blocked step does not hold its dependents back: the run continues past
+it and the evaluator records the gap. Readiness only orders the work; whether a step may run is decided when it runs
+(trust, grants, engine).
 
 An output kind counts only at the plan's commit. What each kind needs:
 
@@ -26,8 +27,10 @@ An output kind counts only at the plan's commit. What each kind needs:
 * ``report``: ``min_count`` rendered reports whose gate evaluated the commit, optionally holding ``format``.
 * ``revalidation``: ``min_count`` revalidations (``RVL-``) of a fix whose ``fix_commit`` is the commit, with an
   outcome in ``outcome_in`` (default: passed). Only a recorded revalidation meets it, so "verify the fix" is never done by a claim.
-* ``requirement`` and ``risk``: ``min_count`` requirement or risk records. These two are the exception to the rule above:
-  a record is not pinned to a commit, so the commit frozen into the output is not consulted.
+* ``requirement`` and ``risk``: ``min_count`` requirement or risk records recorded after the plan was created: distinct
+  IDs that an upsert after the plan's ``plan.created`` event named, in ledger order, and that the state still holds. These
+  two are the exception to the rule above: a record is not pinned to a commit, so the commit frozen into the output is not
+  consulted; the ledger's order stands in for it, so an earlier run's records do not settle a new plan.
 
 A pre-production plan (mode ``release``) is of one exact commit on a clean tree, and fails closed: ``create`` refuses it,
 recording nothing, when the tree has changes outside ``.qa/`` or there is no commit to pin (``release_target_not_clean``).
@@ -38,7 +41,7 @@ import copy
 import graphlib
 import os
 import stat
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from . import gitinfo, ledger, schema, state
 from .canonical import loads
@@ -50,7 +53,8 @@ from .workspace import Workspace, read_limited
 
 _TEMPLATE = {"$ref": "plan.schema.json#/$defs/template"}
 NOT_CLEAN = "release_target_not_clean"
-_RECORDS = {"requirement": ("requirements", "requirement records"), "risk": ("risks", "risk records")}
+_RECORDS = {"requirement": ("requirements", "requirement.upserted", "requirement records"),
+            "risk": ("risks", "risk.upserted", "risk records")}  # kind: (state key, the upsert event, noun)
 SETTABLE = ("blocked", "not_run", "pending")
 _STATUSES = ("pending", "done", "blocked", "not_run")
 _SETTLED = ("done", "blocked", "not_run")  # for ordering: a dependency in one of these no longer holds its dependents
@@ -192,7 +196,36 @@ def _gates(st: dict, output: dict) -> List[str]:
                   and (output.get("verdict_in") is None or g["verdict"] in output["verdict_in"]))
 
 
-def _evaluate(ws: Workspace, st: dict, output: dict) -> Tuple[bool, str]:
+def _folds(event: dict) -> bool:
+    """Whether ``state.fold`` reduces ``event``: it drops one whose data does not fit its event schema."""
+    try:
+        schema.validate(event["data"], "events/%s.schema.json" % event["type"])
+    except QaError as exc:
+        if exc.code != "schema_invalid":
+            raise
+        return False
+    return True
+
+
+def _recorded_after(ws: Workspace, plan_id: str) -> Dict[str, Set[str]]:
+    """For each record kind, the IDs that an upsert after the plan's ``plan.created`` event named, in ledger order.
+
+    The order is the fold's (``ledger.iter_all_events``), and only events the fold reduces count, the plan's creation
+    included: the window opens at the first ``plan.created`` of this ID that folds, the one the state keeps."""
+    found: Dict[str, Set[str]] = {kind: set() for kind in _RECORDS}
+    kinds = {event_type: kind for kind, (_key, event_type, _noun) in _RECORDS.items()}
+    created = False
+    for event in ledger.iter_all_events(ws):
+        data = event["data"]
+        if not created:
+            created = (event["type"] == "plan.created" and isinstance(data, dict) and data.get("id") == plan_id
+                       and _folds(event))
+        elif event["type"] in kinds and _folds(event):
+            found[kinds[event["type"]]].add(data["id"])
+    return found
+
+
+def _evaluate(ws: Workspace, st: dict, output: dict, after: Dict[str, Set[str]]) -> Tuple[bool, str]:
     kind, wanted, commit = output["kind"], output["min_count"], output["commit"]
     if kind == "execution":
         return _count(len(_executions(st, output["skill"], commit)), wanted, "executions by %s" % output["skill"])
@@ -205,9 +238,9 @@ def _evaluate(ws: Workspace, st: dict, output: dict) -> Tuple[bool, str]:
         return _artifact(ws, output)
     if kind == "gate":
         return _count(len(_gates(st, output)), wanted, "gate evaluations")
-    if kind in _RECORDS:  # not commit-pinned: a record carries no commit
-        key, noun = _RECORDS[kind]
-        return _count(len(st[key]), wanted, noun)
+    if kind in _RECORDS:  # not commit-pinned: a record carries no commit, so the ledger's order stands in for it
+        key, _event_type, noun = _RECORDS[kind]
+        return _count(len(after[kind] & set(st[key])), wanted, noun)
     if kind == "revalidation":
         wanted_outcomes = output.get("outcome_in", ["passed"])
         found = sum(1 for r in st["revalidations"].values() if r["fix_commit"] == commit and r["outcome"] in wanted_outcomes)
@@ -232,19 +265,37 @@ at all, ``id`` is None and there are no steps.
     if record is None:  # no plan yet is an answer, not an error: the caller creates one
         return {"id": None, "mode": None, "target": None, "steps": [], "counts": {name: 0 for name in _STATUSES}}
     installed = None if installed_skills is None else set(installed_skills)
+    wants_records = any(o["kind"] in _RECORDS for s in record["steps"] for o in s["expected_outputs"])
+    after = _recorded_after(ws, record["id"]) if wants_records else {kind: set() for kind in _RECORDS}
     steps: Dict[str, dict] = {}
     for step in record["steps"]:
         outputs = []
         for output in step["expected_outputs"]:
-            met, detail = _evaluate(ws, st, output)
+            met, detail = _evaluate(ws, st, output, after)
             outputs.append({"kind": output["kind"], "met": met, "detail": detail})
         steps[step["id"]] = _step_status(step, outputs, installed)
-    for step in record["steps"]:
-        steps[step["id"]]["ready"] = steps[step["id"]]["status"] == "pending" and all(
-            steps[d]["status"] in _SETTLED for d in step["depends_on"])
+    for step_id, ancestors in _ancestors(record["steps"]).items():
+        steps[step_id]["ready"] = steps[step_id]["status"] == "pending" and all(
+            a in steps and steps[a]["status"] in _SETTLED for a in ancestors)
     ordered = [steps[s["id"]] for s in record["steps"]]
     return {"id": record["id"], "mode": record["mode"], "target": copy.deepcopy(record["target"]), "steps": ordered,
             "counts": {name: sum(1 for s in ordered if s["status"] == name) for name in _STATUSES}}
+
+
+def _ancestors(plan_steps: List[dict]) -> Dict[str, Set[str]]:
+    """Each step's ancestors: the steps it depends on, directly or through another step."""
+    graph = {s["id"]: list(s["depends_on"]) for s in plan_steps}
+    found: Dict[str, Set[str]] = {}
+    for step_id, direct in graph.items():
+        seen: Set[str] = set()
+        todo = list(direct)
+        while todo:
+            current = todo.pop()
+            if current not in seen:
+                seen.add(current)
+                todo.extend(graph.get(current, ()))
+        found[step_id] = seen
+    return found
 
 
 def _step_status(step: dict, outputs: List[dict], installed: Optional[set]) -> dict:

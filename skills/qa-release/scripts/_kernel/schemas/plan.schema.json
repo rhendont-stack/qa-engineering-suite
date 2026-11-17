@@ -81,7 +81,7 @@
       ]
     },
     "output_kind": {
-      "description": "What an expected output counts. Every kind counts only at the plan's commit, except requirement and risk: they count the requirement and the risk records, which are not pinned to a commit, so the output's commit is ignored for both.",
+      "description": "What an expected output counts. Every kind counts only at the plan's commit, except requirement and risk: they count the requirement and the risk records recorded after the plan was created (distinct IDs that an upsert after the plan's plan.created event named, in ledger order, still held by the state). A record is not pinned to a commit, so the output's commit is ignored for both.",
       "enum": ["execution", "result_set", "artifact", "gate", "report", "revalidation", "requirement", "risk"]
     },
     "output": {
@@ -89,7 +89,7 @@
       "properties": {
         "kind": {"$ref": "#/$defs/output_kind"},
         "skill": {"$ref": "#/$defs/name"},
-        "commit": {"description": "The plan's commit, written by the kernel; ignored for requirement and risk.", "type": ["string", "null"]},
+        "commit": {"description": "The plan's commit, written by the kernel; ignored for requirement and risk, which count the records recorded after the plan was created.", "type": ["string", "null"]},
         "min_count": {"type": "integer", "minimum": 1},
         "status_not_in": {"type": "array", "items": {"type": "string"}},
         "path": {"type": "string", "minLength": 1},
