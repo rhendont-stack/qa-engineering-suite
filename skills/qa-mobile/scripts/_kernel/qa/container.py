@@ -60,6 +60,7 @@ _SERVICE_USER = re.compile(r"[0-9]{1,10}(:[0-9]{1,10})?")
 WORK_MOUNT, EVIDENCE_MOUNT, CONTROL_MOUNT = "/work", "/qa-evidence", "/qa-ctl"
 INPUT_DIR = ".qa-input"  # where the run's inputs land in the archive; a project entry of that name stays out
 SERVICE_SCRIPT = "service.sh"
+_SERVICE_SUFFIX = "-svc"
 # Every container that runs project code: the tests, and the install step, which differs only in having a network.
 _CONFINED = ("--cpus=2", "--memory=2g", "--pids-limit=512", "--init", "--cap-drop=ALL", "--security-opt=no-new-privileges")
 # The steps that only move files (copy in, open the volumes, control in, copy out) run as root whatever user the image
@@ -162,6 +163,11 @@ class Engine:
 
 
 
+def service_name(execution_id: str) -> str:
+    """The exact name of the service container a run with ``execution_id`` starts, as cleanup removes it and reports it."""
+    return "qa-" + execution_id.lower() + _SERVICE_SUFFIX
+
+
 def is_service_user(text: object) -> bool:
     """Whether ``text`` is ``UID`` or ``UID:GID`` in digits: a name could mean anything in the image."""
     return isinstance(text, str) and _SERVICE_USER.fullmatch(text) is not None
@@ -199,7 +205,8 @@ class ContainerOutcome:
     facts: DaemonFacts
     anomalies: Tuple[str, ...] = ()
     cleanup_failed: Tuple[str, ...] = ()  # exact names of objects that could not be removed
-    # {"image", "image_id", "network_mode", "running_at_end", "exit_code"} as the daemon described the service; None without one
+    # {"image", "image_id", "network_mode", "running_at_end", "exit_code", "container_id"} as the daemon described the service;
+    # None without one
     service: Optional[dict] = None
     service_log: bytes = b""  # what ``logs`` returned, stdout then stderr, within ``max_bytes``
     service_log_dropped: int = 0  # bytes of it past the cap
@@ -392,7 +399,7 @@ def _service_facts(image: str, info: dict) -> dict:
     code = state.get("ExitCode")
     return {"image": image, "image_id": _text(info.get("Image")), "network_mode": _text(_section(info, "HostConfig").get("NetworkMode")),
             "running_at_end": running, "exit_code": code if not running and isinstance(code, int) and not isinstance(code, bool)
-            and state.get("Status") in ("exited", "dead") else None}
+            and state.get("Status") in ("exited", "dead") else None, "container_id": _text(info.get("Id"))}
 
 
 def _effective_network(test_mode: str, service_info: Optional[dict]) -> Tuple[str, bool]:
@@ -424,7 +431,7 @@ class _Pipeline:
         self.engine, self.spec = engine, spec
         self.name = "qa-" + spec.execution_id.lower()
         self.work, self.evidence, self.control = self.name + "-work", self.name + "-evidence", self.name + "-ctl"
-        self.service = self.name + "-svc"
+        self.service = service_name(spec.execution_id)
         self.label = "--label=qa.execution=" + spec.execution_id
         self.containers: List[str] = []  # each name is recorded before the spawn that could create it
         self.volumes: List[str] = []
@@ -501,7 +508,8 @@ class _Pipeline:
     def _start_service(self) -> None:
         """Detached, with no network of its own: the tests join its namespace, so loopback is all either of them has."""
         service = self.spec.service
-        args = self._container(["run", "-d"], "-svc", "none", "sh", [self.work + ":" + WORK_MOUNT + ":ro", self.control + ":" + CONTROL_MOUNT + ":ro"],
+        args = self._container(["run", "-d"], _SERVICE_SUFFIX, "none", "sh",
+                               [self.work + ":" + WORK_MOUNT + ":ro", self.control + ":" + CONTROL_MOUNT + ":ro"],
                                [CONTROL_MOUNT + "/" + SERVICE_SCRIPT], confined=True, image=service.image, user=service.user)
         self._require_ok("service_start", self._call(args), image=service.image)
 

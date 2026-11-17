@@ -802,7 +802,7 @@ def test_service_and_tool_share_only_loopback(fake_engine):
     assert "--network=container:" + SVC in tests and "--network=none" not in tests
     assert (out.network_mode, out.anomalies) == ("none", ())
     assert out.service == {"image": SERVICE_IMAGE, "image_id": SERVICE_IMAGE_ID, "network_mode": "none", "running_at_end": True,
-                           "exit_code": None}
+                           "exit_code": None, "container_id": SVC_ID}
 
 
 def test_the_service_script_travels_on_stdin_only(fake_engine):

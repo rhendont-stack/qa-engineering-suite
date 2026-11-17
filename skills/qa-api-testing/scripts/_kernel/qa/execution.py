@@ -46,6 +46,7 @@ _MAX_INPUTS = 64
 _MAX_INPUT_BYTES = 16 * 2 ** 20
 _SCOPES = ("targeted", "full")
 _ATTEMPT_ACTIVITY = "test-execution-local"
+_DB_EPHEMERAL = "db-ephemeral"  # recorded with its basis when the run's own service gave it (authz.suite_created)
 _DEFAULT_ACTIVITY = "static-analysis"  # allowed without authority (§12.2)
 _LOAD_TEST = "load-test"  # its grants carry max_vus, max_rps and max_duration_s (§12.2)
 _LOAD_LIMIT_EXCEEDED = "load_limit_exceeded"  # the anomaly, and the reason of a would-be pass past those limits
@@ -458,21 +459,31 @@ def _authorization_groups(cfg: dict, run_environment: dict, hosts: Tuple[str, ..
 
 
 def _authorize(run: _Run, gate: _Gate) -> None:
-    """Every required activity against every group, each with that group's hosts only."""
+    """Every required activity against every group, each with that group's hosts only. Each group's environment is
+    seen through ``authz.suite_created`` first: a run that starts its own service, in a container, naming loopback
+    hosts only, gives an ephemeral environment the suite-created basis (§12.2), and an allowed db-ephemeral on that
+    basis records it (this supersedes deviation 79)."""
     groups = _authorization_groups(run.cfg, run.environment, gate.decision.hosts, gate.decision.environments)
     now = ids.now_utc()
+    containerized = run.req.container is not None
+    kernel_service = run.req.service is not None
     # A grant never covers a per-target activity with no host, so checking one on an environment
     # no host resolves to would deny a run that the host's own environment authorizes.
     checks = [(activity, environment, hosts) for activity in gate.decision.required_activities
               for environment, hosts in groups
               if hosts or activity not in vocab.PER_TARGET_ACTIVITIES or len(groups) == 1]
     for position, (activity, environment, hosts) in enumerate(checks):
-        verdict = authz.check(run.st, run.cfg, activity=activity, environment=environment, hosts=tuple(hosts), now=now,
-                              containerized=run.req.container is not None)
+        # Every host the run names (the command's, the install's and the service's), not this group's alone.
+        seen = authz.suite_created(environment, kernel_service=kernel_service, containerized=containerized,
+                                   hosts=gate.decision.hosts)
+        verdict = authz.check(run.st, run.cfg, activity=activity, environment=seen, hosts=tuple(hosts), now=now,
+                              containerized=containerized)
         if position == 0:
             gate.authorization = verdict.authorization
         if verdict.allowed:
             entry = {"activity": activity, "environment": environment["id"], "authorization": verdict.authorization}
+            if activity == _DB_EPHEMERAL and seen.get("ephemeral_basis") == authz.SUITE_CREATED:
+                entry["basis"] = authz.SUITE_CREATED
             if entry not in gate.authorizations:
                 gate.authorizations.append(entry)
             continue
@@ -1041,20 +1052,31 @@ def _unpack_evidence(run: _Run, directory: Path, files: Dict[str, bytes]) -> Non
             run.note("%s could not be unpacked (%s)" % (_recordable(name), type(exc).__name__))
 
 
-def _service_block(run: _Run, outcome: Optional[container.ContainerOutcome]) -> Optional[dict]:
-    """What the daemon said about the service; a service that never started is the request with nothing observed."""
+def _service_block(run: _Run, outcome: Optional[container.ContainerOutcome], left: Iterable[str]) -> Optional[dict]:
+    """What the daemon said about the service (its container ID among it), and whether cleanup removed it; a service
+    that never started is the request with nothing observed. The suite-created basis (§12.2) is a container the
+    kernel started, recorded by ID and image digest, and removed afterwards: one cleanup left is a limitation."""
     if run.req.service is None:
         return None
     if outcome is not None and outcome.service is not None:
-        return outcome.service
-    return {"image": run.req.service, "image_id": None, "network_mode": None, "running_at_end": False, "exit_code": None}
+        block = dict(outcome.service)
+    else:
+        block = {"image": run.req.service, "image_id": None, "network_mode": None, "running_at_end": False, "exit_code": None,
+                 "container_id": None}
+    name = container.service_name(run.execution_id)
+    block["removed"] = name not in left
+    if not block["removed"]:
+        run.note("service_not_removed: %s was left on the engine; remedy: %s" % (name, _CONTAINER_REMEDIES["container_cleanup_failed"]))
+    return block
 
 
-def _container_block(run: _Run, engine: container.Engine, outcome: Optional[container.ContainerOutcome], install_ran: bool) -> dict:
+def _container_block(run: _Run, engine: container.Engine, outcome: Optional[container.ContainerOutcome], install_ran: bool,
+                     left: Iterable[str] = ()) -> dict:
+    """The container route's record; ``left`` names the objects cleanup could not remove."""
     return {"image": run.req.container, "image_id": (outcome.image_id or None) if outcome else None, "engine_kind": engine.kind,
             "daemon_version": outcome.facts.version if outcome else None,
             "network_mode": (outcome.network_mode or None) if outcome else None, "install_ran": install_ran,
-            "service": _service_block(run, outcome)}
+            "service": _service_block(run, outcome, tuple(left))}
 
 
 def _staged_inputs(scratch: Path, inputs: Iterable[_Input]) -> List[Tuple[str, Path]]:
@@ -1084,7 +1106,8 @@ def _not_contained(run: _Run, engine: container.Engine, started_at: str, exc: Ex
     nothing = runner.RunOutcome(exit_code=None, signal=None, timed_out=False, spawn_error=None, started_at=started_at, ended_at=now,
                                 duration_ms=0, stdout=b"", stderr=b"", stdout_dropped=0, stderr_dropped=0, orphaned_output=False)
     install_ran = run.req.install is not None and step not in _BEFORE_INSTALL
-    return _Ran(nothing, dict(envinfo.host_facts(), tools={}), _container_block(run, engine, None, install_ran), dependency_unavailable=True)
+    return _Ran(nothing, dict(envinfo.host_facts(), tools={}), _container_block(run, engine, None, install_ran, details.get("cleanup_failed", ())),
+                dependency_unavailable=True)
 
 
 def _in_container(run: _Run, gate: _Gate, directory: Path, timeout_s: float) -> _Ran:
@@ -1107,7 +1130,7 @@ def _in_container(run: _Run, gate: _Gate, directory: Path, timeout_s: float) -> 
     _note_cleanup(run, finished.cleanup_failed)
     outcome = _stream_for_the_record(run, engine, finished.run)
     environment = envinfo.container_facts(finished.facts.os, finished.facts.arch)
-    block = _container_block(run, engine, finished, finished.install_ran)
+    block = _container_block(run, engine, finished, finished.install_ran, finished.cleanup_failed)
     if finished.install_failed:
         how = "timed out" if outcome.timed_out else "exited %s" % outcome.exit_code
         run.note("the install step %s; the tests did not run and the logs are the install's; remedy: fix the install script or its grant" % how)

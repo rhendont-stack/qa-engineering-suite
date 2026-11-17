@@ -122,14 +122,16 @@
       "additionalProperties": false
     },
     "service": {
-      "description": "The fixture service of a container run, as the daemon described it after the tests. image_id and network_mode are null when it did not say; running_at_end is false unless it was seen running; exit_code is set only for a service that had exited.",
+      "description": "The fixture service of a container run, as the daemon described it after the tests. image_id and network_mode are null when it did not say; running_at_end is false unless it was seen running; exit_code is set only for a service that had exited. container_id is the ID the daemon gave the service (null when it did not say) and removed is whether cleanup removed it; both are absent from records made before they were kept.",
       "type": "object",
       "properties": {
         "image": {"type": "string"},
         "image_id": {"type": ["string", "null"]},
         "network_mode": {"type": ["string", "null"]},
         "running_at_end": {"type": "boolean"},
-        "exit_code": {"type": ["integer", "null"]}
+        "exit_code": {"type": ["integer", "null"]},
+        "container_id": {"type": ["string", "null"]},
+        "removed": {"type": "boolean"}
       },
       "required": ["image", "image_id", "network_mode", "running_at_end", "exit_code"],
       "additionalProperties": false
@@ -268,7 +270,8 @@
       "properties": {
         "activity": {"$ref": "defs.schema.json#/$defs/activity"},
         "environment": {"type": "string"},
-        "authorization": {"type": "string"}
+        "authorization": {"type": "string"},
+        "basis": {"const": "suite-created", "description": "Set on a db-ephemeral check allowed because the run started its own service, in a container, naming loopback hosts only (section 12.2)."}
       },
       "required": ["activity", "environment", "authorization"],
       "additionalProperties": false

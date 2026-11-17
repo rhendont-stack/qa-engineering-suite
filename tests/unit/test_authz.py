@@ -189,7 +189,7 @@ SUITE_DB = {"id": "made", "class": "ephemeral", "ephemeral_basis": "suite-create
 
 def test_ci_pinned_state_confines_db_ephemeral_to_a_database_the_suite_created():
     """§12.2: db-ephemeral "for containers the suite creates". config.json cannot declare that basis on an ephemeral
-    environment, and declaring it on another class proves nothing, so in milestone 4b no CI job runs db-ephemeral."""
+    environment, and declaring it on another class proves nothing: only authz.suite_created gives it, per run."""
     declared_ci = dict(CI, ephemeral_basis="suite-created")   # config validation checks the basis on ephemeral environments only
     cfg = _trusting(_cfg(CI, EPH, SUITE_DB))
     cfg["standing_authorizations"] += [{"environment": env["id"], "activities": ["db-ephemeral"]} for env in (CI, EPH, SUITE_DB)]
@@ -202,6 +202,47 @@ def test_ci_pinned_state_confines_db_ephemeral_to_a_database_the_suite_created()
     assert authz.runner_confined("db-ephemeral", SUITE_DB) and authz.runner_confined("test-execution-local", CI)
     assert not authz.runner_confined("db-write", SUITE_DB)
     assert chk(state.empty_state(), cfg, "db-ephemeral", EPH).authorization == "standing:eph"   # unchanged outside a pin
+
+
+LOOPBACK_HOSTS = ("127.0.0.1", "127.8.9.10", "localhost", "LOCALHOST:5432", "::1", "[::1]:5432", "http://127.0.0.1:8080/x",
+                  "http://[::1]/", "https://localhost/")
+NOT_LOOPBACK = ("db.example.com", "192.0.2.5", "0.0.0.0", "::", "::ffff:127.0.0.1", "localhost.example.com", "",
+                "http://db.example.com/", "https://192.0.2.5:5432", None)
+
+
+def test_suite_created_applies_only_to_a_kernel_service_on_loopback():
+    """All four conditions or nothing: an ephemeral class, the run's own --service, a container, loopback hosts only."""
+    widened = authz.suite_created(EPH, kernel_service=True, containerized=True, hosts=LOOPBACK_HOSTS)
+    assert widened == dict(EPH, ephemeral_basis="suite-created") and widened is not EPH
+    assert EPH["ephemeral_basis"] == "user-declared"   # a copy: the configuration's own environment is never changed
+    assert authz.suite_created(EPH, kernel_service=True, containerized=True, hosts=())["ephemeral_basis"] == "suite-created"
+    for host in NOT_LOOPBACK:
+        assert authz.suite_created(EPH, kernel_service=True, containerized=True, hosts=("127.0.0.1", host)) is EPH, host
+    for kernel_service, containerized in ((False, True), (True, False), (False, False), ("yes", True), (True, 1)):
+        assert authz.suite_created(EPH, kernel_service=kernel_service, containerized=containerized, hosts=()) is EPH
+    for env in (LOCAL, CI, STAGING, PROD, {"id": "shared", "class": "shared-test"}, dict(CI, ephemeral_basis="user-declared")):
+        assert authz.suite_created(env, kernel_service=True, containerized=True, hosts=("127.0.0.1",)) is env, env["id"]
+    assert authz.suite_created(EPH, kernel_service=True, containerized=True, hosts="localhost") is EPH   # one text is no list
+
+
+def test_ci_pinned_db_ephemeral_needs_the_kernel_service():
+    """In a CI-pinned workspace db-ephemeral on a user-declared ephemeral environment is allowed only as suite_created reads
+    it for a run that starts its own service in a container and names loopback hosts only."""
+    cfg = _cfg(EPH)
+    cfg["standing_authorizations"].append({"environment": "eph", "activities": ["test-execution-local", "db-ephemeral"]})
+    st = _ci_pinned_state()
+
+    def db(kernel_service, containerized=True, hosts=()):
+        env = authz.suite_created(EPH, kernel_service=kernel_service, containerized=containerized, hosts=hosts)
+        return authz.check(st, cfg, activity="db-ephemeral", environment=env, hosts=hosts, now=ids.now_utc(),
+                           containerized=containerized)
+
+    allowed = db(True, hosts=("127.0.0.1",))
+    assert (allowed.allowed, allowed.authorization) == (True, "standing:eph")
+    for denied in (chk(st, cfg, "db-ephemeral", EPH), db(False), db(True, containerized=False), db(True, hosts=("192.0.2.5",))):
+        assert (denied.allowed, denied.reason) == (False, "policy_denied") and "the suite created" in denied.detail
+    ci_env = authz.suite_created(CI, kernel_service=True, containerized=True, hosts=())
+    assert chk(st, cfg, "db-ephemeral", ci_env).reason == "policy_denied"   # a ci environment never takes the basis
 
 
 def test_ci_pinned_state_allows_network_download_only_to_hosts_a_ci_environment_declares():

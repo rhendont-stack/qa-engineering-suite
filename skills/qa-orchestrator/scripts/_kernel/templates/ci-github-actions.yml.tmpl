@@ -30,7 +30,7 @@ jobs:
       - name: Pin the workspace to the accepted configuration
         run: |
           $begin
-${steps}      - name: Bundle the evidence
+${pulls}${steps}      - name: Bundle the evidence
         if: $${{ !cancelled() }}
         run: |
           $bundle

@@ -6,8 +6,8 @@
 2. ``db-write`` and ``dast-active`` on a ``production`` environment are ``policy_denied``;
 3. a ``ci`` environment outside a CI-pinned workspace (``config.ci_pinned``: ``qa ci begin`` ran there) is
    ``policy_denied``, and in a CI-pinned workspace so is any activity ``runner_confined`` refuses, whatever the
-   environment (one outside ``vocab.RUNNER_CONFINED``, or ``db-ephemeral`` on a database the suite did not create);
-   nothing reads ``CI=true``;
+   environment (one outside ``vocab.RUNNER_CONFINED``, or ``db-ephemeral`` on a database the suite did not create:
+   an environment ``suite_created`` did not give the basis); nothing reads ``CI=true``;
 4. ``static-analysis`` is allowed by default;
 5. any other activity runs something on this machine unless the check is ``containerized``, which
    only ``execution`` sets, and only for a run it then hands to the container pipeline (§12.2). So
@@ -54,7 +54,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import config, ids, ledger, redact, state, vocab
 from .errors import QaError
@@ -84,20 +84,52 @@ _CI_NOT_CONFINED = "%s is not confined to the CI runner, and this workspace is C
 _CI_DB_NOT_SUITE_CREATED = ("%s is confined to the CI runner only on an ephemeral environment the suite created, and this "
                             "workspace is CI-pinned (`qa ci begin`)")
 _DB_EPHEMERAL = "db-ephemeral"
+SUITE_CREATED = "suite-created"
 
 
 def runner_confined(activity: str, environment: dict) -> bool:
     """Whether a CI-pinned workspace may check ``activity`` against ``environment`` (§12.2 "Unattended CI"): an activity of
     ``vocab.RUNNER_CONFINED``, with ``db-ephemeral`` only "for containers the suite creates", that is on an ``ephemeral``
-    environment whose basis is ``suite-created``. config.json cannot declare that basis there (``config.semantic_errors``),
-    a basis declared on another class proves nothing, and nothing in this milestone records one, so no CI job runs
-    db-ephemeral until the container route (D22) does. ``ci.generate`` skips runs by the same test.
+    environment whose basis is ``suite-created``. config.json cannot declare that basis there (``config.semantic_errors``)
+    and a basis declared on another class proves nothing: only ``suite_created`` gives it, per run. ``ci.generate`` skips
+    runs by the same test.
     """
     if activity not in vocab.RUNNER_CONFINED:
         return False
     if activity == _DB_EPHEMERAL:
-        return environment.get("class") == "ephemeral" and environment.get("ephemeral_basis") == "suite-created"
+        return environment.get("class") == "ephemeral" and environment.get("ephemeral_basis") == SUITE_CREATED
     return True
+
+
+def _loopback(host: Any) -> bool:
+    """Whether ``host``, read as ``check`` reads hosts, names this machine's loopback: ``localhost``, an IPv4 address in
+    127.0.0.0/8 or ``::1``. An IPv4-mapped IPv6 address does not count, so the answer is the same on every interpreter."""
+    name = _host_name(host)
+    if name is None:
+        return False
+    if name == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return address.is_loopback and not (address.version == 6 and address.ipv4_mapped is not None)
+
+
+def suite_created(environment: dict, *, kernel_service: bool, containerized: bool, hosts: Sequence[str]) -> dict:
+    """``environment`` as a run that starts its own fixture database reads it (§12.2: ``suite-created`` is "a container the
+    kernel started itself, recorded by ID and image digest, and removed afterwards").
+
+    A copy with ``ephemeral_basis`` ``suite-created`` only when all four hold: the environment's class is ``ephemeral``;
+    the run starts its own ``--service`` (``kernel_service``); it runs in a container (``containerized``), so its tests
+    join that service's network namespace and share loopback with it alone; and every host it names is loopback, so
+    nothing it names lies past that namespace. Otherwise ``environment`` itself, unchanged. The basis is derived for the
+    run, never stored in config.json, which cannot declare it.
+    """
+    if (environment.get("class") != "ephemeral" or kernel_service is not True or containerized is not True
+            or isinstance(hosts, (str, bytes)) or not all(_loopback(host) for host in hosts)):
+        return environment
+    return dict(environment, ephemeral_basis=SUITE_CREATED)
 
 
 def untrusted_host(activity: str) -> str:

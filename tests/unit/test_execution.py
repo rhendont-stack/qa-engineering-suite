@@ -2093,3 +2093,86 @@ def test_a_double_quoted_evidence_path_reaches_the_report(trusted, actor, py):  
     command = " ".join(shlex.quote(word) for word in py.argv(WRITE_JUNIT)) + ' "{evidence}/junit.xml" pass'
     r = execution.execute(trusted, actor, execution.RunRequest(command=command, shell=True, reports=(("junit", "{evidence}/junit.xml"),)))
     assert r["status"] == "passed" and r["tests"]["total"] == 1
+
+
+# --------------------------------------------------------------------------- a run's own service and db-ephemeral (5b)
+
+FIXTURE_PG = {"id": "fixture-pg", "class": "ephemeral", "ephemeral_basis": "user-declared", "dsn_env": "QA_FIXTURE_DSN",
+              "base_urls": ["http://192.0.2.7"]}
+CREATE_TABLE = 'psql "$QA_FIXTURE_DSN" -X -q -v ON_ERROR_STOP=1 -c "CREATE TABLE probe (id int)"'
+SUITE_CREATED_ENTRY = {"activity": "db-ephemeral", "environment": "fixture-pg", "authorization": "standing:fixture-pg",
+                       "basis": "suite-created"}
+
+
+def _fixture_pg_config(ws, actor):
+    """``ws`` initialised, with fixture-pg declared and a standing authorization for its tests and db-ephemeral."""
+    config.record_initialized(ws, actor)
+    cfg = config.load_config(ws)
+    cfg["environments"].append(dict(FIXTURE_PG))
+    cfg["standing_authorizations"].append({"environment": "fixture-pg", "activities": ["test-execution-local", "db-ephemeral"]})
+    config.write_config(ws, cfg)
+    config.accept(ws, actor, "ok")
+    return ws
+
+
+def _db_run(ws, actor, **over):
+    import test_run_container as daemon
+
+    fields = dict(command=CREATE_TABLE, shell=True, activity="db-ephemeral", environment="fixture-pg", container=daemon.IMAGE,
+                  service=daemon.SERVICE, service_run=daemon.SERVE)
+    fields.update(over)
+    result = execution.execute(ws, actor, execution.RunRequest(**fields))
+    return result, state.load(ws)["executions"][result["execution"]]
+
+
+def _db_entries(record):
+    return [entry for entry in record["authorizations"] if entry["activity"] == "db-ephemeral"]
+
+
+def test_service_run_records_the_suite_created_basis_on_its_db_ephemeral_authorization(ws, actor, fake_engine, tmp_path):
+    """Supersedes deviation 79: a run that starts its own service, in a container, naming loopback hosts only, records its
+    db-ephemeral authorization as suite-created, with the service's ID and its removal; a CI-pinned workspace allows
+    db-ephemeral on that basis only."""
+    import test_run_container as daemon
+
+    daemon.answer_with_a_service(daemon.answer_as_a_daemon(fake_engine))
+    _fixture_pg_config(ws, actor)
+    result, record = _db_run(ws, actor)
+    assert (result["status"], result["reason"]) == ("passed", None), result
+    assert _db_entries(record) == [SUITE_CREATED_ENTRY]
+    assert all("basis" not in entry for entry in record["authorizations"] if entry["activity"] != "db-ephemeral")
+    service = record["container"]["service"]
+    assert (service["container_id"], service["removed"]) == (daemon.SVC_ID, True)
+    assert not any(text.startswith("service_not_removed") for text in record["limitations"])
+    # Without its own service, or naming a host past loopback, the run is authorized on the declared basis alone.
+    declared = {k: v for k, v in SUITE_CREATED_ENTRY.items() if k != "basis"}
+    _result, record = _db_run(ws, actor, service=None, service_run=None)
+    assert record["status"] != "blocked" and _db_entries(record) == [declared], record["limitations"]
+    _result, record = _db_run(ws, actor, service_run="echo http://192.0.2.7/ready; " + daemon.SERVE)
+    assert record["status"] != "blocked" and _db_entries(record) == [declared], record["limitations"]
+    # A CI-pinned workspace on the same configuration: the service run is allowed on its basis, the bare run is not.
+    root = tmp_path / "pinned"
+    (root / ".qa").mkdir(parents=True)
+    (root / ".qa" / "config.json").write_bytes(ws.path("config.json").read_bytes())
+    from qa import ci
+
+    assert ci.begin(root, actor, config_hash=config.current_hash(ws), environ={})["matched"] is True
+    pinned = workspace.init_workspace(root)[0]
+    result, record = _db_run(pinned, actor)
+    assert (result["status"], _db_entries(record)) == ("passed", [SUITE_CREATED_ENTRY]), result
+    result, _record = _db_run(pinned, actor, service=None, service_run=None)
+    assert (result["status"], result["reason"]) == ("blocked", "policy_denied")
+    assert any("db-ephemeral" in text and "the suite created" in text for text in result["limitations"])
+
+
+def test_a_service_left_on_the_engine_is_a_limitation(ws, actor, fake_engine):
+    import test_run_container as daemon
+
+    daemon.answer_with_a_service(daemon.answer_as_a_daemon(fake_engine))
+    fake_engine.when(lambda args: args[:2] == ["rm", "-f"] and args[-1].endswith("-svc"), exit_code=1,
+                     stderr=b"Error response from daemon: removal of the container is already in progress\n")
+    _fixture_pg_config(ws, actor)
+    result, record = _db_run(ws, actor)
+    assert record["container"]["service"]["removed"] is False
+    assert any(text.startswith("service_not_removed") for text in result["limitations"])
+    assert any(text.startswith("container_cleanup_failed") for text in result["limitations"])

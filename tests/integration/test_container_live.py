@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from qa import config, container, execution, ids, state
+from qa import config, container, execution, ids, state, workspace
 from qa.canonical import loads
 
 pytestmark = pytest.mark.docker
@@ -217,3 +217,70 @@ def test_qa_run_container_on_each_catalog_image(ws, actor, name, image):
     assert not any("container_cleanup_failed" in text_ for text_ in record["limitations"])
     host = text.split(" ")[1] if text.startswith("ssh ") else None
     assert host is None or host not in json.dumps(record)
+
+
+# --------------------------------------------------------------------------- a database the suite created (milestone 5b)
+
+POSTGRES = "postgres@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0"  # the catalog's postgres
+FIXTURE_PG = {"id": "fixture-pg", "class": "ephemeral", "ephemeral_basis": "user-declared", "dsn_env": "QA_FIXTURE_DSN",
+              "base_urls": ["http://192.0.2.7"]}
+# The image's own entrypoint initialises a throwaway cluster as its postgres user (70), then serves on loopback only.
+PG_SERVE = ("export POSTGRES_HOST_AUTH_METHOD=trust POSTGRES_INITDB_ARGS=--no-sync PGDATA=/tmp/pgdata; "
+            "exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 -c fsync=off")
+PG_TEST = ('export QA_FIXTURE_DSN="host=127.0.0.1 port=5432 user=postgres dbname=postgres"\n'
+           "for i in $(seq 1 300); do pg_isready -q -h 127.0.0.1 -p 5432 && break; sleep 0.2; done\n"
+           'psql "$QA_FIXTURE_DSN" -X -q -v ON_ERROR_STOP=1 -c "CREATE TABLE probe (id int)"\n')
+PG_OBJECTS = ("", "-in", "-prep", "-ctl-in", "-install", "-svc", "-out")
+PG_VOLUMES = ("-work", "-evidence", "-ctl")
+
+
+def _exact_objects(engine, execution_id, remove=False):
+    """Inspect, or remove, every object a run with ``execution_id`` may create, one exact name at a time."""
+    name = "qa-" + execution_id.lower()
+    calls = ([(["rm", "-f"] if remove else ["inspect", "--type=container"]) + [name + suffix] for suffix in PG_OBJECTS]
+             + [(["volume", "rm", "-f"] if remove else ["volume", "inspect"]) + [name + suffix] for suffix in PG_VOLUMES])
+    return [(args, engine.run(args, stdin_path=None, timeout_s=60, max_bytes=1 << 20)) for args in calls]
+
+
+def test_ci_pinned_service_run_with_db_ephemeral_runs_and_removes_its_service(ws, actor, tmp_path):
+    """Supersedes deviation 79 on a real engine: in a CI-pinned workspace, a run that starts its own postgres service, in a
+    container, naming loopback only, is allowed db-ephemeral on the suite-created basis, records the service's ID, and
+    removes it; the same request without its own service is refused before anything starts."""
+    text = os.environ.get("QA_TEST_CONTAINER_ENGINE")
+    if text != container.DEFAULT_ENGINE:
+        pytest.skip("tool missing: QA_TEST_CONTAINER_ENGINE is not docker, the engine a CI-pinned workspace uses")
+    from qa import ci
+
+    config.record_initialized(ws, actor)
+    cfg = config.load_config(ws)
+    cfg["environments"].append(dict(FIXTURE_PG))
+    cfg["standing_authorizations"].append({"environment": "fixture-pg", "activities": ["test-execution-local", "db-ephemeral"]})
+    config.write_config(ws, cfg)
+    config.accept(ws, actor, "the live suite's fixture database")
+    root = tmp_path / "pinned"
+    (root / ".qa").mkdir(parents=True)
+    (root / ".qa" / "config.json").write_bytes(ws.path("config.json").read_bytes())
+    assert ci.begin(root, actor, config_hash=config.current_hash(ws), environ={})["matched"] is True
+    pinned = workspace.init_workspace(root)[0]
+    engine = container.Engine(text)
+    request = dict(command=PG_TEST, shell=True, activity="db-ephemeral", environment="fixture-pg", container=POSTGRES,
+                   service=POSTGRES, service_run=PG_SERVE, service_user="70:70", timeout_s=300)
+    try:
+        result = execution.execute(pinned, actor, execution.RunRequest(**request))
+        record = state.load(pinned)["executions"][result["execution"]]
+        assert (result["status"], result["reason"]) == ("passed", None), (result, record["limitations"])
+        assert [entry for entry in record["authorizations"] if entry["activity"] == "db-ephemeral"] == [
+            {"activity": "db-ephemeral", "environment": "fixture-pg", "authorization": "standing:fixture-pg",
+             "basis": "suite-created"}]
+        service = record["container"]["service"]
+        assert len(service["container_id"]) == 64 and all(c in "0123456789abcdef" for c in service["container_id"]), service
+        assert (service["removed"], service["image"], record["container"]["network_mode"]) == (True, POSTGRES, "none")
+        assert not any(text_.startswith(("service_not_removed", "container_cleanup_failed")) for text_ in record["limitations"])
+        for args, done in _exact_objects(engine, result["execution"]):
+            assert done.exit_code == 1 and b"no such" in done.stderr.lower(), (args, done.exit_code, done.stderr)
+        bare = execution.execute(pinned, actor, execution.RunRequest(**dict(request, service=None, service_run=None,
+                                                                            service_user=None)))
+        assert (bare["status"], bare["reason"]) == ("blocked", "policy_denied"), bare
+    finally:  # every run the pinned ledger holds, by its exact names; nothing else
+        for execution_id in state.load(pinned)["executions"]:
+            _exact_objects(engine, execution_id, remove=True)
