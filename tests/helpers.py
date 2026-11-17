@@ -154,6 +154,42 @@ def finishes(check, seconds=5):
         signal.signal(signal.SIGALRM, previous)
 
 
+def png_bytes(width=2, height=1, shade=0):
+    """A small valid PNG: 8-bit greyscale, every pixel ``shade``; another shade or size gives other bytes."""
+    import struct
+    import zlib
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    rows = b"".join(b"\x00" + bytes([shade]) * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def tar_of(members):
+    """An uncompressed tar, as ``tar -c`` writes one, of ``members``: (name, kind, payload) with kind file, dir, symlink,
+    hardlink, fifo or chardev; the payload is a file's bytes or a link's target, and None otherwise."""
+    import io
+    import tarfile
+
+    kinds = {"file": tarfile.REGTYPE, "dir": tarfile.DIRTYPE, "symlink": tarfile.SYMTYPE, "hardlink": tarfile.LNKTYPE,
+             "fifo": tarfile.FIFOTYPE, "chardev": tarfile.CHRTYPE}
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for name, kind, payload in members:
+            info = tarfile.TarInfo(name)
+            info.type = kinds[kind]
+            if kind == "file":
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+                continue
+            if kind in ("symlink", "hardlink"):
+                info.linkname = payload
+            tar.addfile(info)
+    return raw.getvalue()
+
+
 def req(py, *args, **kw):
     """A RunRequest for ``python -c <args>`` that declares ``{evidence}/junit.xml`` as its report."""
     from qa import execution

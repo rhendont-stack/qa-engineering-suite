@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from . import authz, bundle, catalog, changes, ci, compare, config, doctor, execution, findings, fixes, gate, guard, ids, ingest, integrity, ledger, plan, records, redact, report, schema, scripts, state, trace, workspace, worktree
+from . import authz, baseline, bundle, catalog, changes, ci, compare, config, doctor, execution, findings, fixes, gate, guard, ids, ingest, integrity, ledger, plan, records, redact, report, schema, scripts, state, trace, workspace, worktree
 from .canonical import loads
 from .detect import stack as detect_stack, tests as detect_tests
 from .errors import QaError
@@ -43,6 +43,7 @@ WRITE_COMMANDS = (
     "trace link", "trace scan", "trace matrix",
     "fix add", "revalidate", "changes record",
     "ci begin", "ci generate",
+    "baseline accept", "baseline compare",
 )
 
 _RUN_EXIT = {"passed": 0, "failed": 1, "blocked": 3, "inconclusive": 4, "not_run": 5}
@@ -211,6 +212,9 @@ def _add_execution_commands(groups: Dict[str, Any]) -> None:
     run.add_argument("--service-user", metavar="UID[:GID]", help="with --service: the numeric user the service runs as")
     run.add_argument("--input", action="append", metavar="PATH", default=[], dest="inputs",
                      help="with --container: a file under .qa/work/ (relative to the project root), found at /work/.qa-input/ in the container")
+    run.add_argument("--attach", metavar="DIR",
+                     help="with --container: after the tests, keep the PNG files directly in DIR (relative to the working directory) "
+                          "as the run's attachments; links, other files and files past the caps are not kept")
     attach = _command(groups, "ingest", "attach a report file to a recorded execution (a k6 summary also records its metrics and "
                                         "is checked against the run's load-test limits), or import an evidence bundle")
     attach.add_argument("format", choices=("junit", "ctrf", "sarif", "lcov", "cobertura", "jacoco", "mutation", "k6", "axe", "lighthouse", "bundle"),
@@ -380,6 +384,18 @@ def _add_record_commands(groups: Dict[str, Any]) -> None:
                        help="a test that must fail by assertion at the base and pass at the fix (repeatable)")
 
 
+def _add_baseline_commands(groups: Dict[str, Any]) -> None:
+    _group(groups, "baseline", "visual baselines: one attachment of a container run, accepted by name with the user's words")
+    accept = _command(groups, "baseline accept", "make one attachment the baseline of NAME, with the user's own words")
+    compare = _command(groups, "baseline compare", "set one attachment beside the baseline of NAME, by sha256 only, and record it")
+    for leaf in (accept, compare):
+        leaf.add_argument("name", metavar="NAME", help="lowercase words joined by single hyphens, as a plan name")
+        leaf.add_argument("--execution", required=True, metavar="EXE", help="the container run the attachment belongs to")
+        leaf.add_argument("--attachment", required=True, metavar="A001", help="the attachment's id, as the run's record lists it")
+    accept.add_argument("--approval", required=True, metavar="Q", help="the user's own words accepting it, quoted")
+    _command(groups, "baseline list", "the baselines in force, with how their comparisons went")
+
+
 def build_parser() -> _Parser:
     parser = _Parser(prog="qa", description="Evidence-recording QA kernel. Every command prints one JSON object on stdout.")
     parser.add_argument("--workspace", metavar="PATH", help="the project root holding .qa/ (default: search upward from here)")
@@ -402,6 +418,7 @@ def build_parser() -> _Parser:
     _add_detect_commands(groups)
     _add_plan_commands(groups)
     _add_record_commands(groups)
+    _add_baseline_commands(groups)
     return parser
 
 
@@ -785,10 +802,27 @@ def cmd_run(args: argparse.Namespace, ctx: Context) -> int:
         reports=tuple(_report_pair(text) for text in args.report),
         timeout_s=args.timeout, attempt_of=args.attempt_of, activity=args.activity, environment=args.environment,
         scope=args.scope, allow_empty=args.allow_empty, category=args.category, container=args.container, install=args.install,
-        service=args.service, service_run=args.service_run, service_user=args.service_user, inputs=tuple(args.inputs))
+        service=args.service, service_run=args.service_run, service_user=args.service_user, inputs=tuple(args.inputs),
+        attach=args.attach)
     result = execution.execute(ctx.ws, ctx.actor, request)
     ctx.reply(**result)
     return _RUN_EXIT[result["status"]]
+
+
+def cmd_baseline_accept(args: argparse.Namespace, ctx: Context) -> int:
+    ctx.reply(**baseline.accept(ctx.ws, ctx.actor, execution=args.execution, attachment=args.attachment, name=args.name,
+                                approval=args.approval))
+    return 0
+
+
+def cmd_baseline_compare(args: argparse.Namespace, ctx: Context) -> int:
+    ctx.reply(**baseline.compare(ctx.ws, ctx.actor, execution=args.execution, attachment=args.attachment, name=args.name))
+    return 0
+
+
+def cmd_baseline_list(args: argparse.Namespace, ctx: Context) -> int:
+    ctx.reply(**baseline.listing(ctx.ws))
+    return 0
 
 
 def cmd_script_run(args: argparse.Namespace, ctx: Context) -> int:

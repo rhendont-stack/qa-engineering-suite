@@ -1049,7 +1049,7 @@ def test_alert_report_shape(trusted, actor, py):
 def test_execution_record_has_exactly_the_ruled_keys(trusted, actor, py):
     r = execution.execute(trusted, actor, req(py, WRITE_JUNIT, "{evidence}/junit.xml", "pass"))
     doc = schema.load_schema("events/execution.recorded.schema.json")
-    assert doc["additionalProperties"] is False and set(doc["required"]) == set(doc["properties"]) - {"container", "measurements", "suite_script"}  # only a container run has the first, only a run that parsed a measurement the second, only `qa script run` the third
+    assert doc["additionalProperties"] is False and set(doc["required"]) == set(doc["properties"]) - {"container", "measurements", "suite_script", "attachments"}  # only a container run has the first, only a run that parsed a measurement the second, only `qa script run` the third, only a run with --attach the fourth
     assert set(_data(trusted, "execution.recorded")[0]) == set(doc["required"])
     assert set(_record(trusted, r)) == set(doc["required"]) | {"ingested"}
 
@@ -1136,7 +1136,7 @@ def test_results_follow_the_execution_event(trusted, actor, py):
 @pytest.mark.parametrize("name", ["execution.recorded", "result.recorded", "result.reclassified", "command.blocked", "report.ingested"])
 def test_event_schemas_are_closed(name):
     doc = schema.load_schema("events/%s.schema.json" % name)
-    optional = ({"container", "measurements", "suite_script"} if name == "execution.recorded"
+    optional = ({"container", "measurements", "suite_script", "attachments"} if name == "execution.recorded"
                 else {"totals", "anomalies", "report", "limitations"} if name == "report.ingested" else set())
     assert doc["additionalProperties"] is False and set(doc["required"]) == set(doc["properties"]) - optional
 
@@ -2217,3 +2217,177 @@ def test_install_step_activities_never_take_the_suite_created_basis(ws, actor, f
         assert _db_entries(record) == passed, (over, record["authorizations"])
     result, record = _db_run(pinned, actor)  # no install step: the run's own service still gives the basis
     assert (result["status"], _db_entries(record)) == ("passed", [SUITE_CREATED_ENTRY]), result
+
+
+# --------------------------------------------------------------------------- container attachments (milestone 5b, Task 9)
+
+def _is_attach_copy(args):
+    """The file step that copies the attachment directory out: a ``run`` of the helper named ``qa-<exe>-att``."""
+    return args[:1] == ["run"] and any(arg.startswith("--name=qa-") and arg.endswith("-att") for arg in args)
+
+
+def _attach_run(ws, actor, fake_engine, archive, attach="shots", **reply):
+    """One container run through the fake engine whose attachment step answers with ``archive``."""
+    import test_run_container as daemon
+
+    daemon.answer_as_a_daemon(fake_engine)
+    fake_engine.when(_is_attach_copy, stdout=archive, **reply)
+    result = execution.execute(ws, actor, execution.RunRequest(command=["pytest"], container=daemon.IMAGE, reports=daemon.REPORT,
+                                                               attach=attach))
+    return result, state.load(ws)["executions"][result["execution"]]
+
+
+def _limitation(result, prefix):
+    found = [text for text in result["limitations"] if text.startswith(prefix)]
+    assert len(found) == 1, (prefix, result["limitations"])
+    return found[0]
+
+
+def _corrupt_ihdr():
+    from helpers import png_bytes
+
+    data = bytearray(png_bytes(2, 2, 7))
+    data[29] ^= 0xFF  # the IHDR's CRC
+    return bytes(data)
+
+
+def test_attach_refuses_links_and_non_png_and_caps_size_and_count(ws, actor, fake_engine, tmp_path, monkeypatch):
+    """Review Focus 4. Rule: what the container leaves in the attachment directory is untrusted input. Only regular files
+    directly in it, named *.png, whose first bytes are a PNG signature and a well-formed IHDR, within the per-file, count and
+    total caps, are stored, in name order, under names the kernel chooses inside the execution's evidence; the caps are
+    decided from the headers before any data is held, and the copied archive itself is capped. Input classes: a symbolic
+    link, a hard link, a FIFO and a device under .png names; bytes that are not PNG, and a corrupt IHDR, under .png names; a
+    PNG under another name; a subdirectory, a PNG inside it, and member names that climb out or are absolute; a file over
+    the per-file cap; more files than the count cap; files past the total cap; the directory itself replaced by a link; an
+    archive cut at the stream cap. Each refusal is a limitation with its counts, and nothing lands outside the
+    execution's own attachments/ directory."""
+    from helpers import png_bytes, tar_of
+    from qa import doctor
+
+    assert (execution.ATTACH_MAX_FILES, execution.ATTACH_MAX_BYTES, execution.ATTACH_MAX_TOTAL) == (50, 5 * 1024 * 1024,
+                                                                                                    64 * 1024 * 1024)
+    config.record_initialized(ws, actor)
+    good = {"b-%02d.png" % n: png_bytes(3, 2, n) for n in range(execution.ATTACH_MAX_FILES + 1)}  # one past the count cap
+    members = [("shots", "dir", None)] + [("shots/" + name, "file", good[name]) for name in sorted(good, reverse=True)]
+    members += [
+        ("shots/link.png", "symlink", "/etc/passwd"),
+        ("shots/hard.png", "hardlink", "shots/b-00.png"),
+        ("shots/pipe.png", "fifo", None),
+        ("shots/tty.png", "chardev", None),
+        ("shots/text.png", "file", b"this is not a PNG\n"),
+        ("shots/crc.png", "file", _corrupt_ihdr()),
+        ("shots/real.txt", "file", png_bytes(1, 1, 200)),
+        ("shots/sub", "dir", None),
+        ("shots/sub/deep.png", "file", png_bytes(1, 1, 201)),
+        ("shots/../escape.png", "file", png_bytes(1, 1, 202)),
+        ("/abs.png", "file", png_bytes(1, 1, 203)),
+        ("shots/big.png", "file", png_bytes(1, 1, 204) + b"\0" * execution.ATTACH_MAX_BYTES),  # over the cap by its header
+    ]
+    result, record = _attach_run(ws, actor, fake_engine, tar_of(members))
+    assert (result["status"], result["reason"]) == ("passed", None), result
+    kept = sorted(good)[:execution.ATTACH_MAX_FILES]  # name order, not the archive's order
+    assert [(a["id"], a["source"]) for a in record["attachments"]] == [("A%03d" % n, name) for n, name in enumerate(kept, 1)]
+    assert result["attachments"] == record["attachments"]
+    evidence = ws.path("evidence", result["execution"])
+    for entry in record["attachments"]:
+        stored = evidence / "attachments" / (entry["id"] + ".png")
+        assert stat.S_ISREG(os.lstat(str(stored)).st_mode) and stored.read_bytes() == good[entry["source"]]
+        assert (entry["sha256"], entry["bytes"], entry["width"], entry["height"]) == (
+            canonical.sha256_bytes(good[entry["source"]]), len(good[entry["source"]]), 3, 2)
+        name = "attachments/%s.png" % entry["id"]
+        assert name in record["evidence_manifest"]["files"] and record["evidence_manifest"]["ids"][name].startswith("EV-")
+    assert sorted(p.relative_to(evidence).as_posix() for p in evidence.rglob("*") if not p.is_dir()) == sorted(
+        ["command.json", "manifest.json", "stdout.log", "stderr.log", "reports/junit.xml"]
+        + ["attachments/A%03d.png" % n for n in range(1, len(kept) + 1)])
+    for planted in ("escape.png", "abs.png", "deep.png", "link.png", "hard.png", "pipe.png", "tty.png", "text.png", "crc.png",
+                    "real.txt", "big.png"):
+        assert not [p for p in tmp_path.rglob(planted)], planted
+    assert not os.path.lexists("/abs.png")
+    refused = _limitation(result, "attachment_refused: 11 member(s) of shots not stored: ")
+    for count in ("5 not a regular file", "3 not directly in shots", "1 not named *.png", "2 not PNG content"):
+        assert count in refused, refused
+    capped = _limitation(result, "attachments_capped: 2 PNG file(s) of shots not stored: ")
+    assert "1 over 5242880 bytes" in capped and "1 past 50 files" in capped, capped
+    assert doctor.ledger_problems(ws) == []
+    command = canonical.loads((evidence / "command.json").read_bytes())
+    assert command["attach"] == "shots"
+    # The copy is a file step of its own: the working copy read-only, root with one capability, no network, by exact name.
+    exe = result["execution"].lower()
+    assert [call for call in fake_engine.calls if _is_attach_copy(call)] == [[
+        "run", "--rm", "--pull=never", "--network=none", "--entrypoint=tar", "--label=qa.execution=" + result["execution"],
+        "--name=qa-%s-att" % exe, "--cap-drop=ALL", "--security-opt=no-new-privileges", "--cap-add=DAC_READ_SEARCH", "--user=0",
+        "--volume=qa-%s-work:/work:ro" % exe, record["container"]["image"], "-c", "-C", "/work", "shots"]]
+    assert ["rm", "-f", "qa-%s-att" % exe] in fake_engine.calls
+
+    # The total cap: in name order, a file that would pass it is not stored.
+    with monkeypatch.context() as patch:  # undone alone: the fake engine's own patches stay
+        patch.setattr(execution, "ATTACH_MAX_TOTAL", sum(len(good[name]) for name in ("b-46.png", "b-47.png", "b-48.png")))
+        result, record = _attach_run(ws, actor, fake_engine, tar_of(members[:6]))
+        assert [a["source"] for a in record["attachments"]] == ["b-46.png", "b-47.png", "b-48.png"]
+        capped = _limitation(result, "attachments_capped: 2 PNG file(s) of shots not stored: ")
+        assert "2 past %d bytes in all" % execution.ATTACH_MAX_TOTAL in capped, capped
+
+    # The directory itself replaced by a link is never followed: nothing is stored.
+    result, record = _attach_run(ws, actor, fake_engine, tar_of([("shots", "symlink", "/etc")]))
+    assert (result["status"], record["attachments"]) == ("passed", [])
+    assert _limitation(result, "attachment_refused: 1 member(s) of shots not stored: ").endswith("1 shots itself not a directory")
+    assert not ws.path("evidence", result["execution"], "attachments").exists()
+
+    # An archive cut at the stream cap keeps only the members read whole before the cut, and says so.
+    archive = tar_of(members[:4])  # the directory, then b-50, b-49 and b-48
+    cut = archive.index(good["b-49.png"]) + 10  # inside b-49's data
+    result, record = _attach_run(ws, actor, fake_engine, archive[:cut], stdout_dropped=len(archive) - cut)
+    assert [a["source"] for a in record["attachments"]] == ["b-50.png"]
+    assert "stopped at the %d-byte cap" % execution.ATTACH_STREAM_MAX_BYTES in _limitation(result, "attachments_capped: ")
+
+    # A copy that failed stores nothing and says so; the tests' own result stands.
+    result, record = _attach_run(ws, actor, fake_engine, b"", exit_code=2, stderr=b"tar: shots: Cannot stat\n")
+    assert (result["status"], record["attachments"]) == ("passed", [])
+    assert _limitation(result, "attachments_not_copied: ")
+
+
+ATTACH_REFUSED = ("../shots", "/work/shots", "a//b", "-shots", ".", "a/..", "", "a b", "x;y", "_x", "a/./b", "shots/")
+
+
+def test_attach_on_a_host_run_is_refused(ws, actor, fake_engine, qa_cli):
+    """``--attach`` goes only with ``--container``, and only as a plain relative path under the working directory."""
+    import test_run_container as daemon
+
+    config.record_initialized(ws, actor)
+    with pytest.raises(QaError) as refused:
+        execution.execute(ws, actor, execution.RunRequest(command=["pytest"], attach="shots"))
+    assert refused.value.code == "attach_needs_container"
+    for attach in ATTACH_REFUSED:
+        with pytest.raises(QaError) as refused:
+            execution.execute(ws, actor, execution.RunRequest(command=["pytest"], container=daemon.IMAGE, attach=attach))
+        assert refused.value.code == "invalid_attach", attach
+    assert fake_engine.calls == [] and not state.load(ws)["executions"]
+    code, out = qa_cli("run", "--attach", "shots", "--", "true")
+    assert (code, out["error"]["code"]) == (2, "attach_needs_container")
+    code, out = qa_cli("run", "--help")
+    assert "--attach" in out["help"]
+
+
+def test_attachments_reach_no_rendered_report_and_a_bundle_says_it_carries_them(ws, actor, fake_engine, tmp_path):
+    """Deviation 112: attachments are stored as they came, not redacted. No report format embeds their bytes (each lists
+    evidence by name at most); a bundle, which carries the evidence directory whole, says how many it carries."""
+    import base64
+
+    from helpers import png_bytes, tar_of
+    from qa import bundle, report
+
+    config.record_initialized(ws, actor)
+    shots = {"home.png": png_bytes(5, 4, 30), "about.png": png_bytes(5, 4, 40)}
+    result, record = _attach_run(ws, actor, fake_engine, tar_of([("shots", "dir", None)] + [
+        ("shots/" + name, "file", data) for name, data in shots.items()]))
+    assert [a["source"] for a in record["attachments"]] == ["about.png", "home.png"]
+    rendered = report.render(ws, actor, formats=("md", "json", "sarif", "executive", "html"))
+    folder = ws.path("reports", rendered["data"]["id"])
+    assert sorted(p.name for p in folder.iterdir()) == sorted(rendered["data"]["files"]) and len(rendered["data"]["files"]) == 5
+    for path in folder.iterdir():
+        text = path.read_bytes()
+        for data in shots.values():
+            assert data not in text and base64.b64encode(data) not in text and data[:16] not in text, path.name
+        assert b"iVBORw0KGgo" not in text and b"\x89PNG" not in text, path.name  # a PNG's signature, raw or in base64
+    out = bundle.create(ws, actor, tmp_path / "evidence.tar.gz")
+    assert out["attachments_unredacted"] == 2

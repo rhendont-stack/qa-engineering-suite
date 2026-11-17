@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from qa import config, container, execution, ids, state, workspace
-from qa.canonical import loads
+from qa import config, container, execution, ids, integrity, state, workspace
+from qa.canonical import loads, sha256_bytes
 
 pytestmark = pytest.mark.docker
 
@@ -48,6 +48,7 @@ class Live:
         for args in (["inspect", "--type=container", self.name], ["inspect", "--type=container", self.name + "-in"],
                      ["inspect", "--type=container", self.name + "-prep"],
                      ["inspect", "--type=container", self.name + "-install"], ["inspect", "--type=container", self.name + "-out"],
+                     ["inspect", "--type=container", self.name + "-att"],
                      ["volume", "inspect", self.name + "-work"], ["volume", "inspect", self.name + "-evidence"]):
             done = self.engine.run(args, stdin_path=None, timeout_s=60, max_bytes=1 << 20)
             assert done.exit_code == 1 and b"no such" in done.stderr.lower(), (args, done.exit_code, done.stderr)  # 255 is the ssh link
@@ -230,7 +231,7 @@ PG_SERVE = ("export POSTGRES_HOST_AUTH_METHOD=trust POSTGRES_INITDB_ARGS=--no-sy
 PG_TEST = ('export QA_FIXTURE_DSN="host=127.0.0.1 port=5432 user=postgres dbname=postgres"\n'
            "for i in $(seq 1 300); do pg_isready -q -h 127.0.0.1 -p 5432 && break; sleep 0.2; done\n"
            'psql "$QA_FIXTURE_DSN" -X -q -v ON_ERROR_STOP=1 -c "CREATE TABLE probe (id int)"\n')
-PG_OBJECTS = ("", "-in", "-prep", "-ctl-in", "-install", "-svc", "-out")
+PG_OBJECTS = ("", "-in", "-prep", "-ctl-in", "-install", "-svc", "-out", "-att")
 PG_VOLUMES = ("-work", "-evidence", "-ctl")
 
 
@@ -284,3 +285,63 @@ def test_ci_pinned_service_run_with_db_ephemeral_runs_and_removes_its_service(ws
     finally:  # every run the pinned ledger holds, by its exact names; nothing else
         for execution_id in state.load(pinned)["executions"]:
             _exact_objects(engine, execution_id, remove=True)
+
+
+# --------------------------------------------------------------------------- attachments (milestone 5b, Task 9)
+
+PLAYWRIGHT = next(image for name, image in CATALOG if name == "playwright")
+CHROME = ("/ms-playwright/chromium-1255/chrome-linux64/chrome --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage "
+          "--window-size=320,200")
+# Chromium in the pinned playwright image writes two screenshots; beside them, a file under a .png name that is not a PNG
+# (a copy of the image's os-release: the guard denies a redirect onto a project path, not a copy) and a link to one of the
+# screenshots. The junit report makes the run's own result structured.
+SHOTS = ("mkdir shots\n"
+         "%s --screenshot=/work/shots/one.png 'data:text/html,<p>one</p>'\n"
+         "%s --screenshot=/work/shots/two.png 'data:text/html,<p>two</p>'\n"
+         "cp /etc/os-release shots/three.png\n"
+         "ln -s one.png shots/link.png\n"
+         "ls -la shots\n"
+         "printf '<testsuite><testcase classname=\"c\" name=\"shots\"/></testsuite>' > {evidence}/junit.xml\n") % (CHROME, CHROME)
+ATTACH_OBJECTS = ("", "-in", "-prep", "-out", "-att")
+
+
+def test_attachments_leave_the_container_as_declared(ws, actor):
+    """Review Focus 4 on a real engine: of what the run left in its attachment directory, only the two regular PNG files come
+    back, under the kernel's names, byte for byte; the link and the file that is not a PNG are named in a limitation; every
+    container the run created, the attachment copy's among them, and both volumes are gone."""
+    text = os.environ.get("QA_TEST_CONTAINER_ENGINE")
+    if not text:
+        pytest.skip("tool missing: QA_TEST_CONTAINER_ENGINE is not set")
+    config.record_initialized(ws, actor)
+    config.set_value(ws, actor, "container.engine", text, "the live suite's own engine")
+    result = execution.execute(ws, actor, execution.RunRequest(
+        command=SHOTS, shell=True, container=PLAYWRIGHT, reports=(("junit", "{evidence}/junit.xml"),), timeout_s=300, attach="shots"))
+    st = state.load(ws)
+    record = st["executions"][result["execution"]]
+    evidence = ws.path("evidence", result["execution"])
+    print("attachments leg:", result["execution"], result["status"], result["reason"], json.dumps(result.get("attachments")))
+    print("limitations:", json.dumps(record["limitations"]))
+    if (evidence / "stdout.log").is_file():  # a blocked run stores none
+        print("stdout:", (evidence / "stdout.log").read_text(encoding="utf-8", errors="replace")[-2000:])
+    assert (result["status"], result["reason"], result["strength"]) == ("passed", None, "structured"), result
+    assert [(entry["id"], entry["source"]) for entry in record["attachments"]] == [("A001", "one.png"), ("A002", "two.png")]
+    assert result["attachments"] == record["attachments"]
+    for entry in record["attachments"]:
+        data = (evidence / "attachments" / (entry["id"] + ".png")).read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n" and (sha256_bytes(data), len(data)) == (entry["sha256"], entry["bytes"])
+        assert (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")) == (entry["width"], entry["height"])
+        assert entry["width"] > 0 and entry["height"] > 0
+    assert record["attachments"][0]["sha256"] != record["attachments"][1]["sha256"]
+    refused = [line for line in record["limitations"] if line.startswith("attachment_refused: ")]
+    assert len(refused) == 1 and refused[0].startswith("attachment_refused: 2 member(s) of shots not stored: "), refused
+    assert "1 not a regular file" in refused[0] and "1 not PNG content" in refused[0], refused
+    assert not [line for line in record["limitations"]
+                if line.startswith(("attachments_capped", "attachments_not_copied", "container_cleanup_failed", "evidence_not_copied"))]
+    assert integrity.verify_evidence(ws, st) == []
+    engine = container.Engine(text)
+    name = "qa-" + result["execution"].lower()
+    for args in ([["inspect", "--type=container", name + suffix] for suffix in ATTACH_OBJECTS]
+                 + [["volume", "inspect", name + suffix] for suffix in ("-work", "-evidence")]):
+        done = engine.run(args, stdin_path=None, timeout_s=60, max_bytes=1 << 20)
+        assert done.exit_code == 1 and b"no such" in done.stderr.lower(), (args, done.exit_code, done.stderr)
+    print("created and removed:", [name + suffix for suffix in ATTACH_OBJECTS], [name + "-work", name + "-evidence"])

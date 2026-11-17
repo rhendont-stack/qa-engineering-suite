@@ -92,6 +92,7 @@ class CiStep(NamedTuple):
     service_run: Optional[str] = None
     service_user: Optional[str] = None
     inputs: Tuple[str, ...] = ()
+    attach: Optional[str] = None
 
 
 # --------------------------------------------------------------------------- qa ci begin
@@ -253,6 +254,9 @@ def _request_reason(record: dict, document: Optional[dict]) -> Optional[str]:
     user = document.get("service_user")
     if user is not None and (service_image is None or not container.is_service_user(user)):
         return _NOT_REPRODUCIBLE
+    attach = document.get("attach")  # the record lists attachments exactly when the request named a directory
+    if (attach is not None and not container.is_attach_dir(attach)) or (attach is None) == ("attachments" in record):
+        return _NOT_REPRODUCIBLE
     if any(text is not None and _unrepresentable(text) for text in scripts):
         return _NOT_REPRODUCIBLE
     if any(text is not None and redact.has_marker(text) for text in scripts):
@@ -269,7 +273,7 @@ def _step(exe: str, record: dict, document: Optional[dict], default_timeout: int
     contained = {} if record["isolation"] != "container" or document is None else {
         "container": document["container"], "install": document.get("install"), "service": document.get("service"),
         "service_run": document.get("service_run"), "service_user": document.get("service_user"),
-        "inputs": tuple(item["path"] for item in document.get("inputs") or ())}
+        "inputs": tuple(item["path"] for item in document.get("inputs") or ()), "attach": document.get("attach")}
     return CiStep(exe, tuple(command["argv"]), record["scope"],
                   tuple("%s:%s" % (r["format"], r["pattern"]) for r in record["reports"]), timeout_s,
                   activity=record["activity"], category=record["category"], shell=command["shell"],
@@ -493,6 +497,8 @@ def _run_words(step: CiStep, environment: str) -> List[str]:
         words += ["--service-user", step.service_user]
     for path in step.inputs:
         words += ["--input", path]
+    if step.attach is not None:
+        words += ["--attach", step.attach]
     return words + ["--"] + list(step.argv)
 
 

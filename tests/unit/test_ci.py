@@ -727,11 +727,11 @@ def test_generate_reemits_every_recorded_container_flag(tmp_path, fake_engine):
                           'python3 %s report bundle --output "$RUNNER_TEMP/qa-evidence-bundle.tar.gz"' % LAUNCHER]
     # Every container field of a step, as render writes it: a script that starts with "-" still reads as the option's value.
     step = ci.CiStep(FIXED_EXE, ("pytest",), "targeted", (), None, container=CONTAINER_IMAGE, install="-q x",
-                     service=SERVICE_IMAGE, service_run="-x", service_user="70", inputs=(".qa/work/a b.txt",))
+                     service=SERVICE_IMAGE, service_run="-x", service_user="70", inputs=(".qa/work/a b.txt",), attach="shots")
     text = ci.render_github_actions(name="flags", target_commit="a" * 40, config_hash=OTHER_HASH, environment=CI_ENV,
                                     launcher=LAUNCHER, steps=[step], actions=ci.load_actions(), timeout_minutes=20,
                                     images=[CONTAINER_IMAGE, SERVICE_IMAGE])
-    assert ("--container %s '--install=-q x' --service %s --service-run=-x --service-user 70 --input '.qa/work/a b.txt' -- pytest"
+    assert ("--container %s '--install=-q x' --service %s --service-run=-x --service-user 70 --input '.qa/work/a b.txt' --attach shots -- pytest"
             % (CONTAINER_IMAGE, SERVICE_IMAGE)) in text
     with pytest.raises(QaError) as e:
         ci.render_github_actions(name="flags", target_commit="a" * 40, config_hash=OTHER_HASH, environment=CI_ENV,

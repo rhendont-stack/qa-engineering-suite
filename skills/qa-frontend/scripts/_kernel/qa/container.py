@@ -6,9 +6,11 @@ paths, scripts and archives travel on stdin. The engine's text comes from ``pars
 and refuses everything else. Which of them a workspace may use is ``config.container_engine``'s decision.
 
 ``run`` copies an archive of the project into a volume, optionally installs dependencies (the only step with a network),
-runs the tests with no network, and copies the evidence out through ``safetar``. There is no bind mount and no host
-environment in any step, and no fallback to the host. Every object has a name derived from the execution ID; only those
-exact names are ever removed, and a removal that fails is reported.
+runs the tests with no network, and copies the evidence out through ``safetar``. With ``attach`` set, one more file step
+copies that directory of the working copy out as a tar, read-only and within a cap of its own, for the caller to read member
+by member (``safetar.scan``): nothing in it is trusted here. There is no bind mount and no host environment in any step, and
+no fallback to the host. Every object has a name derived from the execution ID; only those exact names are ever removed, and
+a removal that fails is reported.
 
 With a ``ServiceSpec`` a fixture service starts first, detached, with network ``none``, and the tests join its network
 namespace: the two share one loopback interface and nothing else. The run counts as isolated only when the daemon
@@ -57,6 +59,9 @@ _EXECUTION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _PINNED_IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[0-9a-f]{64}")
 _WORKDIR = re.compile(r"/work(/[A-Za-z0-9._-]+)*")
 _SERVICE_USER = re.compile(r"[0-9]{1,10}(:[0-9]{1,10})?")
+# A directory relative to the working directory: plain names, the first not starting with "-", none "." or "..".
+_ATTACH_DIR = re.compile(r"[A-Za-z0-9.][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*")
+_ATTACH_SUFFIX = "-att"
 WORK_MOUNT, EVIDENCE_MOUNT, CONTROL_MOUNT = "/work", "/qa-evidence", "/qa-ctl"
 INPUT_DIR = ".qa-input"  # where the run's inputs land in the archive; a project entry of that name stays out
 SERVICE_SCRIPT = "service.sh"
@@ -168,6 +173,13 @@ def service_name(execution_id: str) -> str:
     return "qa-" + execution_id.lower() + _SERVICE_SUFFIX
 
 
+def is_attach_dir(text: object) -> bool:
+    """Whether ``text`` names a directory below the working directory as plain names: never absolute, never climbing out,
+    never read as a flag, and an argument every shell on the way to the engine reads the same."""
+    return (isinstance(text, str) and len(text) <= 255 and _ATTACH_DIR.fullmatch(text) is not None
+            and all(part not in (".", "..") for part in text.split("/")))
+
+
 def is_service_user(text: object) -> bool:
     """Whether ``text`` is ``UID`` or ``UID:GID`` in digits: a name could mean anything in the image."""
     return isinstance(text, str) and _SERVICE_USER.fullmatch(text) is not None
@@ -191,6 +203,8 @@ class ContainerSpec:
     timeout_s: float
     max_bytes: int  # per stream of the test step, the service log, and the evidence copied out
     service: Optional[ServiceSpec] = None
+    attach: Optional[str] = None  # a directory relative to ``workdir`` whose files are copied out after the tests
+    attach_max_bytes: int = 0  # the cap on that copy's tar stream; the bytes past it are counted, never kept
 
 
 @dataclass(frozen=True)
@@ -211,6 +225,11 @@ class ContainerOutcome:
     service_log: bytes = b""  # what ``logs`` returned, stdout then stderr, within ``max_bytes``
     service_log_dropped: int = 0  # bytes of it past the cap
     service_log_error: Optional[str] = None  # connection_lost or logs_failed: the log could not be read
+    # The attachment directory as the copy step's tar wrote it, untrusted and unread (None: no such step ran), the bytes of
+    # it past ``attach_max_bytes``, and why there is none: connection_lost or copy_failed.
+    attached: Optional[bytes] = None
+    attached_dropped: int = 0
+    attached_error: Optional[str] = None
 
 
 # --------------------------------------------------------------------------- the project archive
@@ -354,6 +373,9 @@ def _require_valid(spec: ContainerSpec) -> None:
         raise QaError("container_spec_invalid", "the image must be pinned as name@sha256:<digest>", field="image")
     if _WORKDIR.fullmatch(spec.workdir) is None or any(part in (".", "..") for part in spec.workdir.split("/")):
         raise QaError("container_spec_invalid", "the working directory must lie under /work", field="workdir")
+    if spec.attach is not None and (not is_attach_dir(spec.attach) or spec.attach_max_bytes <= 0):
+        raise QaError("container_spec_invalid", "the attachment directory must be a plain path below the working directory",
+                      field="attach")
     service = spec.service
     if service is not None:
         if not is_pinned(service.image):
@@ -584,6 +606,21 @@ class _Pipeline:
             return {}, "evidence_too_large"
         return _read_evidence(done.stdout, self.spec.max_bytes)
 
+    def _copy_attachments(self) -> Tuple[bytes, int, Optional[str]]:
+        """The attachment directory as ``tar -c`` writes it: the working copy mounted read-only, no network, root with only
+        the capability to read. The directory and what is in it are archived as they stand, never through a link (no
+        ``-h``): a link is a link member. A link on the way to it resolves inside this helper container, which holds only
+        the working copy and the image's own files. The stream is capped: the bytes past ``attach_max_bytes`` are counted,
+        never kept."""
+        args = self._container(["run", "--rm"], _ATTACH_SUFFIX, "none", "tar", [self.work + ":" + WORK_MOUNT + ":ro"],
+                               ["-c", "-C", self.spec.workdir, self.spec.attach], helper="copy_out")
+        done = self._call(args, timeout_s=_COPY_TIMEOUT_S, max_bytes=self.spec.attach_max_bytes)
+        if self._lost(done):
+            return b"", 0, "connection_lost"
+        if done.timed_out or done.exit_code != 0 or done.orphaned_output:
+            return b"", 0, "copy_failed"
+        return done.stdout, done.stdout_dropped, None
+
     def steps(self, scratch: Path, facts: DaemonFacts) -> ContainerOutcome:
         self._create_volumes()
         self._copy_in()
@@ -612,10 +649,12 @@ class _Pipeline:
         network_mode, isolated = _effective_network(reported, service_info)
         image = info.get("Image")
         evidence, evidence_error = self._copy_out()
+        attached, attached_dropped, attached_error = self._copy_attachments() if self.spec.attach is not None else (None, 0, None)
         return ContainerOutcome(run=done, evidence=evidence, evidence_error=evidence_error, install_ran=install_ran, install_failed=False,
                                 network_mode=network_mode, image_id=image if isinstance(image, str) else "", facts=facts,
                                 anomalies=() if isolated else ("network_not_isolated",), service=service, service_log=service_log,
-                                service_log_dropped=service_log_dropped, service_log_error=service_log_error)
+                                service_log_dropped=service_log_dropped, service_log_error=service_log_error,
+                                attached=attached, attached_dropped=attached_dropped, attached_error=attached_error)
 
     def _removed(self, args: List[str]) -> bool:
         try:

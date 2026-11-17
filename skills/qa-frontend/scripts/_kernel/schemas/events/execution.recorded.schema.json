@@ -28,6 +28,7 @@
     "report": {"anyOf": [{"$ref": "#/$defs/test_report"}, {"$ref": "#/$defs/alert_report"}, {"$ref": "#/$defs/metrics_report"}, {"type": "null"}]},
     "measurements": {"type": "array", "items": {"$ref": "#/$defs/measurement"}, "minItems": 1, "description": "absent, never empty, when no measurement report parsed"},
     "suite_script": {"$ref": "#/$defs/suite_script"},
+    "attachments": {"type": "array", "items": {"$ref": "#/$defs/attachment"}, "maxItems": 50, "description": "Present only when the request named an attachment directory (qa run --attach): the PNG files kept from it, in name order, empty when none was."},
     "status": {"$ref": "defs.schema.json#/$defs/status"},
     "reason": {"anyOf": [{"$ref": "defs.schema.json#/$defs/reason"}, {"type": "null"}]},
     "strength": {"anyOf": [{"$ref": "defs.schema.json#/$defs/strength"}, {"type": "null"}]},
@@ -212,6 +213,20 @@
         "files": {"type": "object", "additionalProperties": {"$ref": "defs.schema.json#/$defs/sha256"}, "minProperties": 1}
       },
       "required": ["skill", "name", "files"],
+      "additionalProperties": false
+    },
+    "attachment": {
+      "description": "One file kept from the attachment directory, stored as attachments/<id>.png in the evidence and listed in its manifest. source is the file's name in that directory as the container wrote it (a printable name ending in .png, through the run's redactor like every recorded text), kept as data only; sha256 and bytes are the stored file's, which is binary and not redacted (deviation 112); width and height are read from its IHDR.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "defs.schema.json#/$defs/attachment_id"},
+        "source": {"type": "string", "minLength": 1},
+        "sha256": {"$ref": "defs.schema.json#/$defs/sha256"},
+        "bytes": {"type": "integer", "minimum": 1},
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1}
+      },
+      "required": ["id", "source", "sha256", "bytes", "width", "height"],
       "additionalProperties": false
     },
     "metrics_label": {

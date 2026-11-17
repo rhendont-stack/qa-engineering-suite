@@ -41,6 +41,7 @@ MANIFEST = "manifest.json"
 MAX_BYTES = 1 << 29  # of content, packed or unpacked
 _LAYOUT = re.compile(r"ledger/S-[0-9A-HJKMNP-TV-Z]{26}\.jsonl|evidence/EXE-[0-9A-HJKMNP-TV-Z]{26}/.+|reports/RPT-[0-9]{3,}/[^/]+")
 _SHA = re.compile(r"sha256:[0-9a-f]{64}")
+_ATTACHMENT = re.compile(r"evidence/EXE-[0-9A-HJKMNP-TV-Z]{26}/attachments/A[0-9]{3}\.png")  # stored unredacted (deviation 112)
 _PROBLEMS_SHOWN = 5
 
 
@@ -125,8 +126,12 @@ def create(ws: Workspace, actor: ledger.Actor, output: Path) -> dict:
             os.unlink(str(target))
         finally:
             raise
+    # A run's attachments are binary and were stored as they came, not redacted (deviation 112): say how many the bundle
+    # carries, so whoever shares it knows. Only a bundle that carries one gets the key.
+    unredacted = sum(1 for name in files if _ATTACHMENT.fullmatch(name))
     return {"path": str(output), "sha256": sha256_bytes(data), "files": len(files) + 1, "bytes": len(data),
-            "state_hash": manifest["state_hash"], "executions": len(st["executions"])}
+            "state_hash": manifest["state_hash"], "executions": len(st["executions"]),
+            **({"attachments_unredacted": unredacted} if unredacted else {})}
 
 
 # --------------------------------------------------------------------------- importing

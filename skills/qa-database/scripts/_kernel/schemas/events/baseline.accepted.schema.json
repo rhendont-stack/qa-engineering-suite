@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "baseline.accepted event data",
+  "description": "The user accepted one attachment of a recorded container run as the visual baseline of name; from this event on, an attachment compared under that name is set beside sha256. The state honours it only when the execution holds that attachment with this sha256; one accepted earlier under the same name is kept as replaced. commit is the run's own commit, null outside git. The approval quote carries no pattern because it may hold redaction markers. authority_mac is the machine-bound MAC ledger.append adds; an event without a valid one confers no authority and folds to nothing.",
+  "type": "object",
+  "properties": {
+    "name": {"$ref": "plan.schema.json#/$defs/name"},
+    "execution": {"$ref": "defs.schema.json#/$defs/exe_id"},
+    "attachment": {"$ref": "defs.schema.json#/$defs/attachment_id"},
+    "sha256": {"$ref": "defs.schema.json#/$defs/sha256"},
+    "commit": {"type": ["string", "null"], "minLength": 1},
+    "approval": {"type": "string", "minLength": 1},
+    "authority_mac": {"$ref": "defs.schema.json#/$defs/authority_mac"}
+  },
+  "required": ["name", "execution", "attachment", "sha256", "commit", "approval"],
+  "additionalProperties": false
+}

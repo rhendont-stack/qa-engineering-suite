@@ -5,14 +5,19 @@
 device or a FIFO. Names must be plain relative POSIX paths, sizes are checked from the header before a byte is read, and
 the total is capped. Anything else is ``QaError("archive_unsafe")``. ``from_tree`` reads what ``tar -c -C DIR .`` writes:
 its one leading ``./`` on each name goes, and directories are passed over; every other rule still applies.
+
+``scan`` is for a caller that decides member by member instead of refusing the whole archive: it lists the headers of an
+uncompressed tar already held in memory, with where each member's data lies, and copies and extracts nothing. A name it
+lists is the header's text, never a path; a member is ``regular`` only as a plain file whose data is its content.
 """
 from __future__ import annotations
 
 import gzip
+import io
 import re
 import tarfile
 import zlib
-from typing import BinaryIO, Iterator, Set, Tuple
+from typing import BinaryIO, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 from .errors import QaError
 
@@ -105,3 +110,34 @@ def read_members(stream: BinaryIO, max_total_bytes: int, *, from_tree: bool = Fa
         raise
     except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError, zlib.error) as exc:  # includes gzip and zlib errors
         raise _unsafe("the file is not a readable archive", error=type(exc).__name__)
+
+
+class Entry(NamedTuple):
+    """One member header as ``scan`` read it. ``name`` is the header's text and is never used as a path here."""
+    name: str
+    regular: bool  # a plain file (not a link, hard link, device, FIFO, directory or sparse file): its data is its content
+    directory: bool
+    size: int
+    offset: int  # where its data starts in the archive
+    complete: bool  # the archive holds all of its data
+
+
+_PLAIN = (tarfile.REGTYPE, tarfile.AREGTYPE)
+
+
+def scan(data: bytes, *, max_members: int = MAX_MEMBERS) -> Tuple[List[Entry], Optional[str]]:
+    """The member headers of the uncompressed tar ``data``, in archive order, and why the listing stopped before the end:
+    None, ``too_many_members`` past ``max_members``, or ``unreadable``. Nothing is extracted or copied: a member's bytes
+    are ``data[entry.offset:entry.offset + entry.size]``, and only for an entry that is ``complete``."""
+    entries: List[Entry] = []
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r|") as tar:
+            for member in tar:
+                if len(entries) >= max_members:
+                    return entries, "too_many_members"
+                regular = member.type in _PLAIN and member.sparse is None
+                entries.append(Entry(member.name, regular, member.isdir(), member.size, member.offset_data,
+                                     0 <= member.size and member.offset_data + member.size <= len(data)))
+    except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError):
+        return entries, "unreadable"
+    return entries, None

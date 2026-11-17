@@ -1,5 +1,6 @@
 """Skill text the 5b carry-overs changed: the suite's own static scans are called through ``qa script run``, so each is a
-recorded execution, with its skill's role and name, and never a direct, unrecorded run of the script."""
+recorded execution, with its skill's role and name, and never a direct, unrecorded run of the script; and qa-frontend's
+browser leg attaches its screenshots, compares them with the user's baselines and never accepts one unasked."""
 from __future__ import annotations
 
 import json
@@ -43,3 +44,34 @@ def test_scan_scripts_are_called_through_script_run():
                 called.add((skill, m.group(3)))
     assert problems == []
     assert called == {(skill, name) for name, skill in OWNER.items()}
+
+
+FRONTEND = SKILLS / "qa-frontend"
+SHOT_DIR = ".qa-input/frontend/shots"
+APPROVED = '--approval "<the user\'s sentence>"'
+ACCEPT = "baseline accept <name> --execution <EXE> --attachment <id> " + APPROVED
+COMPARE = "baseline compare <name> --execution <EXE> --attachment <id>"
+
+
+def test_frontend_attaches_screenshots_and_never_accepts_a_baseline_unasked():
+    """The browser checks leg stores its screenshots as attachments of the run; each one with a baseline of its name is
+    compared, a changed one becomes a suspected finding for the user to review, and a baseline is accepted only with the
+    user's own words: every accept the text writes carries them, and no step of the procedure accepts one on its own."""
+    tools = (FRONTEND / "references" / "tools.md").read_text(encoding="utf-8")
+    legs = dict((m.group(1), m.group(2)) for m in re.finditer(r"^```qa-leg (\S+)[^\n]*\n(.*?)\n```$", tools, re.M | re.S))
+    assert [name for name, line in legs.items() if "--attach" in line] == ["frontend-checks"]
+    checks = legs["frontend-checks"]
+    assert " --attach %s " % SHOT_DIR in checks and " QA_SHOT_DIR=/work/%s " % SHOT_DIR in checks, checks
+    spec = (FRONTEND / "assets" / "checks.spec.mjs").read_text(encoding="utf-8")
+    assert "process.env.QA_SHOT_DIR" in spec and "flag: 'wx'" in spec
+    skill = (FRONTEND / "SKILL.md").read_text(encoding="utf-8")
+    rules = skill.split("\n## Safety rules\n", 1)[1].split("\n## ", 1)[0]
+    procedure = skill.split("\n## Procedure\n", 1)[1].split("\n## ", 1)[0]
+    assert "A baseline is accepted only with the user's own words" in rules and ACCEPT in rules
+    assert COMPARE in procedure and "`changed`: a `suspected` finding for the user to review" in procedure
+    assert "baseline accept" not in procedure and "never accept one unasked" in procedure
+    text = "\n".join(path.read_text(encoding="utf-8") for path in skill_text(FRONTEND))
+    accepting = [line for line in text.splitlines() if "baseline accept" in line]
+    assert accepting and all(APPROVED in line or "safety rule 9" in line for line in accepting), accepting
+    for skill_dir in sorted(p for p in SKILLS.iterdir() if (p / "SKILL.md").is_file() and p.name != "qa-frontend"):
+        assert not [path.name for path in skill_text(skill_dir) if "baseline accept" in path.read_text(encoding="utf-8")], skill_dir

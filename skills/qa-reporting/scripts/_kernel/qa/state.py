@@ -13,14 +13,15 @@ from .workspace import Workspace, config_bytes, write_atomic
 # State keys. Dict keys are keyed by ID; blocked_commands and violations are lists.
 _KEYS = ("executions", "results", "tests", "findings", "authorizations", "config",
          "blocked_commands", "gates", "reports", "plans", "bundles", "violations", "heads", "worktrees",
-         "requirements", "criteria", "assumptions", "risks", "testcases", "links", "fixes", "revalidations", "files")
+         "requirements", "criteria", "assumptions", "risks", "testcases", "links", "fixes", "revalidations", "files",
+         "baselines")
 _LISTS = ("blocked_commands", "violations", "links")
 # Derived from evaluation or rendering, or about the work rather than the evidence, so excluded from state_hash.
 _UNHASHED = ("gates", "reports", "plans", "heads")
 # Keys added after milestone 2. While one is empty it is left out of state_hash, so a ledger that predates the key keeps the hash
 # it had (a bundle and a gate.evaluated record that hash). Once it holds something it counts like any other key.
 _UNHASHED_WHEN_EMPTY = ("worktrees", "requirements", "criteria", "assumptions", "risks", "testcases", "links",
-                         "fixes", "revalidations", "files")
+                         "fixes", "revalidations", "files", "baselines")
 
 
 def empty_state() -> dict:
@@ -525,6 +526,52 @@ def _settle_gate_policy_accepted(state: dict, event: dict) -> None:
                                     if "hash" in entry and "ignored" not in entry), None)
 
 
+# Visual baselines (``baseline``). Both events reduce in fold order: an acceptance takes effect where it stands, and a
+# comparison is derived from the baseline in force at its own place, never from the final state.
+
+def _attachment_of(state: dict, execution_id: str, attachment_id: str) -> Optional[dict]:
+    record = state["executions"].get(execution_id) or {}
+    return next((entry for entry in record.get("attachments") or () if entry["id"] == attachment_id), None)
+
+
+def _baseline_accepted(state: dict, event: dict) -> None:
+    """Only an attachment the state holds, with the hash the event names, becomes the baseline of its name; the one it
+    replaces is kept in ``previous``, and the comparisons made so far stay."""
+    data = event["data"]
+    found = _attachment_of(state, data["execution"], data["attachment"])
+    if found is None:
+        _violation(state, event, "unknown_attachment")
+        return
+    if found["sha256"] != data["sha256"]:
+        _violation(state, event, "attachment_mismatch")
+        return
+    old = state["baselines"].get(data["name"])
+    entry = {"sha256": data["sha256"], "execution": data["execution"], "attachment": data["attachment"],
+             "commit": data["commit"], "approval": data["approval"], "event": event["id"]}
+    previous = [] if old is None else old["previous"] + [{k: v for k, v in old.items() if k not in ("previous", "comparisons")}]
+    state["baselines"][data["name"]] = dict(entry, previous=previous, comparisons=[] if old is None else old["comparisons"])
+
+
+def _baseline_compared(state: dict, event: dict) -> None:
+    """Trust: the outcome is derived again from the baseline in force here and the hash the execution recorded, so a recorded
+    value that differs is ``outcome_mismatch`` and the derived ones are kept. A comparison under a name that has no baseline
+    is checked, and leaves nothing else."""
+    data = event["data"]
+    found = _attachment_of(state, data["execution"], data["attachment"])
+    if found is None:
+        _violation(state, event, "unknown_attachment")
+        return
+    baseline = state["baselines"].get(data["name"])
+    in_force = None if baseline is None else baseline["sha256"]
+    observed = found["sha256"]
+    outcome = "no_baseline" if in_force is None else "same" if in_force == observed else "changed"
+    if (data["baseline_sha256"], data["observed_sha256"], data["outcome"]) != (in_force, observed, outcome):
+        _violation(state, event, "outcome_mismatch")
+    if baseline is not None:
+        baseline["comparisons"].append({"event": event["id"], "execution": data["execution"], "attachment": data["attachment"],
+                                        "baseline_sha256": in_force, "observed_sha256": observed, "outcome": outcome})
+
+
 _SETTLERS = {"result.recorded": _settle_result, "result.reclassified": _settle_reclassification,
              "report.ingested": _settle_ingest, "finding.updated": _settle_finding_updated,
              "finding.state_changed": _settle_finding_state_changed,
@@ -644,6 +691,8 @@ REDUCERS: Dict[str, Callable[[dict, dict], None]] = {
     "file.modification_approved": _file_approved,
     "ci.begun": _ci_begun,
     "ci.generated": _ci_generated,
+    "baseline.accepted": _baseline_accepted,
+    "baseline.compared": _baseline_compared,
 }
 
 

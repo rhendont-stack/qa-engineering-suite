@@ -569,6 +569,8 @@ WRITE_ARGV = {
     "revalidate": ("revalidate", "FIX-001", "--f2p", "EXE-X:EXE-Y", "--p2p", "EXE-X:EXE-Y", "--defect-test", "t.py::test_x"),
     "ci begin": ("ci", "begin", "--config-hash", "sha256:" + "0" * 64),
     "ci generate": ("ci", "generate", "--platform", "github-actions", "--environment", "ci", "--execution", "EXE-X"),
+    "baseline accept": ("baseline", "accept", "home", "--execution", "EXE-X", "--attachment", "A001", "--approval", "q"),
+    "baseline compare": ("baseline", "compare", "home", "--execution", "EXE-X", "--attachment", "A001"),
 }
 READ_ARGV = {
     "doctor": ("doctor",),
@@ -588,7 +590,8 @@ READ_ARGV = {
     "catalog list": ("catalog", "list"),
     "req list": ("req", "list"),
     "changes list": ("changes", "list"),
-    "compare": ("compare", "EXE-" + "0" * 25 + "A", "EXE-" + "0" * 25 + "B"),  # the test below records both
+    "baseline list": ("baseline", "list"),
+    "compare":("compare", "EXE-" + "0" * 25 + "A", "EXE-" + "0" * 25 + "B"),  # the test below records both
 }
 READ_COMMANDS = set(READ_ARGV) | {"init"}  # init writes, but runs without find_workspace and rewrites nothing
 

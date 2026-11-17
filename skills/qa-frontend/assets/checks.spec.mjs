@@ -3,7 +3,9 @@
 // For each page in pages.json, in each viewport project of playwright.config.mjs:
 //   - no console error, page error, failed request or HTTP error response while the page loads;
 //   - no horizontal overflow (the document is no wider than the layout viewport), with one screenshot of the viewport
-//     whose sha256, size and dimensions are recorded as an annotation (the kernel keeps declared reports only);
+//     whose sha256, size and dimensions are recorded as an annotation; when QA_SHOT_DIR is set, the screenshot is also
+//     written there as <page>-<viewport project>.png, created new (never over a file), for the run to attach (qa run
+//     --attach). A screenshot that cannot be written is an annotation, never a failed check;
 //   - every visible click target (an onclick attribute, a button-like role or a pointer cursor, outside a native
 //     control) receives keyboard focus within a run of Tab presses;
 //   - an email field (type email, autocomplete email, or a name or id naming email) refuses a value without "@" by the
@@ -14,7 +16,8 @@
 // Every page is opened on the base URL the config accepted; a path that leaves it is refused. Nothing is submitted.
 
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
 const settings = JSON.parse(readFileSync(new URL('./pages.json', import.meta.url), 'utf8'));
@@ -22,6 +25,29 @@ const pages = Array.isArray(settings.pages) && settings.pages.length ? settings.
 const states = settings.states ?? {};
 const routes = Array.isArray(states.routes) ? states.routes : [];
 const SETTLE_MS = 500;
+const SHOT_DIR = process.env.QA_SHOT_DIR ?? '';
+const SHOT_NAME_MAX = 64; // the longest baseline name the kernel accepts
+
+// <page>-<project>: lowercase letters and digits in words joined by single hyphens, the shape of a baseline's name, so
+// the user can accept one under the name of the file it came from. The page part is shortened, never the project's.
+function shotName(path, project) {
+  const words = (text) => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const tail = words(project) || 'viewport';
+  const head = (words(path) || 'root').slice(0, Math.max(1, SHOT_NAME_MAX - tail.length - 1)).replace(/-+$/, '') || 'root';
+  return `${head}-${tail}`;
+}
+
+function keepShot(shot, path) {
+  if (!SHOT_DIR) return;
+  const info = test.info();
+  const name = `${shotName(path, info.project.name)}.png`;
+  try {
+    mkdirSync(SHOT_DIR, { recursive: true });
+    writeFileSync(join(SHOT_DIR, name), shot, { flag: 'wx' });
+  } catch (error) {
+    info.annotations.push({ type: 'screenshot-not-kept', description: `${name}: ${short(error.code ?? error.message)}` });
+  }
+}
 
 function onBase(baseURL, path) {
   const base = new URL(baseURL);
@@ -73,6 +99,7 @@ for (const path of pages) {
       type: 'screenshot',
       description: `sha256:${createHash('sha256').update(shot).digest('hex')} ${pngSize(shot)} px, ${shot.length} bytes, viewport ${viewport.width}x${viewport.height}`,
     });
+    keepShot(shot, path);
     const found = await page.evaluate(() => {
       const width = document.documentElement.clientWidth;
       const name = (el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : '') + [...el.classList].map((c) => `.${c}`).join('');
