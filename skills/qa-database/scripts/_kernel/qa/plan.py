@@ -12,6 +12,10 @@ A step's status, first match:
 3. ``blocked``: a recorded hold, or its skill is not installed (§15.3), with a ``remedy`` naming ``/plugin install``.
 4. ``pending``.
 
+A step is ``ready`` when it is ``pending`` and each step it depends on is settled: ``done``, ``not_run`` or ``blocked``. A
+blocked step does not hold its dependents back: the run continues past it and the evaluator records the gap. Readiness
+only orders the work; whether a step may run is decided when it runs (trust, grants, engine).
+
 An output kind counts only at the plan's commit. What each kind needs:
 
 * ``execution``: ``min_count`` executions by ``skill`` that ran (not blocked, not not_run) and left evidence.
@@ -49,6 +53,7 @@ NOT_CLEAN = "release_target_not_clean"
 _RECORDS = {"requirement": ("requirements", "requirement records"), "risk": ("risks", "risk records")}
 SETTABLE = ("blocked", "not_run", "pending")
 _STATUSES = ("pending", "done", "blocked", "not_run")
+_SETTLED = ("done", "blocked", "not_run")  # for ordering: a dependency in one of these no longer holds its dependents
 _MAX_ARTIFACT_BYTES = 1 << 20
 _REMEDY = ("install it with /plugin install qa-engineering-suite@<marketplace>, the marketplace you added with "
            "/plugin marketplace add; the plugin holds %s")
@@ -236,7 +241,7 @@ at all, ``id`` is None and there are no steps.
         steps[step["id"]] = _step_status(step, outputs, installed)
     for step in record["steps"]:
         steps[step["id"]]["ready"] = steps[step["id"]]["status"] == "pending" and all(
-            steps[d]["status"] in ("done", "not_run") for d in step["depends_on"])
+            steps[d]["status"] in _SETTLED for d in step["depends_on"])
     ordered = [steps[s["id"]] for s in record["steps"]]
     return {"id": record["id"], "mode": record["mode"], "target": copy.deepcopy(record["target"]), "steps": ordered,
             "counts": {name: sum(1 for s in ordered if s["status"] == name) for name in _STATUSES}}

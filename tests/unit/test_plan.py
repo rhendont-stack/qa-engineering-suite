@@ -474,3 +474,53 @@ def test_ready_waits_for_dependencies(repo, actor, py):
     assert [s["ready"] for s in plan.status(repo)["steps"]] == [True, False]
     _run(repo, actor, py)
     assert [s["ready"] for s in plan.status(repo)["steps"]] == [False, True]  # S01 is done; S02 is open
+
+
+def _chain_template():
+    """S01 (qa-test-execution) <- S02 (qa-security) <- S03 (qa-database), each needing one run of its own skill."""
+    template = one_step_template()
+    for number, skill in ((2, "qa-security"), (3, "qa-database")):
+        template["steps"].append(dict(copy.deepcopy(template["steps"][0]), id="S%02d" % number, depends_on=["S%02d" % (number - 1)],
+                                      skill=skill, expected_outputs=[{"kind": "execution", "skill": skill}]))
+    return template
+
+
+def test_a_blocked_dependency_does_not_hold_its_dependents(repo, actor):
+    """A blocked step is settled for ordering, as done and not_run are: the run continues past it and the evaluator records the
+    gap. A blocked step is itself never ready, and a dependent of a step that is still pending waits for it."""
+    import test_records as recs
+
+    plan.create(repo, actor, _chain_template())
+    plan.update(repo, actor, "PLAN-0001", "S01", "blocked", "the user did not approve running the tests")
+    steps = {s["id"]: s for s in plan.status(repo)["steps"]}
+    assert [(steps[i]["status"], steps[i]["ready"]) for i in ("S01", "S02", "S03")] == [
+        ("blocked", False), ("pending", True), ("pending", False)]
+    plan.update(repo, actor, "PLAN-0001", "S01", "pending", "approved")
+    missing = {s["id"]: s for s in plan.status(repo, installed_skills=["qa-test-execution", "qa-database"])["steps"]}
+    assert [(missing[i]["status"], missing[i]["ready"]) for i in ("S01", "S02", "S03")] == [
+        ("pending", True), ("blocked", False), ("pending", True)]            # blocked for want of its skill: settled too
+
+    # The full audit: the evaluator's step becomes ready once every other step is done, blocked or not_run.
+    audit = json.loads((helpers.REPO / "skills" / "qa-orchestrator" / "assets" / "plans" / "audit.json").read_text(encoding="utf-8"))
+    plan_id = plan.create(repo, actor, audit)["data"]["id"]
+    recs.chain(repo, actor)                                                  # a requirement and a risk: S01 and S03 are done
+
+    def audit_steps():
+        return {s["id"]: s for s in plan.status(repo, plan_id)["steps"]}
+
+    plan.update(repo, actor, plan_id, "S02", "not_run", "descoped by the user")
+    plan.update(repo, actor, plan_id, "S04", "blocked", "the project is untrusted")
+    found = audit_steps()
+    assert [found[i]["status"] for i in ("S01", "S02", "S03", "S04")] == ["done", "not_run", "done", "blocked"]
+    assert found["S09"]["ready"] is True                                     # after S04 alone, which is blocked
+    assert found["S13"]["ready"] is False                                    # after S04 and S12, which is pending
+    holds = {"S05": "blocked", "S06": "not_run", "S07": "not_run", "S08": "not_run", "S09": "blocked", "S10": "not_run",
+             "S11": "not_run", "S12": "not_run"}
+    for step_id, status in holds.items():
+        plan.update(repo, actor, plan_id, step_id, status, "held for the test")
+    found = audit_steps()
+    assert found["S13"]["ready"] is True and found["S14"]["ready"] is False  # S13 is still pending
+    plan.update(repo, actor, plan_id, "S13", "blocked", "no mutation tool for the language")
+    found = audit_steps()
+    assert (found["S14"]["status"], found["S14"]["ready"]) == ("pending", True)
+    assert all(not s["ready"] for i, s in found.items() if i != "S14")
