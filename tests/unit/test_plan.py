@@ -390,6 +390,74 @@ def test_a_malformed_revalidation_output_is_refused(repo, actor, output):
     _refused("plan_invalid", plan.create, repo, actor, one_step_template(expected_outputs=[output]))
 
 
+def test_requirement_and_risk_outputs_count_records(repo, actor):
+    """The analysis steps of a full audit leave records, not runs: ``requirement`` and ``risk`` count those records. They are
+    not commit-pinned, so the commit frozen into the output is not consulted: records added after a later commit still count."""
+    import test_records as recs
+    from qa import records
+
+    outputs = [{"kind": "requirement", "min_count": 2}, {"kind": "risk"}]
+    frozen = plan.create(repo, actor, one_step_template(expected_outputs=outputs))["data"]["steps"][0]["expected_outputs"]
+    assert [(o["kind"], o["min_count"], o["commit"]) for o in frozen] == [("requirement", 2, _head(repo.root)), ("risk", 1, _head(repo.root))]
+    assert not any("skill" in o for o in frozen)
+    step = _step(repo)
+    assert step["status"] == "pending"
+    assert [o["detail"] for o in step["outputs"]] == ["0 of 2 requirement records", "0 of 1 risk records"]
+    (repo.root / "b.txt").write_text("2")
+    _git(repo.root, "add", "b.txt")
+    _git(repo.root, "commit", "-q", "-m", "c2")
+    recs.chain(repo, actor)  # REQ-001, AC-001.1, TC-001, RSK-001 and ASM-001, recorded at another commit than the plan's
+    step = _step(repo)
+    assert [(o["met"], o["detail"]) for o in step["outputs"]] == [(False, "1 of 2 requirement records"), (True, "1 of 1 risk records")]
+    records.add(repo, actor, "requirement", recs.req(statement="An expired code is refused."))
+    assert _step(repo)["status"] == "done"
+
+
+def _release_template():
+    return dict(one_step_template(), mode="release")
+
+
+def _not_clean(root, tree):
+    """Leave ``root`` as one of the trees a pre-production plan refuses (Review Focus 1)."""
+    if tree == "not-a-work-tree":
+        return
+    if shutil.which("git") is None:
+        pytest.skip("tool missing: git")
+    _git(root, "init", "-q", "-b", "main")
+    if tree == "no-commit":
+        (root / "a.txt").write_text("1")
+        return
+    (root / "a.txt").write_text("1")
+    _git(root, "add", "a.txt")
+    _git(root, "commit", "-q", "-m", "c1")
+    if tree == "modified-file":
+        (root / "a.txt").write_text("2")
+    else:
+        (root / "new.txt").write_text("not yet added")
+
+
+@pytest.mark.parametrize("tree", ["modified-file", "untracked-file", "no-commit", "not-a-work-tree"])
+def test_release_plan_refuses_a_target_that_is_not_clean(trusted, actor, qa_cli, tmp_path, tree):
+    """A pre-production validation is of one exact commit on a clean tree, and fails closed: on a dirty tree, or with no
+    commit to pin, ``plan create`` records nothing and refuses (exit 3). Only the release mode is held to it."""
+    _not_clean(trusted.root, tree)
+    error = _refused("release_target_not_clean", plan.create, trusted, actor, _release_template())
+    assert error.details["mode"] == "release"
+    assert (error.details["commit"] is None) == (tree in ("no-commit", "not-a-work-tree"))
+    assert state.load(trusted)["plans"] == {}
+    template = tmp_path / "release.json"
+    template.write_text(json.dumps(_release_template()))
+    code, out = qa_cli("plan", "create", "--template", str(template))
+    assert (code, out["ok"], out["error"]["code"]) == (3, False, "release_target_not_clean")
+    assert state.load(trusted)["plans"] == {}
+    assert plan.create(trusted, actor, one_step_template())["data"]["mode"] == "audit"  # the other modes are not held to it
+
+
+def test_a_release_plan_at_a_clean_commit_is_recorded(repo, actor):
+    event = plan.create(repo, actor, _release_template())
+    assert event["data"]["mode"] == "release" and event["data"]["target"] == {"commit": _head(repo.root), "dirty": False}
+
+
 def test_status_is_compact(repo, actor):
     plan.create(repo, actor, one_step_template())
     summary = plan.status(repo)

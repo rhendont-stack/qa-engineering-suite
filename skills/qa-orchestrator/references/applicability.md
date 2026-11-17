@@ -9,10 +9,10 @@ How to choose the mode, which steps apply, and what to hold back. Read at step 1
 | Single skill | "Run mutation testing on `src/cart`", "map this codebase", "run the tests" | none: hand the request to the named skill | none, no verdict | none |
 | Targeted review | "Review this PR", "review this change", "the agent says feature X is done" | `assets/plans/change.json` | `change` | I1, I2 recommended |
 | Fix verification | "Verify the fix for FND-012", "verify the fix the developer pushed" | `assets/plans/fix.json` | `fix` | I1 |
-| Full audit | "Audit this application" | not in this release | `audit` | I2 |
-| Pre-production validation | "Is release 2.3.0 ready for production?" | not in this release | `release` | I2, I3 recommended |
+| Full audit | "Audit this application", "what is the quality and risk of this system?" | `assets/plans/audit.json` | `audit` | I2 |
+| Pre-production validation | "Is release 2.3.0 ready for production?" | `assets/plans/release.json` | `release` | I2, I3 recommended |
 
-A mode with no template cannot be planned. Say that it is not in this release, offer the targeted review of the same target or the one skill that fits, and wait for the user's choice. Do not assemble a plan by hand from another mode's steps.
+Every mode but the single skill is planned from its own template. Do not assemble a plan by hand from another mode's steps. A full audit answers what the quality and risk of the whole system are; a pre-production validation answers whether one exact commit is fit to ship, so it is pinned to that commit on a clean tree and fails closed: the kernel refuses its plan when the tree has uncommitted changes or there is no commit (`release_target_not_clean`), and you report that and stop.
 
 When the request could be a single skill or a review, prefer the single skill if the user named an activity ("run", "map", "report") and the review if the user named a purpose ("review", "check what the agent did", "is this safe to merge"). A request to verify, confirm or check a fix someone pushed is a fix verification, even when no finding ID is named: the finding the fix claims to close is the one `state show findings` lists open, and if several are open, the one the request describes.
 
@@ -37,9 +37,70 @@ The plan's commit is the fix (`HEAD`); the base is the commit before it.
 
 A revalidation that came out `failed` or `inconclusive` still settles S01: the step is done because the record exists, and the gate and the answer say what the outcome was. Never describe the fix as verified unless the `RVL-` outcome is `passed`.
 
+## The full audit plan
+
+The whole tree at `HEAD`. Rows marked conditional are held when their area is not in the project (When a conditional step applies, below).
+
+| Step | Skill | Runs | Needs | Done when |
+|---|---|---|---|---|
+| S01 | `qa-requirements` | records the requirements and their acceptance criteria, from the documentation or inferred from the code | static analysis (allowed by default) | at least one requirement record |
+| S02 | `qa-codebase-intelligence` | maps the whole tree | static analysis | a valid map pinned to the plan's commit exists under `.qa/map/` |
+| S03 | `qa-test-strategy` | ranks the risks and designs the test cases that cover them, after S01 and S02 | static analysis | at least one risk record |
+| S04 | `qa-test-execution` | runs the project's existing tests: the baseline | running tests on this machine | an execution and its results by that skill at the plan's commit |
+| S05 | `qa-security` | secrets, dependencies and static analysis of the code | static analysis | an execution by that skill at the plan's commit |
+| S06 (conditional) | `qa-database` | reviews the migrations and runs them up and down on a throwaway database | throwaway databases (`db-ephemeral`) | an execution by that skill at the plan's commit |
+| S07 (conditional) | `qa-api-testing` | checks the API against its contract and runs its recorded checks | running tests on this machine | an execution by that skill at the plan's commit |
+| S08 (conditional) | `qa-release` | reviews the CI workflows, the container files and the release process | static analysis | an execution by that skill at the plan's commit |
+| S09 (conditional) | `qa-performance` | load tests the project's own service on 127.0.0.1, after S04; the step is `exclusive`, so it runs alone | a load test with its limits (`load-test`) | an execution by that skill at the plan's commit |
+| S10 (conditional) | `qa-frontend` | scans the web pages, then the browser checks | static analysis | an execution by that skill at the plan's commit |
+| S11 (conditional) | `qa-mobile` | reviews the mobile app's configuration | static analysis | an execution by that skill at the plan's commit |
+| S12 (conditional) | `qa-test-generation` | writes and runs tests for the cases S03 designed that no test automates yet | writing tests in the paths the user names (`write-tests`), and running them | an execution by that skill at the plan's commit |
+| S13 (conditional) | `qa-mutation` | measures whether the tests catch faults, after S04 and S12 | running tests on this machine | an execution by that skill at the plan's commit |
+| S14 | `qa-reporting` | evaluates the `audit` gate and renders the checked reports, after every other step | none | a gate evaluation of profile `audit` and a rendered report at the plan's commit |
+
+## The pre-production plan
+
+The plan's commit is the release under review: `HEAD`, on a clean tree, or the kernel refuses the plan. When the request names a release (a tag or commit) that `HEAD` is not, as `python3 <skill-dir>/scripts/git_read.py log --rev <that tag or commit> --count 1` shows, say so in the first answer: the plan validates `HEAD`. Rows marked conditional are held as in the full audit. There is no test generation step: the validation judges the commit as it stands.
+
+| Step | Skill | Runs | Needs | Done when |
+|---|---|---|---|---|
+| S01 | `qa-requirements` | records the requirements the release is meant to meet | static analysis (allowed by default) | at least one requirement record |
+| S02 | `qa-codebase-intelligence` | maps the tree at the release commit | static analysis | a valid map pinned to the plan's commit exists under `.qa/map/` |
+| S03 | `qa-test-strategy` | ranks the release's risks and designs the test cases that cover them, after S01 and S02 | static analysis | at least one risk record |
+| S04 | `qa-test-execution` | runs the project's whole suite at the release commit | running tests on this machine | an execution and its results by that skill at the plan's commit |
+| S05 | `qa-regression-guard` | runs the previous release and this one in suite worktrees and compares them test by test, after S04 | running tests on this machine; a base: the previous release | an execution and its results by that skill at the plan's commit |
+| S06 | `qa-security` | secrets, dependencies and static analysis of the code | static analysis | an execution by that skill at the plan's commit |
+| S07 | `qa-release` | reviews the CI workflows, the container files and the release process | static analysis | an execution by that skill at the plan's commit |
+| S08 (conditional) | `qa-api-testing` | checks the API against its contract and runs its recorded checks | running tests on this machine | an execution by that skill at the plan's commit |
+| S09 (conditional) | `qa-database` | reviews the migrations and runs them up and down on a throwaway database | throwaway databases (`db-ephemeral`) | an execution by that skill at the plan's commit |
+| S10 (conditional) | `qa-performance` | load tests the project's own service on 127.0.0.1, after S04; the step is `exclusive`, so it runs alone | a load test with its limits (`load-test`) | an execution by that skill at the plan's commit |
+| S11 (conditional) | `qa-frontend` | scans the web pages, then the browser checks | static analysis | an execution by that skill at the plan's commit |
+| S12 (conditional) | `qa-mobile` | reviews the mobile app's configuration | static analysis | an execution by that skill at the plan's commit |
+| S13 (conditional) | `qa-mutation` | measures whether the tests catch faults, after S04 | running tests on this machine | an execution by that skill at the plan's commit |
+| S14 | `qa-reporting` | evaluates the `release` gate and renders the checked reports, after every other step | none | a gate evaluation of profile `release` and a rendered report at the plan's commit |
+
+The base of S05 is the previous release: the tag or commit the user names as the last release, read with `python3 <skill-dir>/scripts/git_read.py log --rev <that tag or commit> --count 1`. When the request names none, the base is the head commit's first parent, stated as an assumption in the first answer. A mandatory step that ends `blocked` or `not_run` is missing evidence: the `release` gate says what that means for the verdict, and you copy it.
+
+## When a conditional step applies
+
+A conditional step applies when the project has its area. Look with Read, Glob and Grep, and with what `detect stack` printed; hold the step `not_run` only when none of it is there, and write in the reason what you looked for and did not find.
+
+| Skill | Applies when the project has |
+|---|---|
+| `qa-database` | migrations, a schema file, or SQL the code runs |
+| `qa-api-testing` | an HTTP API: a contract (OpenAPI) or routes in the code |
+| `qa-release` (full audit only: the pre-production plan always runs it) | CI workflow files, container files, or a documented deploy or release process |
+| `qa-performance` | a service that starts and answers on 127.0.0.1 |
+| `qa-frontend` | web pages, style sheets or a front-end application |
+| `qa-mobile` | an Android manifest or an iOS `Info.plist` |
+| `qa-test-generation` | test cases from S03 that no test automates yet |
+| `qa-mutation` | a test suite in a language its own text lists a tool for |
+
+Applicability is not authorization. A step that applies stays in the plan even when the user did not give its activity: it ends `blocked`, held with `plan update` and the reason that the activity was not approved (or the refusal its run printed), and the evaluator weighs the gap.
+
 ## Using a template
 
-A template is used whole. Whether a skill is installed is decided by the kernel, not by you: `plan status` marks a step whose skill is missing as `blocked` and prints the remedy. A step whose skill is missing stays `blocked`; the rule below for a base commit applies only to a `qa-regression-guard` step whose skill is installed.
+A template is used whole: a step that does not apply is held (What to hold), never removed. Whether a skill is installed is decided by the kernel, not by you: `plan status` marks a step whose skill is missing as `blocked` and prints the remedy. A step whose skill is missing stays `blocked`; the rule below for a base commit applies only to a `qa-regression-guard` step whose skill is installed.
 
 ## What to hold
 
@@ -47,6 +108,7 @@ Hold a step only with the launcher call `python3 <skill-dir>/scripts/qa.py --rol
 
 - The user descoped it in their own words. Quote them in the reason.
 - It cannot apply to this target. Example: S01 of a targeted review for a change that touches only documentation. Say what you saw that makes it inapplicable.
+- A conditional step of the full audit or the pre-production plan whose area the project does not have (When a conditional step applies). Say what you looked for and did not find. A step of those two plans that is not marked conditional is never held as inapplicable.
 - A `qa-regression-guard` step (installed, and `ready` or `pending`) with no base commit: the head commit has an empty `parents` list in `python3 <skill-dir>/scripts/git_read.py log --count 1`, or that call fails. Reason: `no base commit to compare`.
 - The time or cost limit the user gave is used up: reason `out_of_budget`, lowest-priority steps first.
 
@@ -56,11 +118,12 @@ Never hold a step because it is hard, slow, or because its skill is missing (tha
 
 - "Scoped" means the paths the change touches. Pass them to the mapping step. With a base branch, the paths are the `files` that `python3 <skill-dir>/scripts/git_read.py diff --base <base> --head HEAD --merge-base --name-only` lists.
 - With a single commit, or with no base to compare against, the scope is the whole tree at `HEAD`. State that as an assumption in the first answer. It is not a reason to ask the user anything.
-- A dirty tree is noted in the summary: results are tied to the commit and to the working-tree diff the kernel recorded.
+- A full audit and a pre-production validation cover the whole tree at the plan's commit.
+- A dirty tree is noted in the summary: results are tied to the commit and to the working-tree diff the kernel recorded. A pre-production validation does not run on one (Modes).
 
 ## Skills outside a template
 
-The full catalog is larger than what a template names. `catalog list` shows what is installed. In this release only the skills a template names are plan steps. A skill for another area the change touches (requirements, test design, API, database, security, performance, front end, mobile, mutation, test generation, release) is never added as a step:
+The full catalog is larger than what the targeted review and the fix verification name. `catalog list` shows what is installed. Only the skills the chosen template names are plan steps. In a targeted review or a fix verification, a skill for another area the change touches (requirements, test design, API, database, security, performance, front end, mobile, mutation, test generation, release) is never added as a step:
 
 - Never write a plan file by hand, under `.qa/plan/` or anywhere else, never add an improvised step, and never edit a file under `assets/`. A plan is created only from a template, with `plan create`.
 - Nothing outside `.qa/` is edited by a plan.

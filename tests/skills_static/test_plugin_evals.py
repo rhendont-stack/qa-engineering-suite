@@ -210,6 +210,40 @@ def test_the_answer_checks_catch_what_they_look_for():
     assert hidden_answers("Load test the checkout with 50 users") == [] and names_a_skill("Map this repo") == []
 
 
+def words(text):
+    return set(re.findall(r"\w+", text.casefold()))
+
+
+def jaccard(left, right):
+    a, b = words(left), words(right)
+    return len(a & b) / len(a | b) if a | b else 1.0
+
+
+SCENARIO_PROMPTS = {path.stem: json.loads(path.read_text(encoding="utf-8"))["prompt"]
+                    for path in sorted((REPO / "benchmark" / "scenarios").glob("*.json"))}
+
+
+def test_no_prompt_repeats_a_benchmark_scenario_prompt():
+    """A trigger case is not a rehearsal of a benchmark run: no prompt of any skill's table, the boundary case included, shares
+    half or more of its words (word-set Jaccard) with a benchmark scenario's prompt."""
+    assert SCENARIO_PROMPTS and jaccard("Audit the API", "audit the api!") == 1.0 and jaccard("a b", "c d") == 0.0
+    found = []
+    for skill in SKILLS:
+        for kind, entry in every_prompt(table(skill)):
+            for scenario, prompt in SCENARIO_PROMPTS.items():
+                if jaccard(entry["prompt"], prompt) >= 0.5:
+                    found.append("%s %s %s: %s (%.2f)" % (skill, kind, entry["id"], scenario, jaccard(entry["prompt"], prompt)))
+    assert found == []
+
+
+def test_orchestrator_triggers_ask_for_a_full_audit_and_a_pre_production_check():
+    """The full-audit and pre-production modes have trigger cases: en-06, en-07, es-06 and es-07, one casual or more."""
+    added = {entry["id"] + "/" + entry["lang"]: entry["prompt"] for entry in table("qa-orchestrator")["trigger"]
+             if entry["id"][-2:] in ("06", "07")}
+    assert sorted(added) == ["en-06/en", "en-07/en", "es-06/es", "es-07/es"]
+    assert any(prompt == prompt.lower() for prompt in added.values())
+
+
 def test_prompts_are_unique_across_the_suite():
     seen = {}
     for skill in SKILLS:

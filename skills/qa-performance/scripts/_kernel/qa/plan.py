@@ -22,6 +22,11 @@ An output kind counts only at the plan's commit. What each kind needs:
 * ``report``: ``min_count`` rendered reports whose gate evaluated the commit, optionally holding ``format``.
 * ``revalidation``: ``min_count`` revalidations (``RVL-``) of a fix whose ``fix_commit`` is the commit, with an
   outcome in ``outcome_in`` (default: passed). Only a recorded revalidation meets it, so "verify the fix" is never done by a claim.
+* ``requirement`` and ``risk``: ``min_count`` requirement or risk records. These two are the exception to the rule above:
+  a record is not pinned to a commit, so the commit frozen into the output is not consulted.
+
+A pre-production plan (mode ``release``) is of one exact commit on a clean tree, and fails closed: ``create`` refuses it,
+recording nothing, when the tree has changes outside ``.qa/`` or there is no commit to pin (``release_target_not_clean``).
 """
 from __future__ import annotations
 
@@ -36,10 +41,12 @@ from .canonical import loads
 from .errors import QaError
 from .workspace import Workspace, read_limited
 
-# QaError codes raised here: plan_invalid, unknown_plan, unknown_step, status_not_settable, invalid_status,
-# blank_reason; plus ledger.append's.
+# QaError codes raised here: plan_invalid, release_target_not_clean, unknown_plan, unknown_step, status_not_settable,
+# invalid_status, blank_reason; plus ledger.append's.
 
 _TEMPLATE = {"$ref": "plan.schema.json#/$defs/template"}
+NOT_CLEAN = "release_target_not_clean"
+_RECORDS = {"requirement": ("requirements", "requirement records"), "risk": ("risks", "risk records")}
 SETTABLE = ("blocked", "not_run", "pending")
 _STATUSES = ("pending", "done", "blocked", "not_run")
 _MAX_ARTIFACT_BYTES = 1 << 20
@@ -90,8 +97,11 @@ def create(ws: Workspace, actor: ledger.Actor, template: dict) -> dict:
         raise _invalid("the template does not fit the plan schema", errors=problems)
     _order_check(template["steps"])
     with ws.lock():
-        facts, _limitation = gitinfo.git_info(ws.root)
+        facts, limitation = gitinfo.git_info(ws.root)
         commit = None if facts is None else facts["commit"]
+        if template["mode"] == "release" and (facts is None or facts["dirty"]):
+            raise QaError(NOT_CLEAN, "a pre-production plan needs a clean tree at a commit", mode="release", commit=commit,
+                          dirty=None if facts is None else facts["dirty"], reason=limitation or "uncommitted_changes")
         number = int(ledger.next_human_id(ws, "PLAN").split("-")[1])
         return ledger.append(ws, actor, "plan.created", {
             "id": "PLAN-%04d" % number, "mode": template["mode"],
@@ -190,6 +200,9 @@ def _evaluate(ws: Workspace, st: dict, output: dict) -> Tuple[bool, str]:
         return _artifact(ws, output)
     if kind == "gate":
         return _count(len(_gates(st, output)), wanted, "gate evaluations")
+    if kind in _RECORDS:  # not commit-pinned: a record carries no commit
+        key, noun = _RECORDS[kind]
+        return _count(len(st[key]), wanted, noun)
     if kind == "revalidation":
         wanted_outcomes = output.get("outcome_in", ["passed"])
         found = sum(1 for r in st["revalidations"].values() if r["fix_commit"] == commit and r["outcome"] in wanted_outcomes)

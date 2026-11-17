@@ -8,7 +8,8 @@ Exit codes (deviation 20):
     0   success; run passed; gate READY
     1   run failed; gate NOT_READY; ledger verify or report check found problems
     2   usage or input error (every QaError)
-    3   run blocked; gate INSUFFICIENT_EVIDENCE; guard check deny or require_grant
+    3   run blocked; gate INSUFFICIENT_EVIDENCE; guard check deny or require_grant; script run refused; plan create
+        refused for a pre-production target that is not clean
     4   run inconclusive
     5   run not_run
     6   gate READY_WITH_CONDITIONS
@@ -590,7 +591,14 @@ def cmd_compare(args: argparse.Namespace, ctx: Context) -> int:
 
 
 def cmd_plan_create(args: argparse.Namespace, ctx: Context) -> int:
-    event = plan.create(ctx.ws, ctx.actor, _json_object(_read_file(args.template)))
+    """A pre-production plan refused for a target that is not clean exits 3: the plan fails closed, as a refused run does."""
+    try:
+        event = plan.create(ctx.ws, ctx.actor, _json_object(_read_file(args.template)))
+    except QaError as exc:
+        if exc.code != plan.NOT_CLEAN:
+            raise
+        ctx.reply(error=exc.to_json())
+        return _GUARD_REFUSED
     data = event["data"]
     ctx.reply(target=data["target"], steps=[step["id"] for step in data["steps"]], **_recorded(event))
     return 0

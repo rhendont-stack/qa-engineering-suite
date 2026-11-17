@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Plan",
-  "description": "A plan record: the mode, the target frozen when the plan was created, and steps whose completion is computed from expected_outputs against the ledger. $defs.template is what a caller supplies to qa plan create; the kernel adds the id and the target and writes each output's commit. A step's status is never stored: done is derived, and only blocked, not_run or a release back to pending are recorded.",
+  "description": "A plan record: the mode, the target frozen when the plan was created, and steps whose completion is computed from expected_outputs against the ledger. $defs.template is what a caller supplies to qa plan create; the kernel adds the id and the target and writes each output's commit. A step's status is never stored: done is derived, and only blocked, not_run or a release back to pending are recorded. A plan of mode release (pre-production) is created only on a clean tree at a commit: otherwise qa plan create refuses it (release_target_not_clean) and records nothing.",
   "type": "object",
   "properties": {
     "id": {"$ref": "#/$defs/plan_id"},
@@ -62,7 +62,7 @@
     "template_output": {
       "type": "object",
       "properties": {
-        "kind": {"enum": ["execution", "result_set", "artifact", "gate", "report", "revalidation"]},
+        "kind": {"$ref": "#/$defs/output_kind"},
         "skill": {"$ref": "#/$defs/name"},
         "min_count": {"type": "integer", "minimum": 1},
         "status_not_in": {"type": "array", "items": {"type": "string"}},
@@ -80,12 +80,16 @@
         {"if": {"required": ["outcome_in"]}, "then": {"properties": {"kind": {"const": "revalidation"}}}}
       ]
     },
+    "output_kind": {
+      "description": "What an expected output counts. Every kind counts only at the plan's commit, except requirement and risk: they count the requirement and the risk records, which are not pinned to a commit, so the output's commit is ignored for both.",
+      "enum": ["execution", "result_set", "artifact", "gate", "report", "revalidation", "requirement", "risk"]
+    },
     "output": {
       "type": "object",
       "properties": {
-        "kind": {"enum": ["execution", "result_set", "artifact", "gate", "report", "revalidation"]},
+        "kind": {"$ref": "#/$defs/output_kind"},
         "skill": {"$ref": "#/$defs/name"},
-        "commit": {"type": ["string", "null"]},
+        "commit": {"description": "The plan's commit, written by the kernel; ignored for requirement and risk.", "type": ["string", "null"]},
         "min_count": {"type": "integer", "minimum": 1},
         "status_not_in": {"type": "array", "items": {"type": "string"}},
         "path": {"type": "string", "minLength": 1},

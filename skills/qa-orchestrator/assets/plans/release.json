@@ -1,0 +1,132 @@
+{
+  "mode": "release",
+  "steps": [
+    {
+      "id": "S01",
+      "skill": "qa-requirements",
+      "requires_authorization": ["static-analysis"],
+      "expected_outputs": [
+        {"kind": "requirement", "min_count": 1}
+      ]
+    },
+    {
+      "id": "S02",
+      "skill": "qa-codebase-intelligence",
+      "requires_authorization": ["static-analysis"],
+      "expected_outputs": [
+        {"kind": "artifact", "path": "map/codebase-map.json", "schema": "codebase-map.schema.json", "min_count": 1}
+      ]
+    },
+    {
+      "id": "S03",
+      "skill": "qa-test-strategy",
+      "depends_on": ["S01", "S02"],
+      "requires_authorization": ["static-analysis"],
+      "expected_outputs": [
+        {"kind": "risk", "min_count": 1}
+      ]
+    },
+    {
+      "id": "S04",
+      "skill": "qa-test-execution",
+      "depends_on": ["S03"],
+      "requires_authorization": ["test-execution-local"],
+      "expected_outputs": [
+        {"kind": "execution", "skill": "qa-test-execution", "min_count": 1},
+        {"kind": "result_set", "skill": "qa-test-execution", "min_count": 1, "status_not_in": ["unknown"]}
+      ]
+    },
+    {
+      "id": "S05",
+      "skill": "qa-regression-guard",
+      "depends_on": ["S04"],
+      "requires_authorization": ["test-execution-local"],
+      "expected_outputs": [
+        {"kind": "execution", "skill": "qa-regression-guard", "min_count": 1},
+        {"kind": "result_set", "skill": "qa-regression-guard", "min_count": 1, "status_not_in": ["unknown"]}
+      ]
+    },
+    {
+      "id": "S06",
+      "skill": "qa-security",
+      "depends_on": ["S03"],
+      "requires_authorization": ["static-analysis"],
+      "expected_outputs": [
+        {"kind": "execution", "skill": "qa-security", "min_count": 1}
+      ]
+    },
+    {
+      "id": "S07",
+      "skill": "qa-release",
+      "depends_on": ["S03"],
+      "requires_authorization": ["static-analysis"],
+      "expected_outputs": [
+        {"kind": "execution", "skill": "qa-release", "min_count": 1}
+      ]
+    },
+    {
+      "id": "S08",
+      "skill": "qa-api-testing",
+      "depends_on": ["S03"],
+      "requires_authorization": ["test-execution-local"],
+      "expected_outputs": [
+        {"kind": "execution", "skill": "qa-api-testing", "min_count": 1}
+      ]
+    },
+    {
+      "id": "S09",
+      "skill": "qa-database",
+      "depends_on": ["S03"],
+      "requires_authorization": ["db-ephemeral"],
+      "expected_outputs": [
+        {"kind": "execution", "skill": "qa-database", "min_count": 1}
+      ]
+    },
+    {
+      "id": "S10",
+      "skill": "qa-performance",
+      "depends_on": ["S04"],
+      "requires_authorization": ["load-test"],
+      "expected_outputs": [
+        {"kind": "execution", "skill": "qa-performance", "min_count": 1}
+      ],
+      "exclusive": true
+    },
+    {
+      "id": "S11",
+      "skill": "qa-frontend",
+      "depends_on": ["S03"],
+      "requires_authorization": ["static-analysis"],
+      "expected_outputs": [
+        {"kind": "execution", "skill": "qa-frontend", "min_count": 1}
+      ]
+    },
+    {
+      "id": "S12",
+      "skill": "qa-mobile",
+      "depends_on": ["S03"],
+      "requires_authorization": ["static-analysis"],
+      "expected_outputs": [
+        {"kind": "execution", "skill": "qa-mobile", "min_count": 1}
+      ]
+    },
+    {
+      "id": "S13",
+      "skill": "qa-mutation",
+      "depends_on": ["S04"],
+      "requires_authorization": ["test-execution-local"],
+      "expected_outputs": [
+        {"kind": "execution", "skill": "qa-mutation", "min_count": 1}
+      ]
+    },
+    {
+      "id": "S14",
+      "skill": "qa-reporting",
+      "depends_on": ["S01", "S02", "S03", "S04", "S05", "S06", "S07", "S08", "S09", "S10", "S11", "S12", "S13"],
+      "expected_outputs": [
+        {"kind": "gate", "profile": "release", "min_count": 1},
+        {"kind": "report", "format": "md", "min_count": 1}
+      ]
+    }
+  ]
+}
