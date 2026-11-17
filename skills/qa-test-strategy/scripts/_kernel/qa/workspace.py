@@ -227,6 +227,15 @@ def init_workspace(root: Path) -> Tuple[Workspace, bool]:
     return ws, created
 
 
+def existing_workspace(root: Path) -> Optional[Workspace]:
+    """The workspace ``init_workspace(root)`` would reuse, or None when ``root/.qa`` is not there; nothing is created or
+    written. A ``.qa`` that is not a real directory is ``invalid_workspace``, as ``init_workspace`` would say."""
+    root = Path(root).resolve()
+    if not os.path.lexists(str(root / ".qa")):
+        return None
+    return _not_redirected(Workspace(root=root, qa_dir=root / ".qa"))
+
+
 def ensure_authority_key(ws: Workspace) -> None:
     """Create ``.qa/authority.key`` if there is nothing at that path, and never replace what is there (see ``authority``).
 

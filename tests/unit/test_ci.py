@@ -672,9 +672,13 @@ def test_bundle_from_a_pinned_workspace_pairs_with_the_local_run(tmp_path):
     made = bundle.create(remote, RUNNER, tmp_path / "bundle.tar.gz")
     assert made["executions"] == 1
     imported = bundle.ingest(local, ACTOR, tmp_path / "bundle.tar.gz")
-    assert imported["comparisons"] == [{"local": local_exe, "remote": remote_exe, "commit": head(local.root), "matching": True}]
+    # Milestone 5b: the job pinned itself to the hash this workspace accepted, so the comparison says so.
+    assert imported["comparisons"] == [{"local": local_exe, "remote": remote_exe, "commit": head(local.root), "matching": True,
+                                        "remote_pinned": True}]
+    assert imported["remote_config"] == {"basis": "ci-pin", "accepted_hash": config_hash_of(local.root),
+                                         "ci_begun": {"expected": config_hash_of(local.root), "matched": True}}
     [compared] = events_of(local, "bundle.compared")
-    assert compared["data"]["matching"] is True
+    assert compared["data"]["matching"] is True and compared["data"]["remote_pinned"] is True
     assert not config.ci_pinned(state.load(local))  # the importer folds the job's ci.begun apart, so it keeps its verdict
 
 

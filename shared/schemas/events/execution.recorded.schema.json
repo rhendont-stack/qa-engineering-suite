@@ -156,7 +156,7 @@
       "additionalProperties": false
     },
     "test_report": {
-      "description": "metrics and label appear only for a report that carried metrics (a k6 summary): what the run measured, per metric and statistic, labelled measured.",
+      "description": "metrics and label appear only for a report that carried metrics (a k6 summary): what the run measured, per metric and statistic, labelled measured. The same block on report.ingested is labelled attested when the attached file is attested evidence.",
       "type": "object",
       "properties": {
         "format": {"enum": ["junit", "ctrf", "sarif", "k6", "mixed"]},
@@ -166,7 +166,7 @@
         "errors": {"type": "integer", "minimum": 0},
         "skipped": {"type": "integer", "minimum": 0},
         "metrics": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"type": "number"}}},
-        "label": {"const": "measured"}
+        "label": {"$ref": "#/$defs/metrics_label"}
       },
       "required": ["format", "kind", "tests", "failures", "errors", "skipped"],
       "dependentRequired": {"metrics": ["label"], "label": ["metrics"]},
@@ -188,17 +188,21 @@
       "additionalProperties": false
     },
     "metrics_report": {
-      "description": "What a lab tool measured (Lighthouse): per metric and statistic, labelled measured. It never decides a status.",
+      "description": "What a lab tool measured (Lighthouse): per metric and statistic, labelled measured, or attested on report.ingested for an attested file. It never decides a status.",
       "type": "object",
       "properties": {
         "format": {"enum": ["lighthouse"]},
         "kind": {"const": "metrics"},
         "metrics": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"type": "number"}}},
-        "label": {"const": "measured"},
+        "label": {"$ref": "#/$defs/metrics_label"},
         "tool_version": {"type": "string", "maxLength": 200}
       },
       "required": ["format", "kind", "metrics", "label", "tool_version"],
       "additionalProperties": false
+    },
+    "metrics_label": {
+      "description": "measured: read from a report the run itself stored; attested: read from a file attached with qa ingest that the execution's intact manifest does not list, so nothing ties the numbers to the run.",
+      "enum": ["measured", "attested"]
     },
     "measurement": {
       "description": "A measurement report that parsed (coverage, mutation or Lighthouse metrics). It never decides the run's status; the totals are those of the stored copy named by file. Lighthouse's carry the numbers themselves, labelled measured.",

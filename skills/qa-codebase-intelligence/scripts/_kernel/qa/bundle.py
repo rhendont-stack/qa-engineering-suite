@@ -10,6 +10,11 @@ What an accepted bundle is allowed to be: data. Its ledger is never merged into 
 only counted, and its executions are never entries of the local state; the only effect they have on a verdict is the
 ``bundle.compared`` event this module records when an imported run and a local run of the same command at the same commit
 are put side by side (``gate``'s I3 rule).
+
+What the imported ledger says about its own configuration is shown beside it (``source.config``), and each comparison says
+whether the remote workspace was CI-pinned to the configuration accepted here (``remote_pinned``). That is a reading of
+the remote ledger, which nothing here can authenticate, and it does not change ``matching``: a bundle from a workspace
+that was never pinned still compares, so a reader who needs the CI job's result checks both fields.
 """
 from __future__ import annotations
 
@@ -200,8 +205,25 @@ def _summaries(imported: dict) -> Dict[str, dict]:
 _DIFFERENCE_LISTS = ("new_failures", "fixed", "appeared", "disappeared", "still_failing")
 
 
-def _comparison(st: dict, bundle_id: str, remote_id: str, remote: dict, local_id: str) -> dict:
-    """Whether the local run and the imported one agree on status and on every test."""
+def _remote_config(imported: dict) -> dict:
+    """The imported ledger's configuration as its own fold reads it: the basis, the accepted hash and its last ``ci.begun``."""
+    config = imported["config"]
+    begun = [entry for entry in config["history"] if entry["kind"] == "ci_begun"]
+    return {"basis": config["accepted_basis"], "accepted_hash": config["accepted_hash"],
+            "ci_begun": {"expected": begun[-1]["expected"], "matched": begun[-1]["matched"]} if begun else None}
+
+
+def _remote_pinned(remote_config: dict, local_hash: Optional[str]) -> bool:
+    """Whether the remote workspace is a CI job's that ``qa ci begin`` pinned, last, to the configuration accepted here."""
+    begun = remote_config["ci_begun"]
+    return (remote_config["basis"] == "ci-pin" and begun is not None and begun["matched"] is True
+            and local_hash is not None and begun["expected"] == local_hash)
+
+
+def _comparison(st: dict, bundle_id: str, remote_id: str, remote: dict, local_id: str, remote_config: dict,
+                local_hash: Optional[str]) -> dict:
+    """Whether the local run and the imported one agree on status and on every test, and whether the remote was pinned to
+    the configuration accepted here; the second never changes the first."""
     local = st["executions"][local_id]
     diff = compare.compare(st, local_id, "%s:%s" % (bundle_id, remote_id))
     same = local["status"] == remote["status"] and local["exit_code"] == remote["exit_code"]
@@ -211,12 +233,14 @@ def _comparison(st: dict, bundle_id: str, remote_id: str, remote: dict, local_id
     else:
         differences = {"comparable": False, "reason": diff["comparable_reason"]}
         matching = same
-    return {"local": local_id, "remote": remote_id, "commit": remote["commit"], "matching": matching, "differences": differences}
+    return {"local": local_id, "remote": remote_id, "commit": remote["commit"], "matching": matching,
+            "remote_pinned": _remote_pinned(remote_config, local_hash), "differences": differences}
 
 
-def _pairs(st: dict, bundle_id: str, executions: Dict[str, dict]) -> List[dict]:
+def _pairs(st: dict, bundle_id: str, executions: Dict[str, dict], remote_config: dict) -> List[dict]:
     """Each imported run beside each local run of the same command, scope and activity at the same commit."""
     shown = dict(st, bundles={bundle_id: {"executions": executions, "comparisons": []}})
+    local_hash = st["config"]["accepted_hash"]
     pairs = []
     for remote_id, remote in executions.items():
         if remote["commit"] is None:
@@ -225,7 +249,7 @@ def _pairs(st: dict, bundle_id: str, executions: Dict[str, dict]) -> List[dict]:
             local = st["executions"][local_id]
             if ((local["git"] or {}).get("commit") == remote["commit"] and list(local["command"]["argv"]) == remote["argv"]
                     and local["activity"] == remote["activity"] and local["scope"] == remote["scope"]):
-                pairs.append(_comparison(shown, bundle_id, remote_id, remote, local_id))
+                pairs.append(_comparison(shown, bundle_id, remote_id, remote, local_id, remote_config, local_hash))
     return pairs
 
 
@@ -251,20 +275,23 @@ def ingest(ws: Workspace, actor: ledger.Actor, path: Path) -> dict:
             raise
         try:
             executions = _summaries(imported)
+            remote_config = _remote_config(imported)
             st = state.load(ws)
             event = ledger.append(ws, actor, "bundle.ingested", {
                 "id": bundle_id, "sha256": sha256_bytes(raw), "manifest_sha256": sha256_bytes(members[MANIFEST]),
                 "source": {"kernel_version": manifest["kernel_version"], "state_hash": manifest["state_hash"],
-                           "heads": manifest["heads"]},
+                           "heads": manifest["heads"], "config": remote_config},
                 "files": len(members), "violations": len(imported["violations"]),
                 "ignored": {"authorizations": len(imported["authorizations"])}, "executions": executions})
         except BaseException:
             shutil.rmtree(str(final), ignore_errors=True)
             raise
-        comparisons = _pairs(st, bundle_id, executions)
+        comparisons = _pairs(st, bundle_id, executions, remote_config)
         for pair in comparisons:
             ledger.append(ws, actor, "bundle.compared", dict(pair, bundle=bundle_id))
     return {"id": bundle_id, "event": event["id"], "sha256": sha256_bytes(raw), "verified_files": len(members),
             "path": final.relative_to(ws.root).as_posix(), "executions": sorted(executions),
             "ignored": {"authorizations": len(imported["authorizations"])}, "violations": len(imported["violations"]),
-            "comparisons": [{k: pair[k] for k in ("local", "remote", "commit", "matching")} for pair in comparisons]}
+            "remote_config": remote_config,
+            "comparisons": [{k: pair[k] for k in ("local", "remote", "commit", "matching", "remote_pinned")}
+                            for pair in comparisons]}

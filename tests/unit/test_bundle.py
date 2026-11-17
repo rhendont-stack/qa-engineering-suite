@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from qa import authz, bundle, compare, config, gate, ids, ledger, safetar, state
+from qa import authz, bundle, ci, compare, config, gate, ids, ledger, safetar, state
 from qa.canonical import dumps, sha256_bytes
 from qa.errors import QaError
 from qa.workspace import init_workspace
@@ -301,3 +301,83 @@ def test_cli_round_trip(ws, source, qa_cli, tmp_path):
     assert (code, out["error"]["code"]) == (2, "file_unreadable")
     code, out = qa_cli("ingest", "junit", str(tmp_path / "x.xml"))
     assert (code, out["error"]["code"]) == (2, "usage")
+
+
+# --------------------------------------------------------------------------- the remote workspace's pin (milestone 5b)
+
+REMOTE = "EXE-" + "0" * 25 + "C"
+
+
+def _ci_source(tmp_path, actor, expected=None, config_json=None):
+    """A CI job's workspace: ``config_json`` (else the default file) checked out, `qa ci begin` run with ``expected`` (else
+    that file's own hash), then the run "C" recorded."""
+    root = tmp_path / ("ci%d" % len(list(tmp_path.glob("ci*"))))
+    src = init_workspace(root)[0]
+    if config_json is not None:
+        src.path("config.json").write_bytes(config_json)
+    ci.begin(root, actor, config_hash=expected or config.current_hash(src), environ={})
+    _record(src, actor, "C")
+    return src
+
+
+def _ingest_from(ws, actor, tmp_path, src):
+    out = tmp_path / ("b%d.tar.gz" % len(list(tmp_path.glob("b*.tar.gz"))))
+    bundle.create(src, actor, out)
+    return bundle.ingest(ws, actor, out)
+
+
+def _events(ws, event_type):
+    return [e["data"] for e in ledger.iter_all_events(ws) if e["type"] == event_type]
+
+
+def test_ingest_shows_the_remote_pin_and_config_hash(ws, actor, tmp_path):
+    config.record_initialized(ws, actor)
+    local_hash = config.current_hash(ws)
+    local = _record(ws, actor, "D")
+    src = _ci_source(tmp_path, actor, expected=local_hash, config_json=ws.path("config.json").read_bytes())
+    done = _ingest_from(ws, actor, tmp_path, src)
+    remote_config = {"basis": "ci-pin", "accepted_hash": local_hash, "ci_begun": {"expected": local_hash, "matched": True}}
+    assert done["remote_config"] == remote_config
+    assert done["comparisons"] == [{"local": local, "remote": REMOTE, "commit": COMMIT, "matching": True, "remote_pinned": True}]
+    [ingested] = _events(ws, "bundle.ingested")
+    [compared] = _events(ws, "bundle.compared")
+    assert ingested["source"]["config"] == remote_config and (compared["matching"], compared["remote_pinned"]) == (True, True)
+    st = state.load(ws)
+    record = st["bundles"][done["id"]]
+    assert record["source"]["config"] == remote_config and [c["remote_pinned"] for c in record["comparisons"]] == [True]
+    assert st["violations"] == []
+
+
+@pytest.mark.parametrize("remote", ["never_pinned", "pinned_to_a_hash_its_file_did_not_have"])
+def test_comparison_is_not_remote_pinned_when_the_remote_never_matched(ws, actor, tmp_path, remote):
+    """Review focus 3. Rule: a comparison says the remote was pinned to this configuration only when its last ci.begun
+    matched that hash. Location: bundle import. Input class: a bundle from a workspace `qa ci begin` never pinned, or
+    pinned to the local hash while its own config.json differed, presented as the CI job's result. The import shows the
+    remote configuration, every comparison is remote_pinned false, and matching keeps its meaning."""
+    config.record_initialized(ws, actor)
+    local_hash = config.current_hash(ws)
+    local = _record(ws, actor, "D")
+    if remote == "never_pinned":
+        done = _import(ws, actor, tmp_path)
+        remote_config = {"basis": "user", "accepted_hash": None, "ci_begun": None}
+    else:
+        done = _ingest_from(ws, actor, tmp_path, _ci_source(tmp_path, actor, expected=local_hash))
+        remote_config = {"basis": "ci-pin", "accepted_hash": None, "ci_begun": {"expected": local_hash, "matched": False}}
+    assert done["remote_config"] == remote_config and _events(ws, "bundle.ingested")[0]["source"]["config"] == remote_config
+    assert [(c["local"], c["matching"], c["remote_pinned"]) for c in done["comparisons"]] == [(local, True, False)]
+    assert [c["remote_pinned"] for c in _events(ws, "bundle.compared")] == [False]
+
+
+def test_comparison_is_not_remote_pinned_when_the_pin_differs_from_the_local_hash(ws, actor, tmp_path):
+    local = _record(ws, actor, "D")
+    src = _ci_source(tmp_path, actor)  # pinned, and matched, to its own config.json, which is not this workspace's
+    pin = config.current_hash(src)
+    remote_config = {"basis": "ci-pin", "accepted_hash": pin, "ci_begun": {"expected": pin, "matched": True}}
+    done = _ingest_from(ws, actor, tmp_path, src)  # no configuration accepted here yet
+    assert done["remote_config"] == remote_config
+    assert [(c["local"], c["matching"], c["remote_pinned"]) for c in done["comparisons"]] == [(local, True, False)]
+    config.record_initialized(ws, actor)
+    assert config.current_hash(ws) != pin
+    done = _ingest_from(ws, actor, tmp_path, src)
+    assert [(c["local"], c["matching"], c["remote_pinned"]) for c in done["comparisons"]] == [(local, True, False)]
+    assert [c["remote_pinned"] for c in _events(ws, "bundle.compared")] == [False, False]

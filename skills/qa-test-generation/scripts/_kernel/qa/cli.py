@@ -482,8 +482,14 @@ def _json_list(data: Union[bytes, str]) -> list:
 # --------------------------------------------------------------------------- the commands
 
 def cmd_init(args: argparse.Namespace, ctx: Context) -> int:
+    """A CI-pinned workspace is refused before anything is written: there init would put back a missing config.json as
+    the default file, which is not the configuration `qa ci begin` checked (§12.2)."""
     try:
-        ctx.ws, created = workspace.init_workspace(Path(args.workspace) if args.workspace is not None else Path.cwd())
+        root = Path(args.workspace) if args.workspace is not None else Path.cwd()
+        found = workspace.existing_workspace(root)
+        if found is not None and config.ci_pinned(state.load(found)):
+            raise QaError("ci_config_pinned", config.CI_PINNED_REFUSAL)
+        ctx.ws, created = workspace.init_workspace(root)
     except OSError as exc:
         raise QaError("invalid_workspace", "the workspace cannot be created there", error=str(exc))
     _bind_actor(args, ctx)

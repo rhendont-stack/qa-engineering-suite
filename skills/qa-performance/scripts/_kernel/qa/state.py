@@ -31,9 +31,15 @@ def empty_state() -> dict:
 
 
 def _workspace_initialized(state: dict, event: dict) -> None:
+    """Accepts the file as it stood, except in a CI-pinned workspace: there only ``ci.begun`` decides what is accepted, so
+    a later initialization (``qa init`` refuses one; an older kernel recorded it) is kept in the history as ignored."""
     config_hash = event["data"]["config_hash"]
-    state["config"]["accepted_hash"] = config_hash
-    state["config"]["history"].append({"event": event["id"], "kind": "initialized", "hash": config_hash})
+    entry = {"event": event["id"], "kind": "initialized", "hash": config_hash}
+    if state["config"]["accepted_basis"] == "ci-pin":
+        entry["ignored"] = "ci_pinned"
+    else:
+        state["config"]["accepted_hash"] = config_hash
+    state["config"]["history"].append(entry)
 
 
 def _config_approved(kind: str) -> Callable[[dict, dict], None]:
@@ -486,9 +492,11 @@ def _settle_bundle_compared(state: dict, event: dict) -> None:
     elif data["local"] not in state["executions"] or data["remote"] not in bundle["executions"]:
         _violation(state, event, "unknown_execution")
     else:
-        bundle["comparisons"].append({"event": event["id"], "local": data["local"], "remote": data["remote"],
-                                      "commit": data["commit"], "matching": data["matching"],
-                                      "differences": copy.deepcopy(data["differences"])})
+        comparison = {"event": event["id"], "local": data["local"], "remote": data["remote"], "commit": data["commit"],
+                      "matching": data["matching"], "differences": copy.deepcopy(data["differences"])}
+        if "remote_pinned" in data:  # recorded from milestone 5b on; an older comparison keeps its fields and its hash
+            comparison["remote_pinned"] = data["remote_pinned"]
+        bundle["comparisons"].append(comparison)
 
 
 def _gate_policy_proposed(state: dict, event: dict) -> None:
@@ -513,7 +521,8 @@ def _settle_gate_policy_accepted(state: dict, event: dict) -> None:
         return
     _violation(state, event, "unknown_proposal")
     config["history"] = [entry for entry in config["history"] if entry["event"] != event["id"]]
-    config["accepted_hash"] = next((entry["hash"] for entry in reversed(config["history"]) if "hash" in entry), None)
+    config["accepted_hash"] = next((entry["hash"] for entry in reversed(config["history"])
+                                    if "hash" in entry and "ignored" not in entry), None)
 
 
 _SETTLERS = {"result.recorded": _settle_result, "result.reclassified": _settle_reclassification,

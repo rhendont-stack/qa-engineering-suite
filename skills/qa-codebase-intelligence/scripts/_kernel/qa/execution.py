@@ -862,7 +862,9 @@ def _metric_values(summary: ingest.ReportSummary) -> Dict[str, Dict[str, float]]
     return {m.name: dict(m.values) for m in summary.metrics}
 
 
-def _report_block(summary: Optional[ingest.ReportSummary]) -> Optional[dict]:
+def _report_block(summary: Optional[ingest.ReportSummary], label: str = "measured") -> Optional[dict]:
+    """The summary as a record keeps it. ``label`` goes with the metrics: ``measured`` for what a run read from its own
+    report, ``attested`` for a file attached with ``qa ingest`` that the run's intact manifest does not list."""
     if summary is None:
         return None
     if summary.kind == "alerts":
@@ -874,12 +876,12 @@ def _report_block(summary: Optional[ingest.ReportSummary]) -> Optional[dict]:
                 block[name] = getattr(summary, name)
         return block
     if summary.kind == "metrics":
-        return {"format": summary.format, "kind": "metrics", "metrics": _metric_values(summary), "label": "measured",
+        return {"format": summary.format, "kind": "metrics", "metrics": _metric_values(summary), "label": label,
                 "tool_version": summary.tool_version}
     block = {"format": summary.format, "kind": "tests", "tests": summary.total, "failures": summary.failed,
              "errors": summary.errors, "skipped": summary.skipped}
     if summary.metrics:  # what a load test measured: numbers beside the verdict, never part of it
-        block.update(metrics=_metric_values(summary), label="measured")
+        block.update(metrics=_metric_values(summary), label=label)
     return block
 
 
@@ -1196,11 +1198,16 @@ def ingest_file(ws: Workspace, actor: ledger.Actor, fmt: str, path: Path, *, fro
                 category: str = "security") -> dict:
     """Attach a report file to an existing execution, as a redacted copy under its ``ingested/``.
 
-    A k6 summary also records its report block (threshold counts and the metrics, labelled ``measured``), and is checked
-    against the limits of the ``load-test`` grant that covered the execution, as a run's own k6 report is. A limit it shows
-    the run went past adds ``load_limit_exceeded`` to the event, and the state applies the status rule: the execution's
-    pass turns ``inconclusive``; any other status keeps its reason, with the anomaly. The answer then carries the report
-    block and the execution's status, reason and anomalies as the state reads them after the ingest."""
+    A k6 summary also records its report block (threshold counts and the metrics), and is checked against the limits of
+    the ``load-test`` grant that covered the execution, as a run's own k6 report is. A limit the summary shows the run
+    went past adds ``load_limit_exceeded`` to the event, and the state applies the status rule: the execution's pass turns
+    ``inconclusive``; any other status keeps its reason, with the anomaly. That check runs on an ``attested`` summary too,
+    since it can only take a pass away. The answer then carries the report block and the execution's status, reason and
+    anomalies as the state reads them after the ingest.
+
+    The metrics of a report block, k6's or Lighthouse's, are labelled ``measured`` only for ``structured`` evidence (a file
+    the execution's intact manifest lists); an ``attested`` file's are labelled ``attested``, since nothing ties them to
+    the run."""
     if schema.errors(category, _CATEGORY):
         raise QaError("invalid_category", "unknown category", category=category)
     st = state.load(ws)
@@ -1225,10 +1232,11 @@ def ingest_file(ws: Workspace, actor: ledger.Actor, fmt: str, path: Path, *, fro
         flags = _flags(ws.root, summary)
         if flags:
             measured["anomalies"] = flags
+    label = "attested" if strength == "attested" else "measured"
     if summary.kind == "metrics":  # Lighthouse: the lab numbers, beside the run and never part of its status
-        measured["report"] = _report_block(summary)
+        measured["report"] = _report_block(summary, label=label)
     if metered:  # what the load test measured, and whether it stayed within the grant that covered the run
-        measured["report"] = _report_block(summary)
+        measured["report"] = _report_block(summary, label=label)
         over = _load_limits_passed(st, record["authorizations"], summary)
         if over:
             measured["anomalies"] = [_LOAD_LIMIT_EXCEEDED]

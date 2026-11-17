@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "bundle.ingested event data",
-  "description": "An evidence bundle imported from another environment, stored under .qa/imports/<id>/. Everything here is data about that bundle: its executions are never local executions, and its ledger's grants and approvals are not read, only counted in ignored.",
+  "description": "An evidence bundle imported from another environment, stored under .qa/imports/<id>/. Everything here is data about that bundle: its executions are never local executions, and its ledger's grants and approvals are not read, only counted in ignored. source.config is what the bundle's own ledger says about its configuration, as its fold reads it; it is absent from events recorded before milestone 5b.",
   "type": "object",
   "properties": {
     "id": {"type": "string", "pattern": "^BUNDLE-[0-9]{3,}$"},
@@ -20,7 +20,8 @@
             "required": ["seq", "hash"],
             "additionalProperties": false
           }
-        }
+        },
+        "config": {"$ref": "#/$defs/remote_config"}
       },
       "required": ["kernel_version", "state_hash", "heads"],
       "additionalProperties": false
@@ -42,6 +43,27 @@
   "required": ["id", "sha256", "manifest_sha256", "source", "files", "violations", "ignored", "executions"],
   "additionalProperties": false,
   "$defs": {
+    "remote_config": {
+      "description": "basis is ci-pin once qa ci begin ran in the bundle's workspace, else user; accepted_hash is the configuration hash that workspace accepted (null when none); ci_begun is its last ci.begun record (null when there is none): the hash the job expected and whether its checked-out config.json matched it.",
+      "type": "object",
+      "properties": {
+        "basis": {"enum": ["user", "ci-pin"]},
+        "accepted_hash": {"anyOf": [{"$ref": "defs.schema.json#/$defs/sha256"}, {"type": "null"}]},
+        "ci_begun": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {"expected": {"$ref": "defs.schema.json#/$defs/sha256"}, "matched": {"type": "boolean"}},
+              "required": ["expected", "matched"],
+              "additionalProperties": false
+            },
+            {"type": "null"}
+          ]
+        }
+      },
+      "required": ["basis", "accepted_hash", "ci_begun"],
+      "additionalProperties": false
+    },
     "imported_execution": {
       "type": "object",
       "properties": {

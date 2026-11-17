@@ -157,8 +157,15 @@ def render_json(st: dict, *, project: Optional[str] = None, problems: Sequence[d
     executions = []
     for eid in _rows.in_id_order(st["executions"]):
         e = st["executions"][eid]
-        executions.append({"id": eid, "status": e["status"], "reason": e["reason"], "strength": e["strength"], "scope": e["scope"],
-                           "report": e["report"], "commit": _rows.short_commit(e), "limitations": list(e["limitations"])})
+        entry = {"id": eid, "status": e["status"], "reason": e["reason"], "strength": e["strength"], "scope": e["scope"],
+                 "report": e["report"], "commit": _rows.short_commit(e), "limitations": list(e["limitations"])}
+        # The report blocks of files attached with `qa ingest`, each with the label its event recorded (attested for a file
+        # the run did not store); only an execution that has one gets the key, so every other state keeps its bytes.
+        attached = [{"event": i["event"], "format": i["format"], "file": i["file"], "strength": i["strength"],
+                     "report": i["report"]} for i in e.get("ingested", ()) if "report" in i]
+        if attached:
+            entry["ingested_reports"] = attached
+        executions.append(entry)
     findings = []
     for fid in _rows.in_id_order(st["findings"]):
         f = st["findings"][fid]

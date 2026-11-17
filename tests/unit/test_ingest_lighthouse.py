@@ -158,7 +158,8 @@ def test_cli_ingests_lighthouse_metrics_without_changing_the_status(trusted, act
     folded = state.load(trusted)["executions"][ran["execution"]]
     assert (folded["status"], folded["reason"]) == ("passed", None)
     (item,) = folded["ingested"]
-    assert item["report"]["label"] == "measured" and item["report"]["tool_version"] == "13.6.0"
+    # Milestone 5b: the run stored no such report, so the file is attested and its numbers are labelled attested.
+    assert (item["strength"], item["report"]["label"], item["report"]["tool_version"]) == ("attested", "attested", "13.6.0")
     assert item["totals"] == {"metrics": item["total"]}
     schema.validate({key: value for key, value in item.items() if key != "event"}, "events/report.ingested.schema.json")
 

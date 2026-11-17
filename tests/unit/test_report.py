@@ -913,3 +913,30 @@ def test_the_traceability_section_without_a_commit_says_so(ws, actor):
     test_trace.chain(ws, actor)
     lines = [l for l in section(render_markdown(state.load(ws)), "Traceability") if l]
     assert lines == ["No execution on a recorded commit; the matrix needs one."]
+
+
+# --------------------------------------------------------------------------- metrics labels (milestone 5b)
+
+K6_CORPUS = REPO / "tests" / "corpus" / "k6" / "k6-2.3.0-thresholds.json"
+
+
+def test_attested_k6_metrics_render_as_attested(trusted, actor, tmp_path):
+    """The JSON report prints the label each metrics block recorded: a k6 summary attached with --from that the run did not
+    store is attested, never shown as measured."""
+    program = tmp_path / "loadtool"
+    program.write_text("#!/bin/sh\nexit 0\n")
+    program.chmod(0o755)
+    ran = execution.execute(trusted, actor, execution.RunRequest(command=[str(program), "run"]))
+    summary = tmp_path / "k6-summary.json"
+    summary.write_bytes(K6_CORPUS.read_bytes())
+    attached = execution.ingest_file(trusted, actor, "k6", summary, from_execution=ran["execution"], category="performance")
+    st = state.load(trusted)
+    [entry] = [e for e in render_json(st, project="p")["executions"] if e["id"] == ran["execution"]]
+    assert entry["report"] is None  # the run declared no report of its own
+    stored = st["executions"][ran["execution"]]["ingested"][0]["file"]
+    assert entry["ingested_reports"] == [{"event": attached["event"], "format": "k6", "file": stored, "strength": "attested",
+                                          "report": attached["report"]}]
+    assert entry["ingested_reports"][0]["report"]["label"] == "attested" and '"measured"' not in json.dumps(entry)
+    other = state.load(trusted)
+    other["executions"][ran["execution"]]["ingested"] = []
+    assert "ingested_reports" not in render_json(other, project="p")["executions"][0]  # no attached block: the bytes stay
