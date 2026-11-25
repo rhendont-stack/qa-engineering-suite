@@ -14,7 +14,8 @@ grader, the tools present and the projections never reach the harness or the age
 
 ``--out`` must resolve, every symlink followed, to a directory strictly under the repository's ``.superpowers/``; anything
 else is refused with exit 2 before anything runs. The harness denies the repository to every run, so no run can read an
-earlier run's evidence there.
+earlier run's evidence there. A ``--ledger`` that resolves to ``DIR`` or anywhere under it, links followed on both sides, is
+refused the same way (``check_ledger``): the stage writes its own files under ``DIR`` and could replace the ledger.
 
 The runs take turns, one of each arm in the order ``--arms`` gives (with-suite, baseline, with-suite, …), until ``--runs`` of
 each are done. Each is a ``run_skill_eval.py`` subprocess with ``--config <arm>``, the scenario's ``timeout``, this command's
@@ -474,6 +475,17 @@ def check_out(out: Path) -> None:
                           "repository to every run, so no run can read an earlier run's evidence there" % real)
 
 
+def check_ledger(out: Path, ledger: Path) -> None:
+    """``SystemExit(2)`` when ``ledger``, every symlink resolved (a path that does not exist yet resolves through its
+    parents), is ``out`` or lies anywhere under it, ``out`` resolved the same way. Rule: ``--out`` must not hold the ledger:
+    the stage writes its own files there (``costs.jsonl``, ``runs.json``, ``cases/``, ``grades/``, ``metrics.*``) and could
+    replace the ledger, the cross-run record every run's budget is computed from."""
+    base, real = os.path.realpath(str(out)), os.path.realpath(str(ledger))
+    if real == base or real.startswith(base.rstrip(os.sep) + os.sep):
+        raise usage_error("--out must not hold the ledger: the ledger resolves to %s, inside %s, where the stage writes its "
+                          "own files and could replace it; give a --ledger outside --out" % (real, base))
+
+
 def _on_sigterm(_signum: int, _frame: Any) -> None:
     raise KeyboardInterrupt()
 
@@ -484,8 +496,7 @@ def main(argv: Sequence[str]) -> int:
     check_out(Path(args.out))
     scenario = load_scenario(Path(args.scenario))
     out, ledger = Path(args.out), Ledger(Path(args.ledger))
-    if os.path.realpath(str(out / "costs.jsonl")) == os.path.realpath(str(ledger.path)):
-        raise usage_error("--out must not hold the ledger: the stage's costs.jsonl would be the ledger itself")
+    check_ledger(out, ledger.path)
     doc = load_record(out, scenario["id"], args.scenario)
     cases = write_cases(out, scenario, args.arms)
     invocation: Dict[str, Any] = {

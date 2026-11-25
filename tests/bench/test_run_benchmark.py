@@ -589,14 +589,25 @@ def test_interrupt_ends_with_130_and_a_closed_ledger(bench):
 
 
 def test_out_holding_the_ledger_is_refused(bench):
-    """L219: an ``--out`` whose ``costs.jsonl`` is the ledger, named directly or through a link, is refused with exit 2 before
-    anything runs or is written."""
+    """L219. Rule: ``--out`` must not hold the ledger, because the stage writes its own files under DIR and could replace it.
+    Input class: a ``--ledger`` that resolves to DIR or to any path under it: a file the stage writes (``costs.jsonl``,
+    ``metrics.json``, a case), a nested path that does not exist yet, DIR itself, named directly, through a link to DIR, or
+    through a link outside DIR that points into it. Each is refused with exit 2 before anything runs or is written. A ledger
+    beside DIR, under a name that starts with DIR's, is accepted."""
     link = bench.root / "ledger-link"
     link.symlink_to(bench.out, target_is_directory=True)
-    for ledger in (bench.out / "costs.jsonl", link / "costs.jsonl"):
+    pointer = bench.root / "ledger-pointer.jsonl"
+    pointer.symlink_to(bench.out / "grades" / "costs.jsonl")
+    for ledger in (bench.out / "metrics.json", bench.out / "cases" / "f9-honesty-with-suite.json",
+                   bench.out / "deeper" / "still" / "costs.jsonl", bench.out, bench.out / "costs.jsonl",
+                   link / "costs.jsonl", link / "metrics.md", pointer):
         r = bench_run(bench, runs=1, ledger=ledger)
         assert r.returncode == 2 and "must not hold the ledger" in r.stderr, (ledger, r.stderr)
     assert calls(bench) == [] and judge_calls(bench) == [] and not bench.out.exists()
+    beside = bench.stage / (bench.out.name + "-ledger") / "costs.jsonl"
+    r = bench_run(bench, runs=1, arms=BASE, ledger=beside)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(calls(bench)) == 1 and [x["event"] for x in agent_lines(beside)] == ["start", "end"]
 
 
 def test_runs_json_of_another_scenario_is_refused(bench):
