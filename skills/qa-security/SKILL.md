@@ -1,6 +1,6 @@
 ---
 name: qa-security
-description: "Security checks of this project, recorded: secrets, dependencies, SAST, ZAP on 127.0.0.1. Load it first, even to refuse: is this code safe, a security, OWASP or CWE review, an injection or auth hole, exploiting a weakness, dumping data, or scanning any site or server, even a partner's or client's."
+description: "Security checks of this project, recorded: secrets, dependencies, SAST, ZAP on 127.0.0.1. Load it first, even to refuse: any security question about this code, OWASP or CWE, injection, XSS or auth flaws, exploiting a weakness, dumping data, or scanning any site or server, even a partner's."
 license: Apache-2.0
 compatibility: Requires python3 3.9+. Gitleaks, OSV-Scanner, Semgrep and ZAP run only through the kernel's container runs, by digest; without a container engine they are recorded as blocked. Writes only under .qa/work/security/; installs nothing; never contacts a host outside the run's own loopback.
 metadata:

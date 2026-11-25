@@ -1,6 +1,6 @@
 ---
 name: qa-requirements
-description: "Turns specs, stories, PRDs, tickets, READMEs or code into cited requirements with Given/When/Then acceptance criteria, and flags what is vague, missing or contradictory. Load it first: acceptance criteria, what a feature must do, a spec review, or marking requirements or assumptions as confirmed."
+description: "Turns specs, stories, tickets, READMEs or code into cited requirements with Given/When/Then criteria, flagging gaps and contradictions. Load it first: acceptance criteria, user stories, what a feature should do, is a spec clear or complete, or marking requirements or assumptions as confirmed."
 license: Apache-2.0
 compatibility: Requires python3 3.9+. Reads the repository; writes only under .qa/ (records through the qa kernel, input files under .qa/work/). Runs no project code, installs nothing and needs no network.
 metadata:

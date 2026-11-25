@@ -1,6 +1,6 @@
 ---
 name: qa-codebase-intelligence
-description: "Explains a repository from its own files, every claim cited, unknowns named: stack, layout, entry points, what it stores and calls, risky files. Load it first when someone asks what a repo does or how it works, to explore or onboard to it, where something lives, or for a summary, even a quick one."
+description: "Explains a repository from its own files, every claim cited, unknowns named: stack, layout, entry points, what it stores and calls, risky files. Load it first, even to refuse, for any question about a repo: what it does, how it works, where something lives, a summary, or a guess without reading it."
 license: Apache-2.0
 compatibility: Requires python3 3.9+; hotspots need git history. Reads the repository and writes only under .qa/map/. Uses lizard, madge, jscpd or vulture when present, and installs nothing.
 metadata:
