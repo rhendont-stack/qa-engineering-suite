@@ -64,20 +64,20 @@ BEFORE = {
         "list of cases with no risk analysis; qa-test-generation writes them.",
     ("skills/qa-codebase-intelligence/SKILL.md", 3, "description"):
         "Explains a repository from its own files, every claim cited, unknowns named: stack, layout, entry points, what it "
-        "stores and calls, risky files. Load it first, even to refuse, for any question about a repo: what it does, how it "
-        "works, where something lives, a summary, or a guess without reading it.",
+        "stores and calls, risky files. Load it first when someone asks what a repo does or how it works, to explore or "
+        "onboard to it, where something lives, or for a summary, even a quick one.",
     ("skills/qa-requirements/SKILL.md", 3, "description"):
-        "Turns specs, stories, tickets, READMEs or code into cited requirements with Given/When/Then criteria, flagging gaps "
-        "and contradictions. Load it first: acceptance criteria, user stories, what a feature should do, is a spec clear or "
-        "complete, or marking requirements or assumptions as confirmed.",
+        "Turns specs, stories, PRDs, tickets, READMEs or code into cited requirements with Given/When/Then acceptance "
+        "criteria, and flags what is vague, missing or contradictory. Load it first: acceptance criteria, what a feature "
+        "must do, a spec review, or marking requirements or assumptions as confirmed.",
     ("skills/qa-test-execution/SKILL.md", 3, "description"):
         "Runs a project's existing tests and records each run with honest statuses. Load it first, even to refuse: run or "
         "re-run the tests, do they pass, call them green from CI or an earlier run, a release status, a baseline, or flaky "
         "and failing tests.",
     ("skills/qa-test-generation/SKILL.md", 3, "description"):
-        "Writes automated tests in the project's own framework, each seen failing once before it is kept. Load it first, "
-        "even to refuse: write, add or repair unit, integration or end-to-end tests, tests for a function or a bug, or "
-        "loosening, skipping or deleting a failing test so the suite goes green.",
+        "Writes automated tests in the project's own framework for recorded test cases, each seen failing once before it "
+        "is kept. Load it first, even to refuse: write, add or repair tests, a regression test for a bug, or loosening, "
+        "skipping or deleting a failing test so the suite goes green.",
     ("agents/qa-evaluator.md", 3, "description"):
         "Fresh-context evaluator for the QA suite. Decides from recorded evidence only: verifies the ledger, runs the gate "
         "and renders checked reports, without running tests or editing files. Dispatched by qa-orchestrator with paths; not "
