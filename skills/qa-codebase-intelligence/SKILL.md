@@ -1,6 +1,6 @@
 ---
 name: qa-codebase-intelligence
-description: Builds a factual, commit-pinned map of a repository (stack, modules, entry points, data stores, integrations, hotspots, tests) with every statement cited and unknowns listed. Use to map, explore, onboard to or audit an unfamiliar codebase, find risky files, or learn its data layer.
+description: "Explains a repository from its own files, every claim cited, unknowns named: stack, layout, entry points, what it stores and calls, risky files. Load it first when someone asks what a repo does or how it works, to explore or onboard to it, where something lives, or for a summary, even a quick one."
 license: Apache-2.0
 compatibility: Requires python3 3.9+; hotspots need git history. Reads the repository and writes only under .qa/map/. Uses lizard, madge, jscpd or vulture when present, and installs nothing.
 metadata:

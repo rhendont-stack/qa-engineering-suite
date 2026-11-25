@@ -1,6 +1,6 @@
 ---
 name: qa-test-generation
-description: Implements recorded test cases as automated tests in the project's own framework, each tagged with its TC ID, checked by its recorded oracle and seen failing once. Use whenever tests are to be written, added or repaired for recorded test cases, or a defect needs a regression test.
+description: "Writes automated tests in the project's own framework for recorded test cases, each seen failing once before it is kept. Load it first, even to refuse: write, add or repair tests, a regression test for a bug, or loosening, skipping or deleting a failing test so the suite goes green."
 license: Apache-2.0
 compatibility: Requires python3 3.9+ and git. Writes test files only inside a write-tests grant, otherwise a patch under .qa/work/patches/; never edits production code. Runs the project's tests only through the kernel's run command, with the user's approval; installs nothing and needs no network.
 metadata:

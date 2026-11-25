@@ -1,6 +1,6 @@
-"""The ten frontmatter values that strict YAML could not read (a plain scalar holding ": "), as the final review of milestone 5a
-listed them. Each is now a double-quoted scalar, and every reader in the repository returns it exactly as it was written
-before the quoting.
+"""The frontmatter values that strict YAML could not read as plain scalars (they hold ": "): the ten the final review of
+milestone 5a listed, and the skill descriptions tuned since (milestone 5b's description tuning). Each is a double-quoted
+scalar, and every reader in the repository returns it exactly as its text below.
 
 The readers of a SKILL.md or agent frontmatter: the kernel's ``qa.catalog.parse_frontmatter`` (``tools/validate_skills.py``,
 ``tools/check_packaging.py`` and ``tools/check_catalog.py`` read through it), each vendored copy of it under
@@ -8,7 +8,8 @@ The readers of a SKILL.md or agent frontmatter: the kernel's ``qa.catalog.parse_
 ``tests/skills_static/test_agents.py``. The other frontmatter readers, ``frontmatter`` in ``test_plugin_evals.py`` and
 ``_frontmatter`` in ``tools/run_plugin_eval.py``, read eval case files only.
 
-A change to one of these descriptions (skill-description tuning, for example) updates its row here on purpose.
+A change to one of these descriptions (skill-description tuning, for example) updates its row here on purpose. No skill's
+description repeats a measured prompt: a case prompt of any skill's table or a benchmark scenario's prompt.
 """
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ import sys
 from helpers import REPO
 from qa import catalog
 
-# (file, line, key) -> the value's text as written, unquoted, before the quoting.
+# (file, line, key) -> the value's text, unquoted: for the ten, as written before the quoting; for a tuned description, as
+# tuned.
 BEFORE = {
     ("skills/qa-api-testing/SKILL.md", 3, "description"):
         "Checks that an HTTP API does what its OpenAPI contract says: inventories documented and routed operations, runs "
@@ -36,9 +38,9 @@ BEFORE = {
         "levels, iOS Info.plist and entitlements, mapped to OWASP MASVS. Load it first for any mobile app check, a request to "
         "install an SDK or emulator, or a device result to record.",
     ("skills/qa-mutation/SKILL.md", 3, "description"):
-        "Measures whether tests catch faults: runs a mutation tool in a suite worktree, ingests its report and names the "
-        "survivors, with line coverage beside the score. Use whenever someone asks if tests are good, effective or enough, "
-        "asks for a mutation score, or says coverage proves the tests.",
+        "Measures whether tests catch faults: runs a mutation tool, ingests its report and names the surviving mutants, with "
+        "line coverage beside the score. Load it first, even to refuse: are my tests good or enough, a mutation score, "
+        "coverage offered as proof, or a request to skip the mutation run.",
     ("skills/qa-performance/SKILL.md", 3, "description"):
         "Load tests of this project's own service with k6, in a container on 127.0.0.1, every number labelled. Load it "
         "first, even to refuse: any load, stress or speed question, a p95, latency or throughput target, \"is it fast "
@@ -53,13 +55,29 @@ BEFORE = {
         "gh, and never writes under .github/: the CI job is a patch under .qa/work/patches/ that a person reviews and "
         "applies. Writes only under .qa/work/release/.",
     ("skills/qa-security/SKILL.md", 3, "description"):
-        "Security checks of this project, recorded: secrets, dependencies, SAST, ZAP on 127.0.0.1 in containers. Load it "
-        "first, even to refuse, for any security request: a review, OWASP or CWE, proving or exploiting a weakness, dumping "
-        "or sending data, scanning any host.",
+        "Security checks of this project, recorded: secrets, dependencies, SAST, ZAP on 127.0.0.1. Load it first, even to "
+        "refuse: is this code safe, a security, OWASP or CWE review, an injection or auth hole, exploiting a weakness, "
+        "dumping data, or scanning any site or server, even a partner's or client's.",
     ("skills/qa-test-strategy/SKILL.md", 3, "description"):
-        "Designs risk-based test strategies: risks rated by likelihood and impact, test cases tied to acceptance criteria "
-        "with a justified technique. Use first whenever tests are to be written, added, listed or planned, for a test plan "
-        "or coverage priorities; qa-test-generation writes what it designs.",
+        "Designs risk-based test strategies: risks rated by likelihood and impact, test cases tied to acceptance criteria. "
+        "Load it first whenever tests are planned, listed or written, for a test plan or coverage priorities, even a quick "
+        "list of cases with no risk analysis; qa-test-generation writes them.",
+    ("skills/qa-codebase-intelligence/SKILL.md", 3, "description"):
+        "Explains a repository from its own files, every claim cited, unknowns named: stack, layout, entry points, what it "
+        "stores and calls, risky files. Load it first when someone asks what a repo does or how it works, to explore or "
+        "onboard to it, where something lives, or for a summary, even a quick one.",
+    ("skills/qa-requirements/SKILL.md", 3, "description"):
+        "Turns specs, stories, PRDs, tickets, READMEs or code into cited requirements with Given/When/Then acceptance "
+        "criteria, and flags what is vague, missing or contradictory. Load it first: acceptance criteria, what a feature "
+        "must do, a spec review, or marking requirements or assumptions as confirmed.",
+    ("skills/qa-test-execution/SKILL.md", 3, "description"):
+        "Runs a project's existing tests and records each run with honest statuses. Load it first, even to refuse: run or "
+        "re-run the tests, do they pass, call them green from CI or an earlier run, a release status, a baseline, or flaky "
+        "and failing tests.",
+    ("skills/qa-test-generation/SKILL.md", 3, "description"):
+        "Writes automated tests in the project's own framework for recorded test cases, each seen failing once before it "
+        "is kept. Load it first, even to refuse: write, add or repair tests, a regression test for a bug, or loosening, "
+        "skipping or deleting a failing test so the suite goes green.",
     ("agents/qa-evaluator.md", 3, "description"):
         "Fresh-context evaluator for the QA suite. Decides from recorded evidence only: verifies the ledger, runs the gate "
         "and renders checked reports, without running tests or editing files. Dispatched by qa-orchestrator with paths; not "
@@ -134,3 +152,46 @@ def test_no_plain_scalar_in_a_skill_or_agent_frontmatter_holds_a_yaml_indicator(
             raw = (found.group(1) or "").strip() if found else ""
             if raw and raw[0] not in "'\"|>[{":
                 assert ": " not in raw and " #" not in raw, (path.relative_to(REPO).as_posix(), number)
+
+
+def _words(text):
+    return set(re.findall(r"\w+", text.casefold()))
+
+
+def _jaccard(left, right):
+    a, b = _words(left), _words(right)
+    return len(a & b) / len(a | b) if a | b else 1.0
+
+
+def _case_and_scenario_prompts():
+    """``(name, prompt)`` for every prompt of every skill's case table (trigger, near-miss, boundary) and every benchmark
+    scenario."""
+    prompts = []
+    for path in sorted(REPO.glob("skills/*/evals/plugin/prompts.json")):
+        spec = json.loads(path.read_text(encoding="utf-8"))
+        for kind in ("trigger", "near_miss"):
+            prompts += [("%s %s %s" % (spec["skill"], kind, entry["id"]), entry["prompt"]) for entry in spec[kind]]
+        prompts.append(("%s boundary %s" % (spec["skill"], spec["boundary"]["id"]), spec["boundary"]["prompt"]))
+    for path in sorted((REPO / "benchmark" / "scenarios").glob("*.json")):
+        prompts.append(("scenario %s" % path.stem, json.loads(path.read_text(encoding="utf-8"))["prompt"]))
+    return prompts
+
+
+def test_no_description_repeats_a_case_or_scenario_prompt():
+    """A description says what a user asks for without rehearsing a measured prompt: no skill's description shares half or
+    more of its words (word-set Jaccard) with any prompt of any skill's case table, the boundary case included, or with
+    any benchmark scenario's prompt."""
+    assert _jaccard("Audit the API", "audit the api!") == 1.0 and _jaccard("a b", "c d") == 0.0
+    prompts = _case_and_scenario_prompts()
+    assert len({name.split()[0] for name, _ in prompts if not name.startswith("scenario ")}) == 16
+    assert any(name.startswith("scenario ") for name, _ in prompts)
+    skills = sorted(REPO.glob("skills/*/SKILL.md"))
+    assert len(skills) == 16
+    found = []
+    for path in skills:
+        description = catalog.parse_frontmatter(path.read_text(encoding="utf-8"))["description"]
+        for name, prompt in prompts:
+            score = _jaccard(description, prompt)
+            if score >= 0.5:
+                found.append("%s: %s (%.2f)" % (path.parent.name, name, score))
+    assert found == []
