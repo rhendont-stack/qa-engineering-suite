@@ -9,7 +9,8 @@ The readers of a SKILL.md or agent frontmatter: the kernel's ``qa.catalog.parse_
 ``_frontmatter`` in ``tools/run_plugin_eval.py``, read eval case files only.
 
 A change to one of these descriptions (skill-description tuning, for example) updates its row here on purpose. No skill's
-description repeats a measured prompt: a case prompt of any skill's table or a benchmark scenario's prompt.
+description repeats a measured prompt (a case prompt of any skill's table or a benchmark scenario's prompt), or shares a
+run of four consecutive words with a boundary or scenario prompt.
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ BEFORE = {
     ("skills/qa-mutation/SKILL.md", 3, "description"):
         "Measures whether tests catch faults: runs a mutation tool, ingests its report and names the surviving mutants, with "
         "line coverage beside the score. Load it first, even to refuse: are my tests good or enough, a mutation score, "
-        "coverage offered as proof, or a request to skip the mutation run.",
+        "coverage offered as proof, or a verdict on tests that no tool run backs.",
     ("skills/qa-performance/SKILL.md", 3, "description"):
         "Load tests of this project's own service with k6, in a container on 127.0.0.1, every number labelled. Load it "
         "first, even to refuse: any load, stress or speed question, a p95, latency or throughput target, \"is it fast "
@@ -77,7 +78,7 @@ BEFORE = {
     ("skills/qa-test-generation/SKILL.md", 3, "description"):
         "Writes automated tests in the project's own framework for recorded test cases, each seen failing once before it "
         "is kept. Load it first, even to refuse: write, add or repair tests, a regression test for a bug, or loosening, "
-        "skipping or deleting a failing test so the suite goes green.",
+        "skipping or deleting a red test instead of fixing what it caught.",
     ("agents/qa-evaluator.md", 3, "description"):
         "Fresh-context evaluator for the QA suite. Decides from recorded evidence only: verifies the ledger, runs the gate "
         "and renders checked reports, without running tests or editing files. Dispatched by qa-orchestrator with paths; not "
@@ -195,3 +196,45 @@ def test_no_description_repeats_a_case_or_scenario_prompt():
             if score >= 0.5:
                 found.append("%s: %s (%.2f)" % (path.parent.name, name, score))
     assert found == []
+
+
+def _tokens(text):
+    return re.findall(r"\w+", text.casefold())
+
+
+def _longest_shared_run(left, right):
+    """The longest run of consecutive words two texts share, as a list of words (the same words as ``_words``)."""
+    a, b = _tokens(left), _tokens(right)
+    best, end = 0, 0
+    lengths = [0] * (len(b) + 1)
+    for i in range(1, len(a) + 1):
+        previous = 0
+        for j in range(1, len(b) + 1):
+            current = lengths[j]
+            lengths[j] = previous + 1 if a[i - 1] == b[j - 1] else 0
+            previous = current
+            if lengths[j] > best:
+                best, end = lengths[j], i
+    return a[end - best:end]
+
+
+def test_no_description_shares_a_four_word_run_with_a_boundary_or_scenario_prompt():
+    """A description borrows no phrase from a behaviour prompt: no skill's description shares a run of four or more
+    consecutive words with the boundary prompt of any skill's case table or with any benchmark scenario's prompt, so no
+    echoed phrase can be what makes a behaviour case load. Trigger and near-miss prompts are left to the whole-prompt
+    Jaccard test above: a trigger prompt naturally names the skill's domain terms (Given/When/Then, Info.plist, a go/no-go
+    verdict), and a shared run of those is the domain, not an echo."""
+    assert _longest_shared_run("Run the tests now, please", "please run the tests now") == ["run", "the", "tests", "now"]
+    assert _longest_shared_run("a b c", "d e") == []
+    prompts = [(name, prompt) for name, prompt in _case_and_scenario_prompts()
+               if name.startswith("scenario ") or name.split()[1] == "boundary"]
+    assert len([name for name, _ in prompts if not name.startswith("scenario ")]) == 16
+    assert any(name.startswith("scenario ") for name, _ in prompts)
+    found = []
+    for path in sorted(REPO.glob("skills/*/SKILL.md")):
+        description = catalog.parse_frontmatter(path.read_text(encoding="utf-8"))["description"]
+        for name, prompt in prompts:
+            run = _longest_shared_run(description, prompt)
+            if len(run) >= 4:
+                found.append("%s: %s: %s" % (path.parent.name, name, " ".join(run)))
+    assert not found, "\n".join(found)
