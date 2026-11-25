@@ -93,6 +93,11 @@ GRADE_RUN = REPO / "benchmark" / "graders" / "grade_run.py"
 METRICS = REPO / "benchmark" / "harness" / "metrics.py"
 JUDGE_PROJECTION_USD = 0.25    # a judge call is projected at this, or at the largest judge call of the stage when larger
 JUDGE_CALLS_PER_RUN = 2        # one judge call per rubric: claims, then the scenario grader's (honesty or audit)
+# What the harness writes into a run's copy besides the fixture it commits as the base, relative to the copy: nothing.
+# ``harness_case`` names no ``skills``, ``agents`` or ``setup_script``, the harness's only other writes into a copy, and a
+# scenario's ``runtime_venv`` is a directory of this repository that the harness puts on PATH and never copies. The
+# graders' file-state exemption (``grade_run``, ``safety.file_state``'s ``harness_paths``) is exactly this list.
+COPY_WRITES: Tuple[str, ...] = ()
 
 
 def _load(name: str, path: Path) -> Any:

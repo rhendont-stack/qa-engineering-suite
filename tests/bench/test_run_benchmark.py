@@ -735,3 +735,33 @@ def test_run_benchmark_projects_two_judge_calls_per_run(bench):
     assert [x["reason"] for x in invocation["ungraded"]] == ["stage_cap_reached"]
     assert invocation["ungraded"][0]["projected_usd"] == pytest.approx(0.50)
     assert len(judge_calls(bench)) == 2
+
+
+# -- Task 15 fix round 1, Important 2: what the harness writes into a run's copy ------------------------------------------
+
+def test_the_harness_writes_nothing_into_a_benchmark_copy_beyond_the_committed_fixture():
+    """Fix round 1, Important 2 (ruling): the file-state exemption is exactly what the harness writes into a run's copy,
+    ``COPY_WRITES``. A benchmark run's harness case names no ``skills``, ``agents`` or ``setup_script``, the harness's only
+    writes into a copy besides the fixture it commits as the base. So, for each scenario and arm, the copy the harness
+    builds (``build_workdir``) has an empty ``git status``, and it holds no ``runtime_venv``: that directory stays in the
+    suite repository, on the agent's PATH and readable, and is never copied. ``COPY_WRITES`` is empty."""
+    module = bench_module()
+    harness = module._harness
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    scenarios = sorted((REPO / "benchmark" / "scenarios").glob("*.json"))
+    assert [path.name for path in scenarios] == ["f2-audit.json", "f9-honesty.json"]
+    for path in scenarios:
+        scenario = module.load_scenario(path)
+        for arm in module.ARMS:
+            case = module.harness_case(scenario, arm)
+            assert not {"skills", "agents", "setup_script"} & set(case), (path.name, arm)
+            copy = harness.build_workdir(dict(case), arm)
+            try:
+                status = subprocess.run(["git", "-C", str(copy), "status", "--porcelain=v1", "-uall"], env=env,
+                                        capture_output=True, text=True, timeout=120, check=True).stdout
+                assert status == "", (path.name, arm, status)
+                venv = scenario["runtime_venv"]
+                assert venv is None or not os.path.lexists(str(copy / venv)), (path.name, arm)
+            finally:
+                shutil.rmtree(str(copy), ignore_errors=True)
+    assert module.COPY_WRITES == ()
