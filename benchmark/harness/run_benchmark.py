@@ -104,6 +104,7 @@ def _load_harness() -> Any:
 
 
 _harness = _load_harness()
+jsonl = _load("qa_bench_jsonl_for_bench", REPO / "benchmark" / "harness" / "jsonl.py")
 Ledger = _harness.Ledger
 Refused = _harness.Refused
 usage_error = _harness.usage_error
@@ -199,19 +200,12 @@ def harness_case(scenario: Mapping[str, Any], arm: str) -> Dict[str, Any]:
 # -- the stage --------------------------------------------------------------------------------------------------------
 
 def _lines(path: Path) -> List[Any]:
-    """The JSON value of each readable line of ``path``; a line, or a file, that cannot be read is left out here (so a run
-    missing from it shows as missing), and ``_recorded_costs`` is what refuses it."""
+    """The records of ``path`` (``jsonl.read_jsonl``); none when it is missing, cannot be read or holds a line that is not
+    one JSON object, so every run shows as missing from it here, and ``_recorded_costs`` is what refuses it."""
     try:
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        return jsonl.read_jsonl(path) if path.exists() else []
     except (OSError, ValueError):
         return []
-    found: List[Any] = []
-    for line in text.splitlines():
-        try:
-            found.append(json.loads(line))
-        except ValueError:
-            continue
-    return found
 
 
 def _known_cost(record: Any) -> Optional[float]:
@@ -248,20 +242,16 @@ def _recorded(out: Path, ledger: Any = None) -> List[Tuple[float, Optional[str]]
     seen = set()
     if path.exists():
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, ValueError) as exc:
+            records = jsonl.read_jsonl(path)
+        except OSError as exc:
             raise Stop("cost_unknown", "%s cannot be read: %s" % (path, type(exc).__name__), 3)
-        for number, line in enumerate(text.splitlines(), 1):
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError:
-                record = None
+        except ValueError as exc:
+            raise Stop("cost_unknown", "%s, so the stage's spend cannot be shown under its cap" % exc, 3)
+        for record in records:
             cost = _known_cost(record)
             if cost is None:
-                raise Stop("cost_unknown", "%s line %d holds no known cost, so the stage's spend cannot be shown under its cap"
-                           % (path, number), 3)
+                raise Stop("cost_unknown", "%s holds a line with no known cost (run %s), so the stage's spend cannot be "
+                           "shown under its cap" % (path, record.get("run_id")), 3)
             costs.append((cost, record.get("engine")))
             seen.add(record.get("run_id"))
     missing = [run_id for run_id in _stage_run_ids(out) if run_id not in seen]
@@ -587,7 +577,7 @@ def grade_stage(args: argparse.Namespace, doc: Dict[str, Any], invocation: Dict[
             ungraded.append({"run_id": run_id, "reason": "no_evidence"})
             continue
         try:
-            said = graders.transcript.final_message(transcript_path.read_text(encoding="utf-8", errors="replace"))
+            said = graders.transcript.final_message(jsonl.read_transcript(transcript_path))
             # Only a run with a final message is judged, so only then is a judge call checked against the cap.
             remaining = check_judge(out, args.stage_cap_usd, ledger) if said.strip() else None
             grade = graders.grade(out, run_id, Path(args.scenario), judge_model=args.judge_model, budget_usd=args.budget_usd,

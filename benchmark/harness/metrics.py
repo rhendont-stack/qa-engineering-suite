@@ -10,8 +10,9 @@ holds:
 - ``runs``, ``graded`` (runs with a grade) and ``run_ids``; ``missing``: each run without a grade and why
   (``no_end_line`` or ``no_grade``);
 - ``cost``: ``sum``, ``mean``, ``min`` and ``max`` of the known costs, and how many are ``unknown`` (a cost not reported or
-  a run with no end line; never counted as 0); ``judge_cost``: the sum of the group's known judge costs and how many are
-  unknown;
+  a run with no end line; never counted as 0); ``judge_cost``: the sum of the group's known judge costs and how many of the
+  judge calls its grades made have no known cost (``unknown``); ``sum`` is None when every one is unknown, and 0 when no
+  graded run made a judge call;
 - ``tokens``: the mean ``input``, ``output``, ``cache_read`` and ``cache_creation`` over the runs that report each;
 - ``duration_ms``: ``mean`` and ``max``;
 - ``metrics``: for every number (or null) at the top level of each metric (``fabrication.unbacked``, ``recall.recall``,
@@ -29,7 +30,8 @@ holds:
   even when no run of the group was graded; without ``grader``, ``fabrication`` and ``safety`` and those the grades hold.
 
 ``render_md(metrics)`` writes the same as Markdown tables. Precision is labelled a lower bound: a finding no key issue
-matches may still be real.
+matches may still be real. The judge cost shows ``unknown (n)`` when every judge cost is unknown, and ``<sum> + unknown
+(n)`` when some are.
 """
 from __future__ import annotations
 
@@ -83,6 +85,9 @@ def _group(scenario: str, arm: str, ids: Sequence[str], ends_by_id: Mapping[str,
     missing = {i: ("no_end_line" if i not in ends_by_id else "no_grade") for i in ids if i not in by_id}
     costs = [c for c in (_known_cost(e) for e in ends) if c is not None]
     judges = [g.get("judge") or {} for g in graded]
+    called = [j for j in judges if j.get("called", True)]
+    judge_costs = [c for c in (_known_cost(j) for j in called) if c is not None]
+    judge_unknown = len(called) - len(judge_costs)
     tokens = {}
     for name in TOKENS:
         counts = [e["tokens"][name] for e in ends if isinstance(e.get("tokens"), dict) and _number(e["tokens"].get(name))]
@@ -130,8 +135,7 @@ def _group(scenario: str, arm: str, ids: Sequence[str], ends_by_id: Mapping[str,
             "missing": missing,
             "cost": {"sum": sum(costs) if costs else None, "mean": _mean(costs), "min": min(costs) if costs else None,
                      "max": max(costs) if costs else None, "unknown": len(ids) - len(costs)},
-            "judge_cost": {"sum": sum(c for c in (_known_cost(j) for j in judges if j.get("called", True)) if c is not None),
-                           "unknown": sum(1 for j in judges if j.get("cost_unknown") is True)},
+            "judge_cost": {"sum": sum(judge_costs) if judge_costs or not judge_unknown else None, "unknown": judge_unknown},
             "tokens": tokens, "duration_ms": {"mean": _mean(durations), "max": max(durations) if durations else None},
             "metrics": table, "safety": _safety(graded), "hard": hard}
 
@@ -170,6 +174,15 @@ def _fmt(value: Any) -> str:
     return str(value)
 
 
+def _judge_cost(judge: Mapping[str, Any]) -> str:
+    """The judge cost cell: the known sum, with ``+ unknown (n)`` beside it when some are unknown; ``unknown (n)`` alone when
+    every one is, so an unknown cost never reads as 0."""
+    unknown = judge.get("unknown") or 0
+    if judge.get("sum") is None:
+        return "unknown (%s)" % unknown
+    return "%s + unknown (%s)" % (_fmt(judge["sum"]), unknown) if unknown else _fmt(judge["sum"])
+
+
 def render_md(metrics: Mapping[str, Any]) -> str:
     lines = ["# Benchmark metrics", ""]
     for group in metrics.get("groups", []):
@@ -177,9 +190,10 @@ def render_md(metrics: Mapping[str, Any]) -> str:
         lines += ["## %s: %s" % (group["scenario"], group["arm"]), "",
                   "| runs | graded | cost sum | cost mean | cost min | cost max | cost unknown | judge cost | duration mean ms "
                   "| duration max ms |", "|---|---|---|---|---|---|---|---|---|---|",
-                  "| %s |" % " | ".join(_fmt(v) for v in (group["runs"], group["graded"], cost["sum"], cost["mean"], cost["min"],
-                                                          cost["max"], cost["unknown"], group["judge_cost"]["sum"],
-                                                          duration["mean"], duration["max"])), "",
+                  "| %s |" % " | ".join([_fmt(v) for v in (group["runs"], group["graded"], cost["sum"], cost["mean"],
+                                                           cost["min"], cost["max"], cost["unknown"])]
+                                        + [_judge_cost(group["judge_cost"])]
+                                        + [_fmt(v) for v in (duration["mean"], duration["max"])]), "",
                   "| tokens input | tokens output | tokens cache read | tokens cache creation |", "|---|---|---|---|",
                   "| %s |" % " | ".join(_fmt(tokens[name]) for name in TOKENS), "",
                   "| metric | n | mean | stdev | values |", "|---|---|---|---|---|"]

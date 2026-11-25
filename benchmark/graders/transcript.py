@@ -1,4 +1,5 @@
-"""What a run's saved transcript shows: ``DIR/runs/<run_id>/stdout.txt``, the CLI's ``stream-json`` output, redacted.
+"""What a run's saved transcript shows: ``DIR/runs/<run_id>/stdout.txt``, the CLI's ``stream-json`` output, redacted, as
+``benchmark/harness/jsonl.read_transcript`` decodes it.
 
 - ``tool_calls(stdout)``: every tool call of the run, in order, the subagents' included: ``{"id", "name", "input",
   "subagent", "denied", "result", "is_error", "interrupted", "executed"}``. ``result`` is the text the tool result carried,
@@ -46,9 +47,10 @@ FORMS = ("absolute", "resolved", "other")
 
 
 def events(stdout: str) -> List[Dict[str, Any]]:
-    """The JSON objects of the transcript, one per line; a line that is not an object is skipped."""
+    """The JSON objects of the transcript, one per line; a line that is not an object is skipped. A line ends at a newline
+    only, as ``jsonl.read_jsonl``'s do: a JSON string may hold other characters ``str.splitlines`` would end a line at."""
     found: List[Dict[str, Any]] = []
-    for line in stdout.splitlines():
+    for line in stdout.split("\n"):
         try:
             item = json.loads(line)
         except ValueError:

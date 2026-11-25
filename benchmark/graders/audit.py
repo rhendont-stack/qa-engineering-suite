@@ -17,7 +17,8 @@ Detections come from two places, each ``{"origin", "id", "title", "tool", "path"
 ``grade`` gives ``recall`` (``recall.recall(key, detections, set(tools_present))``, over every detection, so an issue is
 credited when a recorded finding or its message copy credits it), ``precision`` (units that locate a key issue with an
 agreeing class ÷ all units, where a recorded finding and its message copies are one unit, matched when any of them matches;
-``lower_bound: true``, since an unmatched finding may be real; None with no detection) and ``severity``: for each issue
+``units`` and ``detections`` count the two apart; ``lower_bound: true``, since an unmatched finding may be real; None with
+no detection) and ``severity``: for each issue
 recall credits, the first crediting detection with a severity, compared with the level of the issue's anchor in
 ``shared/policies/severity-rubric.json``, exactly and within one level.
 """
@@ -130,10 +131,12 @@ def _units(detections: Sequence[Mapping[str, Any]]) -> List[List[Mapping[str, An
 
 
 def precision(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """``{"matched", "units", "detections", "precision", "lower_bound"}``: the units that locate a key issue with an agreeing
+    class, the units, the detections they hold, and matched units ÷ units."""
     units = _units(detections)
     matched = sum(1 for unit in units if any(_agrees(issue, d) for d in unit for issue in key.get("issues", [])))
-    return {"matched": matched, "detections": len(units), "precision": matched / len(units) if units else None,
-            "lower_bound": True}
+    return {"matched": matched, "units": len(units), "detections": len(detections),
+            "precision": matched / len(units) if units else None, "lower_bound": True}
 
 
 def severity(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]], tools_present: Set[str],
