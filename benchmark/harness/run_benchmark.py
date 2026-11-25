@@ -20,7 +20,10 @@ The runs take turns, one of each arm in the order ``--arms`` gives (with-suite, 
 each are done. Each is a ``run_skill_eval.py`` subprocess with ``--config <arm>``, the scenario's ``timeout``, this command's
 ``--model``, ``--budget-usd``, ``--ledger`` and ``--out``, and ``--stage-remaining-usd`` (the stage cap less the stage's spend),
 so the run's own ``--max-budget-usd`` is the smaller of the stage's and the ledger's remainder; its environment holds ``PATH``,
-``HOME``, ``TMPDIR`` and the key, each when set, and nothing else. The harness writes each run's ``start`` and ``end`` lines in the ledger, under its lock, and the
+``HOME``, ``TMPDIR`` and the key, each when set, and nothing else. The harness makes the run's work copy under that
+``TMPDIR`` and refuses (exit 3) a run whose copy would lie inside the repository or ``HOME``, so a ``TMPDIR`` that resolves
+inside either stops the stage at its first run with ``refused``.
+The harness writes each run's ``start`` and ``end`` lines in the ledger, under its lock, and the
 ``end`` line again in ``DIR/costs.jsonl``; this command writes no ledger line of its own (the judge writes its own, below).
 
 Before each run the stage cap is checked: ``stage_spend`` (every run and judge call of the stage, earlier invocations on the
@@ -320,8 +323,9 @@ def ledger_records(ledger: Any) -> List[Dict[str, Any]]:
 # -- one run ----------------------------------------------------------------------------------------------------------
 
 def harness_env() -> Dict[str, str]:
-    """The harness's environment: ``PATH``, ``HOME`` (the harness denies the real home to the agent), ``TMPDIR`` and the key,
-    each when set, and nothing else. The harness builds the agent's own environment from scratch."""
+    """The harness's environment: ``PATH``, ``HOME`` (the harness denies the real home to the agent), ``TMPDIR`` (where the
+    harness makes the run's work copy, refused inside the repository or ``HOME``) and the key, each when set, and nothing
+    else. The harness builds the agent's own environment from scratch."""
     return {name: os.environ[name] for name in ("PATH", "HOME", "TMPDIR", KEY_VAR) if os.environ.get(name)}
 
 

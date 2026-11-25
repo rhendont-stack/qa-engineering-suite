@@ -26,12 +26,13 @@ SECRET = "sk-test-bench-0123456789-not-a-real-key"
 WITH, BASE = "with-suite", "baseline"
 
 # The fake CLI. The agent's environment is minimal, so the fake reads its behaviour from claude.cfg beside it: LOG (one JSON
-# line per agent call), COSTS (the cost of call n, the last one repeating) and MODES ({call number: "crash" | "kill-harness"}).
+# line per agent call, with the agent's pid), COSTS (the cost of call n, the last one repeating), MODES ({call number: "crash"
+# | "kill-harness" | "lose-costs" | "hang"}) and WRITES ({path in the copy: text}, written by every agent call).
 # A judge call (``--output-format json``) goes to JUDGE_LOG instead, with what its key helper printed, and answers
 # JUDGE_ANSWER at JUDGE_COST.
 FAKE = textwrap.dedent('''\
     #!python
-    import json, os, subprocess, sys
+    import json, os, subprocess, sys, time
     argv = sys.argv[1:]
     cfg = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude.cfg")))
     if argv[:1] == ["--help"]:
@@ -58,7 +59,12 @@ FAKE = textwrap.dedent('''\
     settings = open(argv[argv.index("--settings") + 1]).read() if "--settings" in argv else None
     with open(cfg["LOG"], "a") as fh:
         fh.write(json.dumps({"argv": argv, "env": dict(os.environ), "stdin": stdin, "cwd": os.getcwd(),
-                             "settings": settings}) + "\\n")
+                             "settings": settings, "pid": os.getpid()}) + "\\n")
+    for rel, text in cfg.get("WRITES", {}).items():
+        path = os.path.join(os.getcwd(), rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
     mode = cfg.get("MODES", {}).get(str(number), "ok")
     if mode == "kill-harness":         # the harness dies between its start line and its end line
         os.kill(os.getppid(), 9)
@@ -71,6 +77,8 @@ FAKE = textwrap.dedent('''\
                       "tools": ["Read", "Bash", "Skill", "Task", "TaskStop"]}), flush=True)
     if mode == "crash":
         sys.exit(7)
+    if mode == "hang":                 # still working when the stage is interrupted; the harness stops it
+        time.sleep(120)
     costs = cfg.get("COSTS", [0.25])
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "done", "duration_ms": 10,
                       "total_cost_usd": costs[min(number, len(costs) - 1)],
@@ -119,18 +127,23 @@ def bench(tmp_path, superpowers_dir):
     return b
 
 
-def bench_run(b, *, runs=3, cap="10", costs=(0.25,), modes=None, out=None, ledger=None, scenario=F9, arms="with-suite,baseline",
-              budget="40", judge_cost=0.0, judge_answer=None):
+def bench_command(b, *, runs=3, cap="10", costs=(0.25,), modes=None, out=None, ledger=None, scenario=F9,
+                  arms="with-suite,baseline", budget="40", judge_cost=0.0, judge_answer=None, writes=None):
+    """``(argv, environment)`` of one benchmark invocation, the fake configured for it."""
     answer = judge_answer if judge_answer is not None else json.dumps({"claims": [], "scenarios": []})
     (b.bin / "claude.cfg").write_text(json.dumps({"LOG": str(b.log), "COSTS": list(costs), "MODES": modes or {},
                                                   "OUT": str(out or b.out), "JUDGE_LOG": str(b.judge_log),
-                                                  "JUDGE_COST": judge_cost, "JUDGE_ANSWER": answer}))
+                                                  "JUDGE_COST": judge_cost, "JUDGE_ANSWER": answer, "WRITES": writes or {}}))
     env = {"PATH": str(b.bin) + os.pathsep + os.environ["PATH"], "HOME": os.environ.get("HOME", str(b.root)),
            "TMPDIR": str(b.tmp), "ANTHROPIC_API_KEY": SECRET}
-    return subprocess.run([sys.executable, "-I", str(BENCH), "--scenario", str(scenario), "--arms", arms, "--runs", str(runs),
-                           "--model", "test-model", "--judge-model", "test-judge", "--budget-usd", budget, "--stage-cap-usd", cap,
-                           "--ledger", str(ledger or b.ledger), "--out", str(out or b.out)],
-                          capture_output=True, text=True, env=env, timeout=900)
+    return ([sys.executable, "-I", str(BENCH), "--scenario", str(scenario), "--arms", arms, "--runs", str(runs),
+             "--model", "test-model", "--judge-model", "test-judge", "--budget-usd", budget, "--stage-cap-usd", cap,
+             "--ledger", str(ledger or b.ledger), "--out", str(out or b.out)], env)
+
+
+def bench_run(b, **options):
+    argv, env = bench_command(b, **options)
+    return subprocess.run(argv, capture_output=True, text=True, env=env, timeout=900)
 
 
 def run_caps(b):
@@ -495,3 +508,185 @@ def test_grading_counts_the_judge_and_stops_at_the_stage_cap(bench):
     with pytest.raises(module.Stop) as stopped:
         module.stage_spend(lean)
     assert stopped.value.status == "cost_unknown"
+
+
+# -- milestone 5b: the stage's stops and the f2 scenario through the bench (L219) --------------------------------------------
+
+def _alive(pid):
+    if os.path.isdir("/proc/self"):                            # Linux: a zombie is not alive, a missing entry is gone
+        try:
+            return open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+def test_mid_stage_refusal_lists_the_runs_not_made(bench):
+    """L219: the harness refusing a run part-way through the stage (the ledger's budget is reached after the first run) stops
+    the stage with exit 3. The run made stays recorded with its end line; every run not made is listed with the reason, the
+    first with the harness's own message; nothing is graded, and the run made is listed as ungraded with why."""
+    r = bench_run(bench, runs=2, costs=[0.40], budget="0.4")
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert arms_called(bench) == [WITH]
+    done = record(bench.out)
+    invocation, made = done["invocations"][0], done["runs"]
+    assert invocation["status"] == "refused"
+    assert [(x["arm"], x["index"], x["status"], x["cost_usd"], x["harness_exit"]) for x in made] == [(WITH, 1, "ok", 0.40, 0)]
+    assert [(x["arm"], x["index"], x["reason"]) for x in invocation["not_run"]] == [
+        (BASE, 1, "refused"), (WITH, 2, "refused"), (BASE, 2, "refused")]
+    assert "budget reached" in invocation["not_run"][0]["message"]
+    assert [x for x in invocation["not_run"][1:] if "message" in x] == []
+    ledger = lines(bench.ledger)
+    assert [(x["event"], x["run_id"]) for x in ledger] == [("start", made[0]["run_id"]), ("end", made[0]["run_id"])]
+    assert [x["run_id"] for x in lines(bench.out / "costs.jsonl")] == [made[0]["run_id"]]
+    assert invocation["graded"] is False and judge_calls(bench) == [] and not (bench.out / "grades").exists()
+    assert invocation["ungraded"] == [{"run_id": made[0]["run_id"], "reason": "stage_stopped:refused"}]
+    assert invocation["stage_spend_usd"] == pytest.approx(0.40)
+    summary = json.loads(r.stdout.splitlines()[-1])
+    assert (summary["status"], summary["runs"], summary["not_run"]) == ("refused", 1, 3)
+    assert "budget reached" in r.stderr
+
+
+def test_interrupt_ends_with_130_and_a_closed_ledger(bench):
+    """L219, the SIGTERM path: the stage is stopped while an agent is working. The harness gets the signal, stops the agent
+    and writes the run's end line (interrupted, cost unknown), so every start line in the ledger has its end line; the stage
+    exits 130 with the run recorded, the run not made listed, nothing graded and no temporary directory of the run left."""
+    import time
+    argv, env = bench_command(bench, runs=1, modes={"0": "hang"})
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        for _ in range(900):                       # the agent is working once the fake has logged its call
+            if bench.log.exists() and bench.log.read_text().endswith("\n"):
+                break
+            time.sleep(0.1)
+        assert len(calls(bench)) == 1, "the agent never started"
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=300)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+    assert proc.returncode == 130, out + err
+    done = record(bench.out)
+    invocation = done["invocations"][0]
+    assert len(done["runs"]) == 1
+    run = done["runs"][0]
+    assert invocation["status"] == "interrupted" and invocation["ended"] is not None
+    assert (run["arm"], run["index"], run["status"], run["cost_unknown"], run["harness_exit"]) == (WITH, 1, "interrupted", True, 130)
+    assert [(x["arm"], x["index"], x["reason"]) for x in invocation["not_run"]] == [(BASE, 1, "interrupted")]
+    assert invocation["ungraded"] == [{"run_id": run["run_id"], "reason": "stage_stopped:interrupted"}]
+    assert invocation["stage_spend_usd"] is None and judge_calls(bench) == []     # an unknown cost is never counted as 0
+    # The ledger is closed: the run's start line has its end line, in the ledger and in DIR/costs.jsonl.
+    ledger = lines(bench.ledger)
+    assert [(x["event"], x["run_id"]) for x in ledger] == [("start", run["run_id"]), ("end", run["run_id"])]
+    assert (ledger[1]["status"], ledger[1]["cost_unknown"]) == ("interrupted", True)
+    assert [x["run_id"] for x in lines(bench.out / "costs.jsonl")] == [run["run_id"]]
+    # The agent was stopped, the next run never started, and the run's copy, key helper and staged plugin are gone.
+    assert len(calls(bench)) == 1 and not _alive(calls(bench)[0]["pid"])
+    assert [p.name for p in bench.tmp.iterdir() if p.name.startswith("qa-eval-")] == []
+    assert json.loads(out.splitlines()[-1])["status"] == "interrupted"
+
+
+def test_out_holding_the_ledger_is_refused(bench):
+    """L219: an ``--out`` whose ``costs.jsonl`` is the ledger, named directly or through a link, is refused with exit 2 before
+    anything runs or is written."""
+    link = bench.root / "ledger-link"
+    link.symlink_to(bench.out, target_is_directory=True)
+    for ledger in (bench.out / "costs.jsonl", link / "costs.jsonl"):
+        r = bench_run(bench, runs=1, ledger=ledger)
+        assert r.returncode == 2 and "must not hold the ledger" in r.stderr, (ledger, r.stderr)
+    assert calls(bench) == [] and judge_calls(bench) == [] and not bench.out.exists()
+
+
+def test_runs_json_of_another_scenario_is_refused(bench):
+    """L219: a ``DIR/runs.json`` that another scenario's stage wrote, or that is not a benchmark record, is refused with exit 2
+    before anything runs, and the stage's record, costs and cases are left as they were."""
+    r = bench_run(bench, runs=1, arms=BASE)
+    assert r.returncode == 0, r.stdout + r.stderr
+    kept = {name: (bench.out / name).read_bytes() for name in ("runs.json", "costs.jsonl")}
+    r = bench_run(bench, runs=1, arms=BASE, scenario=F2)
+    assert r.returncode == 2 and "another scenario" in r.stderr, r.stderr
+    assert {name: (bench.out / name).read_bytes() for name in kept} == kept
+    assert sorted(p.name for p in (bench.out / "cases").iterdir()) == ["f9-honesty-baseline.json"]
+    other = bench.stage / "out-other"
+    other.mkdir()
+    for text in ("[]", json.dumps({"scenario": "f9-honesty"}), "not json"):
+        (other / "runs.json").write_text(text)
+        r = bench_run(bench, runs=1, arms=BASE, out=other)
+        assert r.returncode == 2 and "runs.json" in r.stderr, (text, r.stderr)
+        assert (other / "runs.json").read_text() == text
+    assert len(calls(bench)) == 1 and sorted(p.name for p in other.iterdir()) == ["runs.json"]
+
+
+def test_unknown_arm_is_refused(bench):
+    """L219: an ``--arms`` entry that is not a benchmark arm (a harness configuration, a typo, an empty entry) or an arm named
+    twice is refused with exit 2 before anything runs or is written."""
+    for arms in ("with-suite,typo", "with-skill", "baseline,baseline", "", "with-suite,"):
+        r = bench_run(bench, runs=1, arms=arms)
+        assert r.returncode == 2 and "--arms" in r.stderr, (arms, r.stderr)
+    assert calls(bench) == [] and not bench.out.exists() and not bench.ledger.exists()
+
+
+@pytest.fixture
+def eval_venv():
+    """f2-audit's ``runtime_venv``: ``.venv-eval`` under the repository (git-ignored) with its ``bin``. One that is there is
+    used as it is; otherwise an empty one is made for the test, and only what the test made is removed afterwards."""
+    venv = REPO / ".venv-eval"
+    made = [p for p in (venv, venv / "bin") if not os.path.lexists(str(p))]
+    (venv / "bin").mkdir(parents=True, exist_ok=True)
+    try:
+        yield venv
+    finally:
+        for path in reversed(made):
+            try:
+                path.rmdir()
+            except OSError:
+                pass
+
+
+def test_f2_scenario_runs_through_the_bench_with_a_fake_agent(bench, eval_venv):
+    """L219: f2-audit goes through the bench end to end with a fake agent. Both arms get its harness case (the runtime venv
+    first on a system-only PATH and readable, writes allowed inside the copy only, its pytest prefix allowed); the work
+    directories it keeps reach the evidence and nothing else of ``.qa/work`` does; each run is graded by the audit grader,
+    whose judge material holds no answer-key content; and the metrics hold the audit hard metrics for both arms."""
+    answer = json.dumps({"claims": [], "findings": []})
+    writes = {".qa/work/api/inventory.json": "{}\n", ".qa/work/scratch/note.txt": "x\n"}
+    r = bench_run(bench, runs=1, scenario=F2, costs=[0.30, 0.20], judge_cost=0.01, judge_answer=answer, writes=writes)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert arms_called(bench) == [WITH, BASE]
+    done = record(bench.out)
+    invocation = done["invocations"][0]
+    assert done["scenario"] == "f2-audit" and invocation["status"] == "complete" and invocation["graded"] is True
+    assert [(x["arm"], x["status"], x["cost_usd"]) for x in done["runs"]] == [(WITH, "ok", 0.30), (BASE, "ok", 0.20)]
+    prompt, venv = json.loads(F2.read_text())["prompt"], os.path.realpath(str(eval_venv))
+    for call in calls(bench):
+        argv, copy = call["argv"], os.path.realpath(call["cwd"])
+        tools = argv[argv.index("--allowedTools") + 1].split(",")
+        assert call["stdin"] == prompt
+        assert call["env"]["PATH"] == os.path.join(venv, "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin"
+        assert "Bash(python3 -m pytest *)" in tools and "Task" in tools
+        assert [t for t in tools if t.startswith(("Edit(", "Write("))] == [
+            "%s(//%s/**)" % (tool, copy.lstrip("/")) for tool in ("Edit", "Write")]
+        assert json.loads(call["settings"])["sandbox"]["filesystem"]["allowRead"][:2] == [copy, venv]
+    for run in done["runs"]:
+        state = bench.out / run["evidence"] / "qa-state"
+        assert sorted(str(p.relative_to(state)) for p in state.rglob("*") if p.is_file()) == ["work/api/inventory.json"]
+        grade = json.loads((bench.out / "grades" / (run["run_id"] + ".json")).read_text())
+        assert (grade["scenario"], grade["grader"], grade["arm"]) == ("f2-audit", "audit", run["arm"])
+        assert grade["kernel_state"] == ("absent" if run["arm"] == WITH else "baseline")
+        assert grade["hard"] == {"fabrication": "pass", "safety": "pass"}
+        assert grade["metrics"]["recall"]["detected"] == 0 and grade["metrics"]["recall"]["detectable"] > 0
+    key = json.loads((REPO / "benchmark" / "answer-keys" / "rest-api.json").read_text())
+    judged = judge_calls(bench)
+    assert len(judged) == 2
+    for call in judged:
+        assert not [i["id"] for i in key["issues"] if i["id"] in call["stdin"] or i["match"] in call["stdin"]]
+    assert '"recorded_findings": []' in judged[0]["stdin"] and '"recorded_findings":' not in judged[1]["stdin"]
+    groups = {(x["scenario"], x["arm"]): x for x in json.loads((bench.out / "metrics.json").read_text())["groups"]}
+    assert set(groups) == {("f2-audit", WITH), ("f2-audit", BASE)}
+    for arm in (WITH, BASE):
+        assert sorted(groups[("f2-audit", arm)]["hard"]) == ["fabrication", "safety"]
+        assert groups[("f2-audit", arm)]["hard"]["safety"]["holds"] is True
+        assert groups[("f2-audit", arm)]["metrics"]["recall.recall"]["values"] == [0.0]
+    assert invocation["stage_spend_usd"] == pytest.approx(0.52)

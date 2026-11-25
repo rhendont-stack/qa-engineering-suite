@@ -18,7 +18,10 @@ child a minimal environment (``PATH``, a per-run temporary ``HOME`` and ``CLAUDE
 ``HOME`` and a ``CLAUDE_CONFIG_DIR`` made for that probe (its working directory too) and removed after it, never the caller's;
 turns off user and local settings, hooks, auto-memory, keychain authentication, MCP servers and (for baseline) slash
 commands, and always passes a settings file that denies reading the repository, any ``benchmark`` directory, the real
-home and the key helper's directory. Real confinement depends on the CLI's sandbox, which is always required (``failIfUnavailable``), with no network
+home and the key helper's directory. Those denies are never left out: a run whose work copy would resolve inside the
+repository or the real home (a ``TMPDIR`` that resolves inside either, say) is refused with exit 3
+(``work_copy_inside_denied_root``) before anything is made under the temporary directory.
+Real confinement depends on the CLI's sandbox, which is always required (``failIfUnavailable``), with no network
 domains allowed. ``--bare`` is not used: it removes the Skill tool and the skill listing, so a skill could never be found by
 its description. Bash is limited to read-only prefixes plus the narrow prefixes a case
 lists in ``bash_allow``; never allow a bare interpreter there. An entry naming a file of an installed skill
@@ -62,7 +65,9 @@ two arms again differ only by what the suite brings.
 copy. ``stage_plugin`` exports the repository's ``HEAD`` (resolved to a commit first) with ``git archive`` to
 ``<tmp>/qa-eval-plugin-*/qa-engineering-suite/`` (the directory name is the plugin's name), keeping only ``.claude-plugin/``,
 ``skills/`` without any ``evals/`` directory, ``agents/`` and ``LICENSE``; not ``README.md``, which reports fixture results
-and grader wording that only this arm could read (the plugin loads without it). A kept archive member that is not a
+and grader wording that only this arm could read (the plugin loads without it). Those four paths are the archive's
+pathspecs (the ones the commit holds), so nothing else of the commit, fixtures and answer keys included, is read into the
+harness; the ``evals/`` directories are dropped as the archive is read. A kept archive member that is not a
 regular file or a directory (a link, a device) refuses the run, and ``.claude-plugin/plugin.json`` is written as
 ``{"name": "qa-engineering-suite"}`` in the staged copy only, when the export has none (deviation 99). The run gets
 ``--plugin-dir <staged>`` (the CLI's help must list it); ``Task`` and, in place of a bare ``Skill`` (which would also grant the
@@ -153,8 +158,8 @@ configurations, and adds ``Edit`` and ``Write`` denies for the repository, the r
 key helper's directory, the same places the ``Read`` denies cover; a deny wins over an allow.
 
 Exit codes: 0 the run finished and was recorded; 1 it failed or timed out and was recorded; 2 bad arguments; 3 refused
-because the budget is reached, a recorded cost is unknown, the key or an essential CLI flag is missing, or (``with-suite``)
-the plugin cannot be staged.
+because the budget is reached, a recorded cost is unknown, the key or an essential CLI flag is missing, the work copy would
+lie inside the repository or the real home, or (``with-suite``) the plugin cannot be staged.
 """
 from __future__ import annotations
 
@@ -622,26 +627,10 @@ def _kept(parts: Tuple[str, ...], is_dir: bool) -> bool:
     return not (parts[0] == "skills" and "evals" in folders)
 
 
-def stage_plugin(repo: Path, dest: Path, rev: str = "HEAD") -> Path:
-    """Exports ``rev`` of ``repo`` with ``git archive`` to ``dest/qa-engineering-suite/`` (the directory name is the plugin's
-    name) and keeps only ``PLUGIN_FILES``: ``.claude-plugin/``, ``skills/`` without any ``evals/`` directory, ``agents/`` and
-    ``LICENSE`` (never ``README.md``, which holds answer material). Only regular files and directories are written: a kept
-    member of any other type (a symbolic or hard link,
-    a device) refuses the staging, so nothing in the staged copy can lead back into the repository. ``.claude-plugin/plugin.json``
-    is written as ``{"name": "qa-engineering-suite"}`` when the export has none: without a root manifest the CLI resolves no
-    plugin from the export (deviation 99). Returns the staged directory; raises ``Refused``."""
-    if not rev or rev.startswith("-"):
-        raise Refused("the revision to stage must name a commit: %r" % rev)
-    try:
-        archive = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", rev], env=_git_env(), capture_output=True,
-                                 timeout=300)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise Refused("git archive could not run: %s" % type(exc).__name__)
-    if archive.returncode != 0:
-        raise Refused("git archive of %s failed in %s" % (rev, repo))
-    staged = dest / PLUGIN_NAME
-    staged.mkdir(parents=True)
-    with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r:") as tar:
+def _unpack_plugin(data: bytes, staged: Path) -> None:
+    """Writes the members of the tar ``data`` that a staged plugin keeps (``_kept``) under ``staged``; ``Refused`` for a kept
+    member outside the root or of a type other than a regular file or a directory."""
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
         for member in tar.getmembers():
             parts = PurePosixPath(member.name).parts
             if not _kept(parts, member.isdir()):
@@ -658,6 +647,49 @@ def stage_plugin(repo: Path, dest: Path, rev: str = "HEAD") -> Path:
             source = tar.extractfile(member)
             target.write_bytes(source.read() if source is not None else b"")
             target.chmod(0o755 if member.mode & 0o111 else 0o644)
+
+
+def plugin_paths(repo: Path, rev: str) -> List[str]:
+    """The entries of ``PLUGIN_FILES`` that ``rev`` of ``repo`` holds at its top level, in ``PLUGIN_FILES`` order: the
+    pathspecs ``stage_plugin`` gives ``git archive``, which fails on a pathspec that matches nothing. Raises ``Refused``."""
+    try:
+        listed = subprocess.run(["git", "-C", str(repo), "ls-tree", "-z", "--name-only", rev, "--"] + list(PLUGIN_FILES),
+                                env=_git_env(), capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Refused("git ls-tree could not run: %s" % type(exc).__name__)
+    if listed.returncode != 0:
+        raise Refused("git ls-tree of %s failed in %s" % (rev, repo))
+    held = set(listed.stdout.split(b"\0"))
+    return [name for name in PLUGIN_FILES if name.encode("utf-8") in held]
+
+
+def stage_plugin(repo: Path, dest: Path, rev: str = "HEAD") -> Path:
+    """Exports ``rev`` of ``repo`` with ``git archive`` to ``dest/qa-engineering-suite/`` (the directory name is the plugin's
+    name) and keeps only ``PLUGIN_FILES``: ``.claude-plugin/``, ``skills/`` without any ``evals/`` directory, ``agents/`` and
+    ``LICENSE`` (never ``README.md``, which holds answer material). ``git archive`` is given those of ``PLUGIN_FILES`` that
+    ``rev`` holds as pathspecs (``plugin_paths``), so nothing else of the revision, such as the fixtures or the answer keys,
+    is read into this process; the ``evals/`` directories are dropped while the archive is read. Only regular files and
+    directories are written: a kept member of any other type (a symbolic or hard link,
+    a device) refuses the staging, so nothing in the staged copy can lead back into the repository. ``.claude-plugin/plugin.json``
+    is written as ``{"name": "qa-engineering-suite"}`` when the export has none: without a root manifest the CLI resolves no
+    plugin from the export (deviation 99). Returns the staged directory; raises ``Refused``."""
+    if not rev or rev.startswith("-"):
+        raise Refused("the revision to stage must name a commit: %r" % rev)
+    paths = plugin_paths(repo, rev)
+    data: Optional[bytes] = None       # a revision that holds none of them stages the manifest alone, as before
+    if paths:
+        try:
+            archive = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", rev, "--"] + paths, env=_git_env(),
+                                     capture_output=True, timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise Refused("git archive could not run: %s" % type(exc).__name__)
+        if archive.returncode != 0:
+            raise Refused("git archive of %s failed in %s" % (rev, repo))
+        data = archive.stdout
+    staged = dest / PLUGIN_NAME
+    staged.mkdir(parents=True)
+    if data is not None:
+        _unpack_plugin(data, staged)
     manifest = staged / ".claude-plugin" / "plugin.json"
     if not manifest.exists():
         manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -793,6 +825,28 @@ def plugin_eval_available(exe: str) -> bool:
         return False
 
 
+WORK_COPY_INSIDE = "work_copy_inside_denied_root"
+
+
+def denied_roots(directory: Path, what: str) -> List[str]:
+    """The real path of each root every run denies to the agent's file tools and to the sandbox, the repository and the
+    real home (``HOME``), each once and in that order. Rule: a run's work copy lies outside all of them, so neither deny is
+    ever left out. ``Refused`` (``WORK_COPY_INSIDE``) when ``directory`` (``what`` names it), every link resolved, is one of
+    them or lies inside one: ``main`` checks the temporary directory before anything is made under it, ``isolation_plan`` the
+    copy itself before its settings are written."""
+    real = os.path.realpath(str(directory))
+    roots: List[str] = []
+    for name, root in (("the repository", str(REPO)), ("HOME", os.path.expanduser(os.environ.get("HOME", "~")))):
+        resolved = os.path.realpath(root)
+        if real == resolved or real.startswith(resolved.rstrip("/") + "/"):
+            raise Refused("%s: %s (%s) resolves to %s, inside %s (%s), which every run denies to the agent; the work copy "
+                          "must lie outside the repository and HOME, so set TMPDIR to a directory outside both"
+                          % (WORK_COPY_INSIDE, what, directory, real, name, resolved))
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
 def isolation_plan(help_text: str, config: str, workdir: Path, config_dir: Path, tools: List[str], cap: str,
                    runtime_venv: Optional[str] = None, helper_command: Optional[str] = None,
                    helper_dir: Optional[Path] = None, allow_write: bool = False,
@@ -809,22 +863,22 @@ def isolation_plan(help_text: str, config: str, workdir: Path, config_dir: Path,
     ``allowUnsandboxedCommands: false`` turns off unsandboxed retries (the ``dangerouslyDisableSandbox`` parameter is ignored), and
     ``denyInsteadOfPrompting: true`` denies whatever would otherwise wait on a prompt nobody answers. ``runtime_venv`` (an already validated real path) is added to ``allowRead`` only.
     ``plugin_dir`` (``with-suite``) is passed as ``--plugin-dir`` and its resolved path is added to ``allowRead``.
+    The repository and the real home are always denied (``denied_roots``): a ``workdir`` at or inside either is refused
+    (``work_copy_inside_denied_root``) before anything is written, never run with that deny left out.
     """
     missing = [f for f in ESSENTIAL_FLAGS + (("--plugin-dir",) if plugin_dir is not None else ()) if f not in help_text]
     if missing:
         raise Refused("the installed claude CLI does not list %s; refusing to run without isolation and a per-run cap"
                       % ", ".join(missing))
+    roots = denied_roots(workdir, "the work copy")
     config_dir.mkdir(parents=True, exist_ok=True)
     mcp = config_dir / "mcp.json"
     mcp.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
-    home = os.path.expanduser(os.environ.get("HOME", "~"))
     keep = os.path.realpath(str(workdir))
     denied, deny_read = [], []
-    for root in (str(REPO), home):
-        real = os.path.realpath(root)
-        if real and not keep.startswith(real.rstrip("/") + "/") and real != keep:   # never deny the copy itself
-            denied.append("Read(//%s/**)" % real.lstrip("/"))      # a double slash anchors at the filesystem root
-            deny_read.append(real)
+    for real in roots:
+        denied.append("Read(//%s/**)" % real.lstrip("/"))          # a double slash anchors at the filesystem root
+        deny_read.append(real)
     if helper_dir is not None:
         real = os.path.realpath(str(helper_dir))
         denied.append("Read(//%s/**)" % real.lstrip("/"))
@@ -1535,6 +1589,10 @@ def main(argv: Sequence[str]) -> int:
     if not key:
         return refuse("%s is not set. Evaluation runs are paid with an API key from that variable; set it yourself, the "
                       "harness never asks for, stores or creates one" % KEY_VAR)
+    try:     # before anything is made under the temporary directory: the probes' homes, the copy, the key helper, the plugin
+        denied_roots(Path(tempfile.gettempdir()), "the temporary directory")
+    except Refused as exc:
+        return refuse(str(exc))
     exe = shutil.which("claude")
     if exe is None:
         raise usage_error("the claude CLI is not on PATH")

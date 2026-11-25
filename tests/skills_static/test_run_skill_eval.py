@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -9,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import textwrap
 
 import pytest
@@ -2319,3 +2321,96 @@ def test_the_init_tools_and_those_beyond_the_allow_list_are_recorded(world):
     assert skill["tools_listed"] == listed and skill["tools_beyond_allow"] == ["Task", "TaskStop", "ToolSearch", "Agent"]
     assert suite["tools_listed"] == listed and suite["tools_beyond_allow"] == ["TaskStop", "ToolSearch", "Agent"]
     assert unreadable["tools_listed"] is None and unreadable["tools_beyond_allow"] is None
+
+
+# -- milestone 5b: the plugin staged by pathspec (L218), the work copy outside every denied root (L229) -----------------------
+
+def _commit_paths(repo, message, *paths):
+    """Commits the changes to ``paths`` only (``_scratch_repo`` leaves a file uncommitted on purpose)."""
+    for args in (["add", "-A", "--"] + list(paths), ["commit", "-qm", message]):
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                        "commit.gpgsign=false"] + args, check=True, capture_output=True)
+
+
+def test_stage_plugin_archives_only_plugin_paths(tmp_path, monkeypatch):
+    """L218: ``git archive`` is given ``PLUGIN_FILES`` as pathspecs, so nothing else of the revision (fixtures, answer keys,
+    tests, docs, the README) is read into the process, and the staged copy is the one the whole archive gave. A revision that
+    lacks one of the plugin's paths is staged without it, never refused for it."""
+    if shutil.which("git") is None:
+        pytest.skip("tool missing: git")
+    harness = _harness_module()
+    repo = _scratch_repo(tmp_path / "repo")
+    marker = "outside-the-plugin-%d" % os.getpid()
+    for rel in ("benchmark/answer-keys/marker.json", "fixtures/f/marker.txt", "tests/marker.txt", "docs/marker.md"):
+        (repo / rel).write_text(marker + "\n")
+    _commit_paths(repo, "c2", "benchmark", "fixtures", "tests", "docs")
+    archives = []
+    real_run = subprocess.run
+
+    def spy(argv, *args, **kwargs):
+        done = real_run(argv, *args, **kwargs)
+        if list(argv[:1]) == ["git"] and "archive" in argv:
+            archives.append((list(argv), done.stdout))
+        return done
+
+    monkeypatch.setattr(harness.subprocess, "run", spy)
+    staged = harness.stage_plugin(repo, tmp_path / "dest")
+    assert len(archives) == 1
+    argv, data = archives[0]
+    assert "--" in argv and argv[argv.index("--") + 1:] == list(harness.PLUGIN_FILES), argv
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+        names = [member.name for member in tar.getmembers()]
+    assert names and {pathlib.PurePosixPath(name).parts[0] for name in names} <= set(harness.PLUGIN_FILES)
+    assert marker.encode() not in data
+    assert listing(staged) == [".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "LICENSE",
+                               "agents/qa-x.md", "skills/qa-a/SKILL.md", "skills/qa-a/references/evals.md",
+                               "skills/qa-a/scripts/qa.py"]
+    # A revision without agents/ and LICENSE: the archive names only the paths it holds, and the staged copy lacks the two.
+    shutil.rmtree(str(repo / "agents"))
+    (repo / "LICENSE").unlink()
+    _commit_paths(repo, "c3", "agents", "LICENSE")
+    lean = harness.stage_plugin(repo, tmp_path / "dest-2")
+    argv, data = archives[-1]
+    assert len(archives) == 2 and argv[argv.index("--") + 1:] == [".claude-plugin", "skills"]
+    assert marker.encode() not in data
+    assert listing(lean) == [".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "skills/qa-a/SKILL.md",
+                             "skills/qa-a/references/evals.md", "skills/qa-a/scripts/qa.py"]
+
+
+@pytest.mark.parametrize("spelling", ["direct", "link"])
+@pytest.mark.parametrize("root", ["repository", "home"])
+def test_run_refuses_a_work_copy_inside_the_repository_or_home(world, monkeypatch, root, spelling):
+    """L229. Rule: every run denies the repository and the real home to the agent, so the run's work copy must lie outside
+    both. Input class: a TMPDIR that resolves inside the repository or HOME, named directly or through a link that resolves
+    there. The run is refused before launch (exit 3, ``work_copy_inside_denied_root``): no agent call, no ledger line, and
+    nothing left under that TMPDIR. Where the settings are written, a copy inside the root is refused the same way before
+    anything is written. The same run with TMPDIR outside both roots runs, and its settings deny the root."""
+    if root == "repository":
+        base, env = _harness_copy(world, monkeypatch), {}      # the harness copy's repository is the root
+    else:
+        base = world.root / "home"
+        env = {"HOME": str(base)}
+    inside = base / "tmp"
+    inside.mkdir(parents=True)
+    tmpdir = inside
+    if spelling == "link":
+        tmpdir = world.root / "tmp-link"
+        tmpdir.symlink_to(inside, target_is_directory=True)
+    r = run(world, env=dict(env, TMPDIR=str(tmpdir)), keep=False)
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert "work_copy_inside_denied_root" in r.stderr
+    assert "work_copy_inside_denied_root" in json.loads(r.stdout.splitlines()[-1])["refused"]
+    assert calls(world) == [] and not world.ledger.exists() and records(world) == []
+    assert list(inside.iterdir()) == []
+    harness = _harness_module()                                 # the harness copy's module when the root is its repository
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    config = world.root / "plan-config"
+    with pytest.raises(harness.Refused, match="work_copy_inside_denied_root"):
+        harness.isolation_plan(" ".join(harness.ESSENTIAL_FLAGS), "baseline", tmpdir / "qa-eval-copy", config, ["Read"],
+                               "1.0000")
+    assert not config.exists()
+    r = run(world, env=env, keep=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(calls(world)) == 1
+    assert os.path.realpath(str(base)) in json.loads(calls(world)[0]["settings"])["sandbox"]["filesystem"]["denyRead"]
