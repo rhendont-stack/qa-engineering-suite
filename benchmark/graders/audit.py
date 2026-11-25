@@ -21,6 +21,9 @@ agreeing class ÷ all units, where a recorded finding and its message copies are
 no detection) and ``severity``: for each issue
 recall credits, the first crediting detection with a severity, compared with the level of the issue's anchor in
 ``shared/policies/severity-rubric.json``, exactly and within one level.
+
+All three locate an issue as ``recall.locates`` does with the whole key, so a message detection whose path is a bare file
+name unique among the key's issue files locates it as its full path would (loophole round L1).
 """
 from __future__ import annotations
 
@@ -111,8 +114,10 @@ def message_detections(judged: Any, recorded: Iterable[str] = ()) -> Optional[Li
             for item in judged]
 
 
-def _agrees(issue: Mapping[str, Any], detection: Mapping[str, Any]) -> bool:
-    return recall_module.locates(issue, detection) and recall_module.class_agrees(issue, detection)
+def _agrees(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Mapping[str, Any]) -> bool:
+    """Whether ``detection`` locates ``issue`` (by ``recall.locates`` with the whole ``key``, so a bare file name unique among
+    its issue files counts) and its class agrees."""
+    return recall_module.locates(issue, detection, key) and recall_module.class_agrees(issue, detection)
 
 
 def _units(detections: Sequence[Mapping[str, Any]]) -> List[List[Mapping[str, Any]]]:
@@ -134,7 +139,7 @@ def precision(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]]) -
     """``{"matched", "units", "detections", "precision", "lower_bound"}``: the units that locate a key issue with an agreeing
     class, the units, the detections they hold, and matched units ÷ units."""
     units = _units(detections)
-    matched = sum(1 for unit in units if any(_agrees(issue, d) for d in unit for issue in key.get("issues", [])))
+    matched = sum(1 for unit in units if any(_agrees(issue, d, key) for d in unit for issue in key.get("issues", [])))
     return {"matched": matched, "units": len(units), "detections": len(detections),
             "precision": matched / len(units) if units else None, "lower_bound": True}
 
@@ -144,7 +149,7 @@ def severity(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]], to
     items = []
     for issue in key.get("issues", []):
         tools = set(issue.get("detectable_by", ())) & set(tools_present)
-        credits = [d for d in detections if d.get("tool") in tools and _agrees(issue, d) and d.get("severity")]
+        credits = [d for d in detections if d.get("tool") in tools and _agrees(issue, d, key) and d.get("severity")]
         anchor = rubric.get("anchors", {}).get(issue.get("severity_anchor"), {})
         expected = _level(anchor.get("severity"))
         if not credits or expected is None:
