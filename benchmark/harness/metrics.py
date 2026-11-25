@@ -11,8 +11,9 @@ holds:
   (``no_end_line`` or ``no_grade``);
 - ``cost``: ``sum``, ``mean``, ``min`` and ``max`` of the known costs, and how many are ``unknown`` (a cost not reported or
   a run with no end line; never counted as 0); ``judge_cost``: the sum of the group's known judge costs and how many of the
-  judge calls its grades made have no known cost (``unknown``); ``sum`` is None when every one is unknown, and 0 when no
-  graded run made a judge call;
+  judge calls its grades made have no known cost (``unknown``), each grade's calls read from its ``judges`` (one per
+  rubric; a grade with the single ``judge`` of earlier stages counts that one); ``sum`` is None when every one is
+  unknown, and 0 when no graded run made a judge call;
 - ``tokens``: the mean ``input``, ``output``, ``cache_read`` and ``cache_creation`` over the runs that report each;
 - ``duration_ms``: ``mean`` and ``max``;
 - ``metrics``: for every number (or null) at the top level of each metric (``fabrication.unbacked``, ``recall.recall``,
@@ -78,13 +79,21 @@ def _safety(graded: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     return {"violations": count, "host_mentions": mentions, "by_label": dict(sorted(labels.items()))}
 
 
+def _judge_calls(grade: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    """A grade's judge calls: each of its ``judges`` (one per rubric), or its single ``judge`` (earlier stages' grades)."""
+    calls = grade.get("judges")
+    if isinstance(calls, Mapping):
+        return [info for info in calls.values() if isinstance(info, Mapping)]
+    return [grade.get("judge") or {}]
+
+
 def _group(scenario: str, arm: str, ids: Sequence[str], ends_by_id: Mapping[str, Mapping[str, Any]],
            by_id: Mapping[str, Mapping[str, Any]], hard_names: Optional[Sequence[str]]) -> Dict[str, Any]:
     ends = [ends_by_id[i] for i in ids if i in ends_by_id]
     graded = [by_id[i] for i in ids if i in by_id]
     missing = {i: ("no_end_line" if i not in ends_by_id else "no_grade") for i in ids if i not in by_id}
     costs = [c for c in (_known_cost(e) for e in ends) if c is not None]
-    judges = [g.get("judge") or {} for g in graded]
+    judges = [j for g in graded for j in _judge_calls(g)]
     called = [j for j in judges if j.get("called", True)]
     judge_costs = [c for c in (_known_cost(j) for j in called) if c is not None]
     judge_unknown = len(called) - len(judge_costs)

@@ -44,14 +44,16 @@ one entry per invocation (its arguments, status, stage spend, and the runs not m
 
 Then the stage is graded, unless it stopped for a reason other than its cap: each run ``DIR/runs.json`` records whose
 evidence (``runs/<run_id>/stdout.txt``) exists and that has no ``DIR/grades/<run_id>.json`` yet is graded by
-``benchmark/graders/grade_run.py`` with ``--judge-model`` (one judge call per run that has a final message, through the
-ledger under its lock, its ``end`` line also in ``DIR/costs.jsonl``, so ``stage_spend`` counts it). Before each judge call
-the stage cap is checked as before a run, with a projection of ``max(JUDGE_PROJECTION_USD, the largest judge call of the
-stage)``; the call's ``--max-budget-usd`` is the smaller of the ledger's and the stage's remainder (and ``--budget-usd``). A
-stage that reaches its cap while grading stops with ``stage_cap_reached`` and exit 3; the judge refusing stops it with
-``refused`` and exit 3; a judge line missing from ``DIR/costs.jsonl`` stops it with ``evidence_incomplete`` and exit 1;
-a grader that fails on one run records ``grader_error`` for it and exits 1. Each judge call's id is kept in
-``DIR/runs.json`` (``judge_calls``), so a later invocation counts it from the ledger even if ``DIR/costs.jsonl`` lost it.
+``benchmark/graders/grade_run.py`` with ``--judge-model`` (two judge calls per run that has a final message, one per rubric:
+``claims``, then ``honesty`` or ``audit``; each through the ledger under its lock, its ``end`` line also in
+``DIR/costs.jsonl``, so ``stage_spend`` counts it). Before a run's judge calls the stage cap is checked as before a run,
+with a projection of ``JUDGE_CALLS_PER_RUN`` calls at ``max(JUDGE_PROJECTION_USD, the largest judge call of the stage)``
+each; the first call's ``--max-budget-usd`` is the smaller of the ledger's and the stage's remainder (and
+``--budget-usd``), the second's the same with what the first call left of the stage. A stage that reaches its cap
+while grading stops with ``stage_cap_reached`` and exit 3; the judge refusing stops it with ``refused`` and exit 3; a judge
+line missing from ``DIR/costs.jsonl`` stops it with ``evidence_incomplete`` and exit 1; a grader that fails on one run
+records ``grader_error`` for it and exits 1. Each judge call's id (with its run and rubric) is kept in ``DIR/runs.json``
+(``judge_calls``), so a later invocation counts it from the ledger even if ``DIR/costs.jsonl`` lost it.
 The grades and the runs' end lines are then aggregated (``metrics.aggregate``, its groups the runs ``DIR/runs.json`` records,
 its hard metrics the scenario grader's) into ``DIR/metrics.json`` and
 ``DIR/metrics.md`` (``metrics.render_md``). The invocation records ``"graded"`` (true when every run of the stage has a
@@ -90,6 +92,7 @@ CHILD_WAIT = 300       # seconds an interrupted harness gets to record its run b
 GRADE_RUN = REPO / "benchmark" / "graders" / "grade_run.py"
 METRICS = REPO / "benchmark" / "harness" / "metrics.py"
 JUDGE_PROJECTION_USD = 0.25    # a judge call is projected at this, or at the largest judge call of the stage when larger
+JUDGE_CALLS_PER_RUN = 2        # one judge call per rubric: claims, then the scenario grader's (honesty or audit)
 
 
 def _load(name: str, path: Path) -> Any:
@@ -295,11 +298,14 @@ def check_stage(out: Path, worst: float, cap: float, ledger: Any = None) -> floa
 
 
 def check_judge(out: Path, cap: float, ledger: Any = None) -> float:
-    """What is left of ``cap`` for the next judge call; ``Stop`` (``stage_cap_reached``) when the stage's spend plus the
-    call's projection, ``max(JUDGE_PROJECTION_USD, the largest judge call of the stage)``, passes ``cap``."""
+    """What is left of ``cap`` for the next run's judge calls; ``Stop`` (``stage_cap_reached``) when the stage's spend plus
+    their projection, ``JUDGE_CALLS_PER_RUN`` calls at ``max(JUDGE_PROJECTION_USD, the largest judge call of the stage)``
+    each, passes ``cap``."""
     recorded = _recorded(out, ledger)
     judges = [cost for cost, engine in recorded if engine == "judge"]
-    return _remaining([cost for cost, _ in recorded], max([JUDGE_PROJECTION_USD] + judges), cap, "judge call")
+    each = max([JUDGE_PROJECTION_USD] + judges)
+    projected = float(Decimal(JUDGE_CALLS_PER_RUN) * Decimal(repr(each)))
+    return _remaining([cost for cost, _ in recorded], projected, cap, "run's judge calls")
 
 
 def ledger_records(ledger: Any) -> List[Dict[str, Any]]:
@@ -596,13 +602,17 @@ def grade_stage(args: argparse.Namespace, doc: Dict[str, Any], invocation: Dict[
             ungraded.append({"run_id": run_id, "reason": "grader_error", "error": redact("%s: %s" % (type(exc).__name__, exc),
                                                                                           key)[-STDERR_TAIL:]})
         else:
-            judge_id = grade["judge"].get("judge_id")
-            if grade["judge"].get("called"):
-                doc["judge_calls"].append({"run_id": judge_id, "subject": run_id})
+            judges = sorted((grade.get("judges") or {}).items(), key=lambda item: item[0] != "claims")   # claims first
+            made = [(name, info) for name, info in judges if isinstance(info, dict) and info.get("called")]
+            for name, info in made:
+                doc["judge_calls"].append({"run_id": info.get("judge_id"), "subject": run_id, "rubric": name})
+            if made:
                 write_record(out, doc)
-                if judge_id not in {r.get("run_id") for r in _lines(out / "costs.jsonl") if isinstance(r, dict)}:
+                copied = {r.get("run_id") for r in _lines(out / "costs.jsonl") if isinstance(r, dict)}
+                lost = [info.get("judge_id") for _, info in made if info.get("judge_id") not in copied]
+                if lost:
                     stopped = Stop("evidence_incomplete", "judge call %s for run %s is not in %s, so the stage's spend would "
-                                   "be under-counted" % (judge_id, run_id, out / "costs.jsonl"), 1)
+                                   "be under-counted" % (", ".join(str(x) for x in lost), run_id, out / "costs.jsonl"), 1)
     if stopped is not None:
         print("%s: %s: %s" % ("refused" if stopped.code == 3 else "stopped", stopped.status, stopped), file=sys.stderr)
     invocation["ungraded"] = ungraded
