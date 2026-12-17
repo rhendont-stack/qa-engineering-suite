@@ -12,6 +12,22 @@
 A request with ``container`` never reaches the host: a failure of the engine or of a pipeline step
 is a ``blocked`` run with a remedy. Only such a request is authorized as ``containerized``.
 
+A container request with ``attach`` also copies that directory of the working copy out after the tests. What it holds is
+untrusted input (``_select_attachments``): only the regular files directly in it that are named ``*.png`` and start with
+a PNG signature and a well-formed IHDR, within ``ATTACH_MAX_BYTES`` each, ``ATTACH_MAX_FILES`` and ``ATTACH_MAX_TOTAL``,
+are stored, in name order, as ``attachments/A<nnn>.png`` under names the kernel chooses, in the evidence manifest; the
+record lists them with the container's name as data. Everything else is counted in a limitation and never stored.
+Attachments are binary and stored as they came: they are not redacted (deviation 112).
+
+A request with ``suite_script`` (``qa script run``, deviation 110) runs one of the suite's own pinned static scripts on
+the host as ``static-analysis``. Before any stage, it must be exactly what a fresh ``scripts.resolve`` composes: the
+policy entry, every file's pinned hash, every path argument inside the workspace and every output under ``.qa/work/``.
+At stage 1 the guard reads its argv as any other; only the activities the guard's rules add are not required of it
+(``_suite_script_decision``), since those rules classify a command an agent supplies and this argv is the kernel's. A
+deny stands, and every later stage applies as to any run. The files are hashed once more immediately before the
+process starts; a difference there is a ``blocked`` run in which nothing started. The interpreter is given a new, empty
+bytecode directory made for the run (``scripts.spawn_argv``), removed when the process has ended.
+
 Everything stored or recorded goes through one redactor built from the run's own environment,
 and is hashed after redaction.
 """
@@ -24,15 +40,17 @@ import os
 import posixpath
 import re
 import shlex
+import shutil
 import stat
 import tempfile
 import unicodedata
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple, Union
 
 from . import (KERNEL_VERSION, authz, config, container, envinfo, findings, gitinfo, guard, ids, ingest, integrity, ledger,
-               redact, runner, schema, state, status, vocab, worktree)
+               redact, runner, safetar, schema, scripts, state, status, vocab, worktree)
 from .canonical import dumps, loads, sha256_bytes, sha256_file
 from .errors import QaError
 from .workspace import FileTooLarge, Workspace, read_limited, write_atomic
@@ -46,6 +64,7 @@ _MAX_INPUTS = 64
 _MAX_INPUT_BYTES = 16 * 2 ** 20
 _SCOPES = ("targeted", "full")
 _ATTEMPT_ACTIVITY = "test-execution-local"
+_DB_EPHEMERAL = "db-ephemeral"  # recorded with its basis when the run's own service gave it (authz.suite_created)
 _DEFAULT_ACTIVITY = "static-analysis"  # allowed without authority (§12.2)
 _LOAD_TEST = "load-test"  # its grants carry max_vus, max_rps and max_duration_s (§12.2)
 _LOAD_LIMIT_EXCEEDED = "load_limit_exceeded"  # the anomaly, and the reason of a would-be pass past those limits
@@ -59,6 +78,15 @@ _MEDIA_TYPES = {"junit": "application/xml", "ctrf": "application/json", "sarif":
                 "cobertura": "application/xml", "jacoco": "application/xml", "mutation": "application/json", "k6": "application/json",
                 "axe": "application/json", "lighthouse": "application/json"}
 _FLAKY_KEYS = ("attempts", "passes", "ratio", "flaky", "status", "reproducible")
+# Attachments (``RunRequest.attach``). Each is read here at call time, so a test can lower one.
+ATTACH_MAX_FILES = 50
+ATTACH_MAX_BYTES = 5 * 1024 * 1024  # per file, decided from its tar header before its data is touched
+ATTACH_MAX_TOTAL = 64 * 1024 * 1024  # all the files stored, in name order
+ATTACH_STREAM_MAX_BYTES = 2 * ATTACH_MAX_TOTAL  # the copied tar: the files kept, and room for the members refused beside them
+_ATTACH_NAME_BYTES = 255
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_HEAD = 33  # the signature, then the IHDR chunk: its length, its type, 13 bytes of fields and its CRC
+_PNG_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}  # colour type: its bit depths
 _Snapshot = Dict[str, Optional[Tuple[int, str]]]  # {real path: (st_mtime_ns, sha256)}
 _BEFORE_INSTALL = ("volume_create", "copy_in", "prepare", "control_in", None)  # where a failed pipeline stopped when no install had started; None: no step
 _CONTAINER_REMEDIES = {
@@ -103,6 +131,8 @@ class RunRequest:
     service_run: Optional[str] = None  # shell text the service runs
     service_user: Optional[str] = None  # UID or UID:GID the service runs as
     inputs: Tuple[str, ...] = ()     # files under .qa/work/, relative to the workspace root; they land at /work/.qa-input/
+    suite_script: Optional[scripts.SuiteScript] = None  # set by `qa script run`: command is exactly its argv
+    attach: Optional[str] = None     # with container: a directory relative to the working directory whose PNG files are kept
 
 
 class _Input(NamedTuple):
@@ -152,6 +182,11 @@ class _Gate:
     authorization: Optional[str] = None
     authorizations: List[dict] = field(default_factory=list)
     engine: Optional[container.Engine] = None
+    # What the guard required of the test command and the service script, which share the service's network namespace,
+    # and of the install step, which runs before them in its own container with a network: only the former are judged on
+    # the environment ``authz.suite_created`` widens (§12.2, "containers the suite creates").
+    widenable_activities: Tuple[str, ...] = ()
+    install_activities: Tuple[str, ...] = ()
 
     @property
     def blocked(self) -> bool:
@@ -164,6 +199,15 @@ class _Recorded(NamedTuple):
     summary: Optional[ingest.ReportSummary]
     limitations: List[str]
     measurements: Tuple[dict, ...] = ()
+    attachments: Optional[List[dict]] = None  # the record's list; None when the request attached nothing
+
+
+class _Attachment(NamedTuple):
+    """One PNG file kept from the attachment directory, before it is stored."""
+    source: str  # its name in the directory, as the container wrote it: data, never a path
+    data: bytes
+    width: int
+    height: int
 
 
 class _Ran(NamedTuple):
@@ -174,6 +218,7 @@ class _Ran(NamedTuple):
     dependency_unavailable: bool = False
     anomalies: Tuple[str, ...] = ()
     service_log: Optional[Tuple[bytes, int]] = None  # (the log, bytes dropped) of a run that had a service
+    attachments: Optional[Tuple[_Attachment, ...]] = None  # what the attachment copy kept; None when there was no such copy
 
 
 class _Reports(NamedTuple):
@@ -210,6 +255,18 @@ def _check_request(req: RunRequest) -> None:
     if not all(map(_encodable, argv + [pattern for _fmt, pattern in req.reports] + [req.attempt_of or ""])):
         raise QaError("invalid_command", "a command that cannot be recorded must not run: it holds text UTF-8 cannot encode")
     _check_container_request(req)
+    if req.suite_script is not None:
+        _check_suite_script_request(req)
+
+
+def _check_suite_script_request(req: RunRequest) -> None:
+    """A suite script runs as the kernel composed it: its argv, on the host, from the workspace root, with no shell, as
+    static-analysis and as no attempt. ``execute`` then checks it against a fresh ``scripts.resolve``."""
+    script = req.suite_script
+    if (not isinstance(script, scripts.SuiteScript) or req.shell or req.command != script.argv or req.cwd is not None
+            or req.container is not None or req.activity != scripts.ACTIVITY or req.attempt_of is not None):
+        raise QaError("invalid_command", "a suite script runs only as `qa script run` composes it: its own argv, on the host, "
+                                         "from the workspace root, with no shell, as static-analysis")
 
 
 def _check_container_request(req: RunRequest) -> None:
@@ -221,6 +278,8 @@ def _check_container_request(req: RunRequest) -> None:
             raise QaError("service_needs_container", "a service runs only beside a container run: give --container too")
         if req.inputs:
             raise QaError("input_needs_container", "--input goes only into a container: give --container too")
+        if req.attach is not None:
+            raise QaError("attach_needs_container", "--attach copies a directory out of a container run: give --container too")
         return
     if not container.is_pinned(req.container):
         raise QaError("container_image_unpinned", "the image must be pinned as name@sha256:<digest>", image=_recordable(str(req.container)))
@@ -233,6 +292,9 @@ def _check_container_request(req: RunRequest) -> None:
         _check_service_request(req)
     if not isinstance(req.inputs, (tuple, list)):
         raise QaError("invalid_command", "inputs must be a sequence of paths")
+    if req.attach is not None and not container.is_attach_dir(req.attach):
+        raise QaError("invalid_attach", "--attach names a directory below the working directory in plain names: not absolute, "
+                                        "no . or .. part, not starting with - or _", attach=_recordable(str(req.attach)))
 
 
 def _check_service_request(req: RunRequest) -> None:
@@ -312,6 +374,8 @@ def execute(ws: Workspace, actor: ledger.Actor, req: RunRequest, *, environ: Opt
             grace_s: float = 5.0) -> dict:
     """Decide about ``req``, run it if it may run, and record what happened."""
     _check_request(req)
+    if req.suite_script is not None:
+        scripts.check(ws, req.suite_script)  # refused before anything is recorded: the policy entry, the hashes, the paths
     inputs = _read_inputs(ws, req)
     cfg = config.load_config(ws)
     environment = next((e for e in cfg["environments"] if e["id"] == req.environment), None)
@@ -348,6 +412,7 @@ def execute(ws: Workspace, actor: ledger.Actor, req: RunRequest, *, environ: Opt
         "findings": raised,
         "limitations": recorded.limitations,
         **({"measurements": list(recorded.measurements)} if recorded.measurements else {}),
+        **({"attachments": recorded.attachments} if recorded.attachments is not None else {}),
     }
 
 
@@ -378,16 +443,21 @@ def _gate(run: _Run) -> _Gate:
                       "the main working tree, not the worktree's commit", cwd=tree)
     decision = guard.classify(req.command, shell=req.shell, ws_root=run.ws.root, qa_dir=run.ws.qa_dir, config=run.cfg,
                               declared_activity=req.activity, cwd=req.cwd)
+    if req.suite_script is not None:
+        decision = _suite_script_decision(decision, req.activity)
+    widenable, installing = decision.required_activities, ()
     if req.install is not None:
-        decision = _with_script(run, decision, req.install, _INSTALL_ACTIVITY)
+        install = _script_decision(run, req.install, _INSTALL_ACTIVITY)
+        decision, installing = _with_script(decision, install), install.required_activities
     if req.service_run is not None:
-        decision = _with_script(run, decision, req.service_run, _SERVICE_ACTIVITY)
+        service = _script_decision(run, req.service_run, _SERVICE_ACTIVITY)
+        decision, widenable = _with_script(decision, service), widenable + service.required_activities
     git, git_limitation = gitinfo.git_info(run.ws.root if tree is None else run.ws.root / tree)
     if git_limitation is not None:
         run.note(git_limitation)
     elif tree is not None:
         git = dict(git, worktree=tree)
-    gate = _Gate(decision, git)
+    gate = _Gate(decision, git, widenable_activities=widenable, install_activities=installing)
     if decision.decision == "deny":
         gate.policy_denied = True
         run.note("guard rule %s denied the command: %s" % (decision.rule_id, decision.reason))
@@ -408,11 +478,28 @@ def _gate(run: _Run) -> _Gate:
     return gate
 
 
-def _with_script(run: _Run, decision: guard.GuardDecision, script: str, activity: str) -> guard.GuardDecision:
-    """``decision`` widened by a script that runs beside the command (the install step, or the service), which the guard
-    reads as one more command under ``activity``: its activities and hosts join the run's, and a denial wins."""
-    extra = guard.classify(script, shell=True, ws_root=run.ws.root, qa_dir=run.ws.qa_dir, config=run.cfg,
-                           declared_activity=activity, cwd=run.req.cwd)
+def _suite_script_decision(decision: guard.GuardDecision, declared: str) -> guard.GuardDecision:
+    """The guard's decision on a suite script's argv, which ``execute`` has just checked against a fresh
+    ``scripts.resolve`` (deviation 110). The guard's rules classify the program a command runs; here the kernel composed
+    the command from a hash-pinned policy entry, so an activity those rules add is not required of it and the run needs
+    its declared activity alone. A deny stands, and the hosts and DSN environments the guard read still go to
+    authorization. Only ``_gate`` calls this, and only for a request whose ``suite_script`` passed that check."""
+    if decision.decision == "deny":
+        return decision
+    return dataclasses.replace(decision, decision="allow", required_activities=(declared,), rule_id=None,
+                               reason="The suite's own static script, composed by the kernel from its pinned policy entry.")
+
+
+def _script_decision(run: _Run, script: str, activity: str) -> guard.GuardDecision:
+    """A script that runs beside the command (the install step, or the service), read by the guard as one more command
+    under ``activity``."""
+    return guard.classify(script, shell=True, ws_root=run.ws.root, qa_dir=run.ws.qa_dir, config=run.cfg,
+                          declared_activity=activity, cwd=run.req.cwd)
+
+
+def _with_script(decision: guard.GuardDecision, extra: guard.GuardDecision) -> guard.GuardDecision:
+    """``decision`` widened by a script's own decision (``_script_decision``): its activities and hosts join the run's,
+    and a denial wins. ``_Gate`` keeps which step required which activity."""
     if "deny" in (decision.decision, extra.decision):
         return decision if decision.decision == "deny" else extra
     return dataclasses.replace(
@@ -458,30 +545,47 @@ def _authorization_groups(cfg: dict, run_environment: dict, hosts: Tuple[str, ..
 
 
 def _authorize(run: _Run, gate: _Gate) -> None:
-    """Every required activity against every group, each with that group's hosts only."""
+    """Every required activity against every group, each with that group's hosts only. An activity of the test command
+    or the service script is judged on the group's environment as ``authz.suite_created`` sees it: a run that starts its
+    own service, in a container, naming loopback hosts only, gives an ephemeral environment the suite-created basis
+    (§12.2), and an allowed db-ephemeral on that basis records it (this supersedes deviation 79). An activity of the
+    install step is judged on the environment as declared, and never carries the basis: that step runs before the
+    service, in its own container, with a network. An activity both require is judged both ways."""
     groups = _authorization_groups(run.cfg, run.environment, gate.decision.hosts, gate.decision.environments)
     now = ids.now_utc()
+    containerized = run.req.container is not None
+    kernel_service = run.req.service is not None
     # A grant never covers a per-target activity with no host, so checking one on an environment
     # no host resolves to would deny a run that the host's own environment authorizes.
     checks = [(activity, environment, hosts) for activity in gate.decision.required_activities
               for environment, hosts in groups
               if hosts or activity not in vocab.PER_TARGET_ACTIVITIES or len(groups) == 1]
-    for position, (activity, environment, hosts) in enumerate(checks):
-        verdict = authz.check(run.st, run.cfg, activity=activity, environment=environment, hosts=tuple(hosts), now=now,
-                              containerized=run.req.container is not None)
-        if position == 0:
-            gate.authorization = verdict.authorization
-        if verdict.allowed:
-            entry = {"activity": activity, "environment": environment["id"], "authorization": verdict.authorization}
-            if entry not in gate.authorizations:
-                gate.authorizations.append(entry)
-            continue
-        gate.policy_denied = gate.policy_denied or verdict.reason == "policy_denied"
-        gate.not_authorized = gate.not_authorized or verdict.reason == "not_authorized"
-        detail = verdict.detail
-        if detail == authz.untrusted_host(activity) and worktree.containing(run.ws, run.st, run.cwd) is not None:
-            detail = authz.UNTRUSTED_IN_WORKTREE  # the container route the usual hint names is refused inside a worktree
-        run.note("%s on environment %s: %s: %s" % (activity, environment["id"], verdict.reason, detail))
+    first = True
+    for activity, environment, hosts in checks:
+        # Every host the run names (the command's, the install's and the service's), not this group's alone.
+        widened = authz.suite_created(environment, kernel_service=kernel_service, containerized=containerized,
+                                      hosts=gate.decision.hosts)
+        views = [widened] if activity in gate.widenable_activities else []
+        if activity not in gate.widenable_activities or (activity in gate.install_activities and widened is not environment):
+            views.append(environment)
+        for seen in views:
+            verdict = authz.check(run.st, run.cfg, activity=activity, environment=seen, hosts=tuple(hosts), now=now,
+                                  containerized=containerized)
+            if first:
+                gate.authorization, first = verdict.authorization, False
+            if verdict.allowed:
+                entry = {"activity": activity, "environment": environment["id"], "authorization": verdict.authorization}
+                if activity == _DB_EPHEMERAL and seen is widened and widened is not environment:
+                    entry["basis"] = authz.SUITE_CREATED  # only the view suite_created gave, never a basis config.json holds
+                if entry not in gate.authorizations:
+                    gate.authorizations.append(entry)
+                continue
+            gate.policy_denied = gate.policy_denied or verdict.reason == "policy_denied"
+            gate.not_authorized = gate.not_authorized or verdict.reason == "not_authorized"
+            detail = verdict.detail
+            if detail == authz.untrusted_host(activity) and worktree.containing(run.ws, run.st, run.cwd) is not None:
+                detail = authz.UNTRUSTED_IN_WORKTREE  # the container route the usual hint names is refused inside a worktree
+            run.note("%s on environment %s: %s: %s" % (activity, environment["id"], verdict.reason, detail))
 
 
 def _git_identity(git: Optional[dict]) -> Tuple[Optional[str], Optional[str]]:
@@ -529,6 +633,10 @@ def _execution_data(run: _Run, gate: _Gate, verdict: status.StatusDecision, fact
     """The event's data: ``facts`` holds what differs between a run that started and one that did not."""
     req, actor = run.req, run.actor
     environ = {} if req.container is not None else run.environ  # none of the launcher's environment goes into a container
+    if req.suite_script is not None:
+        facts = dict(facts, suite_script=scripts.recorded(req.suite_script))
+    if req.attach is not None:  # a run that stopped before the copy attached nothing
+        facts = dict({"attachments": []}, **facts)
     return dict(
         facts,
         id=run.execution_id, command=run.command, git=gate.git, environment_id=req.environment,
@@ -561,7 +669,7 @@ def _record_blocked(run: _Run, gate: _Gate) -> _Recorded:
                                              "rule_id": gate.decision.rule_id, "reason": gate.decision.reason,
                                              "command": run.command})
         clean = _append(run, "execution.recorded", record)
-    return _Recorded(verdict, None, None, clean["limitations"])
+    return _Recorded(verdict, None, None, clean["limitations"], attachments=clean.get("attachments"))
 
 
 # --------------------------------------------------------------------------- the evidence directory
@@ -862,7 +970,9 @@ def _metric_values(summary: ingest.ReportSummary) -> Dict[str, Dict[str, float]]
     return {m.name: dict(m.values) for m in summary.metrics}
 
 
-def _report_block(summary: Optional[ingest.ReportSummary]) -> Optional[dict]:
+def _report_block(summary: Optional[ingest.ReportSummary], label: str = "measured") -> Optional[dict]:
+    """The summary as a record keeps it. ``label`` goes with the metrics: ``measured`` for what a run read from its own
+    report, ``attested`` for a file attached with ``qa ingest`` that the run's intact manifest does not list."""
     if summary is None:
         return None
     if summary.kind == "alerts":
@@ -874,12 +984,12 @@ def _report_block(summary: Optional[ingest.ReportSummary]) -> Optional[dict]:
                 block[name] = getattr(summary, name)
         return block
     if summary.kind == "metrics":
-        return {"format": summary.format, "kind": "metrics", "metrics": _metric_values(summary), "label": "measured",
+        return {"format": summary.format, "kind": "metrics", "metrics": _metric_values(summary), "label": label,
                 "tool_version": summary.tool_version}
     block = {"format": summary.format, "kind": "tests", "tests": summary.total, "failures": summary.failed,
              "errors": summary.errors, "skipped": summary.skipped}
     if summary.metrics:  # what a load test measured: numbers beside the verdict, never part of it
-        block.update(metrics=_metric_values(summary), label="measured")
+        block.update(metrics=_metric_values(summary), label=label)
     return block
 
 
@@ -943,6 +1053,8 @@ def _expanded_for_the_shell(command: str, directory: str) -> str:
 
 
 def _concrete_command(req: RunRequest, directory: str) -> Union[List[str], str]:
+    if req.suite_script is not None:  # what was checked is what runs: no evidence token is replaced in a suite script's argv
+        return list(req.command)
     if req.shell:
         return _expanded_for_the_shell(req.command, directory)
     return [argument.replace(EVIDENCE_TOKEN, directory) for argument in req.command]
@@ -960,9 +1072,11 @@ def _write_evidence(run: _Run, directory: Path, streams: Dict[str, Tuple[bytes, 
         run.command, reports=[{"format": fmt, "pattern": pattern} for fmt, pattern in req.reports], timeout_s=timeout_s,
         activity=req.activity, environment=req.environment, scope=req.scope, category=req.category,
         allow_empty=req.allow_empty, attempt_of=req.attempt_of,
+        **({} if req.suite_script is None else {"suite_script": scripts.recorded(req.suite_script)}),
         **({} if req.container is None else {
             "container": req.container, "install": req.install, "service": req.service, "service_run": req.service_run,
-            "service_user": req.service_user, "inputs": [{"path": item.path, "sha256": item.sha256} for item in run.inputs]})))
+            "service_user": req.service_user, "inputs": [{"path": item.path, "sha256": item.sha256} for item in run.inputs],
+            **({} if req.attach is None else {"attach": req.attach})})))
     manifest = dict(report_entries)
     _store_evidence(run, directory, manifest, "command.json", dumps(document) + b"\n", "application/json", redactions)
     for name, (data, count) in streams.items():
@@ -983,10 +1097,33 @@ def _result_data(case: ingest.CaseResult, execution_id: str) -> dict:
 def _on_host(run: _Run, directory: Path, timeout_s: float, grace_s: float) -> _Ran:
     req = run.req
     fingerprint = envinfo.environment_fingerprint()
-    outcome = runner.run_process(_concrete_command(req, str(directory)), shell=req.shell, cwd=Path(run.cwd), env=run.environ,
-                                 timeout_s=timeout_s, max_bytes=run.max_bytes, grace_s=grace_s)
+    if req.suite_script is None:
+        outcome = runner.run_process(_concrete_command(req, str(directory)), shell=req.shell, cwd=Path(run.cwd),
+                                     env=run.environ, timeout_s=timeout_s, max_bytes=run.max_bytes, grace_s=grace_s)
+        _repair_evidence(run, directory)
+        return _Ran(outcome, fingerprint)
+    # A suite script's interpreter reads and writes bytecode only in a new, empty directory made for this run, never a
+    # cache file beside the pinned files (``scripts.spawn_argv``); the directory is removed when the process has ended.
+    cache = tempfile.mkdtemp(prefix="qa-script-cache-")
+    try:
+        # The files, hashed again as the last step before the process starts: what remains is the interpreter opening
+        # the same files a moment later, by the same user that could rewrite the kernel itself.
+        differing = scripts.changed(req.suite_script)
+        if differing:
+            run.note("script_hash_mismatch: %s changed after the check; nothing ran" % ", ".join(differing))
+            return _Ran(_not_started("spawn_failed"), fingerprint)  # blocked, not_executable
+        outcome = runner.run_process(scripts.spawn_argv(req.suite_script, cache), shell=False, cwd=Path(run.cwd),
+                                     env=run.environ, timeout_s=timeout_s, max_bytes=run.max_bytes, grace_s=grace_s)
+    finally:
+        shutil.rmtree(cache, ignore_errors=True)  # bytecode of the pinned files only; nothing of the run is kept there
     _repair_evidence(run, directory)
     return _Ran(outcome, fingerprint)
+
+
+def _not_started(spawn_error: Optional[str] = None) -> runner.RunOutcome:
+    now = ids.format_ts(ids.now_utc())
+    return runner.RunOutcome(exit_code=None, signal=None, timed_out=False, spawn_error=spawn_error, started_at=now, ended_at=now,
+                             duration_ms=0, stdout=b"", stderr=b"", stdout_dropped=0, stderr_dropped=0, orphaned_output=False)
 
 
 def _container_script(req: RunRequest) -> str:
@@ -1039,20 +1176,31 @@ def _unpack_evidence(run: _Run, directory: Path, files: Dict[str, bytes]) -> Non
             run.note("%s could not be unpacked (%s)" % (_recordable(name), type(exc).__name__))
 
 
-def _service_block(run: _Run, outcome: Optional[container.ContainerOutcome]) -> Optional[dict]:
-    """What the daemon said about the service; a service that never started is the request with nothing observed."""
+def _service_block(run: _Run, outcome: Optional[container.ContainerOutcome], left: Iterable[str]) -> Optional[dict]:
+    """What the daemon said about the service (its container ID among it), and whether cleanup removed it; a service
+    that never started is the request with nothing observed. The suite-created basis (§12.2) is a container the
+    kernel started, recorded by ID and image digest, and removed afterwards: one cleanup left is a limitation."""
     if run.req.service is None:
         return None
     if outcome is not None and outcome.service is not None:
-        return outcome.service
-    return {"image": run.req.service, "image_id": None, "network_mode": None, "running_at_end": False, "exit_code": None}
+        block = dict(outcome.service)
+    else:
+        block = {"image": run.req.service, "image_id": None, "network_mode": None, "running_at_end": False, "exit_code": None,
+                 "container_id": None}
+    name = container.service_name(run.execution_id)
+    block["removed"] = name not in left
+    if not block["removed"]:
+        run.note("service_not_removed: %s was left on the engine; remedy: %s" % (name, _CONTAINER_REMEDIES["container_cleanup_failed"]))
+    return block
 
 
-def _container_block(run: _Run, engine: container.Engine, outcome: Optional[container.ContainerOutcome], install_ran: bool) -> dict:
+def _container_block(run: _Run, engine: container.Engine, outcome: Optional[container.ContainerOutcome], install_ran: bool,
+                     left: Iterable[str] = ()) -> dict:
+    """The container route's record; ``left`` names the objects cleanup could not remove."""
     return {"image": run.req.container, "image_id": (outcome.image_id or None) if outcome else None, "engine_kind": engine.kind,
             "daemon_version": outcome.facts.version if outcome else None,
             "network_mode": (outcome.network_mode or None) if outcome else None, "install_ran": install_ran,
-            "service": _service_block(run, outcome)}
+            "service": _service_block(run, outcome, tuple(left))}
 
 
 def _staged_inputs(scratch: Path, inputs: Iterable[_Input]) -> List[Tuple[str, Path]]:
@@ -1082,7 +1230,8 @@ def _not_contained(run: _Run, engine: container.Engine, started_at: str, exc: Ex
     nothing = runner.RunOutcome(exit_code=None, signal=None, timed_out=False, spawn_error=None, started_at=started_at, ended_at=now,
                                 duration_ms=0, stdout=b"", stderr=b"", stdout_dropped=0, stderr_dropped=0, orphaned_output=False)
     install_ran = run.req.install is not None and step not in _BEFORE_INSTALL
-    return _Ran(nothing, dict(envinfo.host_facts(), tools={}), _container_block(run, engine, None, install_ran), dependency_unavailable=True)
+    return _Ran(nothing, dict(envinfo.host_facts(), tools={}), _container_block(run, engine, None, install_ran, details.get("cleanup_failed", ())),
+                dependency_unavailable=True)
 
 
 def _in_container(run: _Run, gate: _Gate, directory: Path, timeout_s: float) -> _Ran:
@@ -1099,13 +1248,14 @@ def _in_container(run: _Run, gate: _Gate, directory: Path, timeout_s: float) -> 
             finished = container.run(engine, container.ContainerSpec(
                 execution_id=run.execution_id, image=req.container, script=_container_script(req), install_script=req.install,
                 archive=archive, workdir=posixpath.normpath(posixpath.join(container.WORK_MOUNT, run.command["cwd"])), timeout_s=timeout_s,
-                max_bytes=max(run.max_bytes, _CONTAINER_EVIDENCE_BYTES), service=service))
+                max_bytes=max(run.max_bytes, _CONTAINER_EVIDENCE_BYTES), service=service, attach=req.attach,
+                attach_max_bytes=ATTACH_STREAM_MAX_BYTES))
     except (QaError, OSError) as exc:
         return _not_contained(run, engine, started_at, exc)
     _note_cleanup(run, finished.cleanup_failed)
     outcome = _stream_for_the_record(run, engine, finished.run)
     environment = envinfo.container_facts(finished.facts.os, finished.facts.arch)
-    block = _container_block(run, engine, finished, finished.install_ran)
+    block = _container_block(run, engine, finished, finished.install_ran, finished.cleanup_failed)
     if finished.install_failed:
         how = "timed out" if outcome.timed_out else "exited %s" % outcome.exit_code
         run.note("the install step %s; the tests did not run and the logs are the install's; remedy: fix the install script or its grant" % how)
@@ -1115,7 +1265,145 @@ def _in_container(run: _Run, gate: _Gate, directory: Path, timeout_s: float) -> 
     service_log = None if req.service is None else _service_log_for_the_record(run, engine, finished)
     _unpack_evidence(run, directory, finished.evidence)
     _repair_evidence(run, directory)
-    return _Ran(outcome, environment, block, anomalies=finished.anomalies, service_log=service_log)
+    attachments = None if req.attach is None else _select_attachments(run, finished)
+    return _Ran(outcome, environment, block, anomalies=finished.anomalies, service_log=service_log, attachments=attachments)
+
+
+# --------------------------------------------------------------------------- attachments (Review Focus 4, deviation 112)
+
+def _png_size(head: bytes) -> Optional[Tuple[int, int]]:
+    """(width, height) when ``head`` starts with the PNG signature and a well-formed IHDR chunk: length 13, the fields in the
+    ranges the PNG specification allows, and its CRC; None otherwise. Nothing past the IHDR is read."""
+    if len(head) < _PNG_HEAD or head[:8] != _PNG_SIGNATURE or head[8:16] != b"\x00\x00\x00\x0dIHDR":
+        return None
+    if zlib.crc32(head[12:29]) & 0xFFFFFFFF != int.from_bytes(head[29:33], "big"):
+        return None
+    width, height = int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+    depth, colour, compression, filtering, interlace = head[24], head[25], head[26], head[27], head[28]
+    if not (0 < width < 2 ** 31 and 0 < height < 2 ** 31) or depth not in _PNG_DEPTHS.get(colour, ()):
+        return None
+    if compression != 0 or filtering != 0 or interlace not in (0, 1):
+        return None
+    return width, height
+
+
+def _png_named(name: str) -> bool:
+    """A name the record can carry for a PNG file: printable text ending in ``.png``, at most 255 bytes in UTF-8."""
+    return (len(name) > len(".png") and name.endswith(".png") and _encodable(name) and name.isprintable()
+            and len(name.encode("utf-8")) <= _ATTACH_NAME_BYTES)
+
+
+def _counted(counts: Dict[str, int], texts: Iterable[Tuple[str, str]]) -> str:
+    return ", ".join(text % counts[key] for key, text in texts if counts.get(key))
+
+
+def _select_attachments(run: _Run, finished: container.ContainerOutcome) -> Tuple[_Attachment, ...]:
+    """Review Focus 4. Rule: what the container left in the attachment directory is untrusted input. It arrives as the tar
+    the copy step wrote, held in memory within ``ATTACH_STREAM_MAX_BYTES``, and is read as member headers and byte ranges
+    (``safetar.scan``): nothing is extracted, and no name in it ever becomes a path. A member is kept only when it is a
+    regular file (no link, hard link, device, FIFO, directory or sparse file) directly in the directory, named ``*.png``,
+    no larger than ``ATTACH_MAX_BYTES`` by its header (decided before its data is touched), held whole, and its first
+    bytes are a PNG signature and a well-formed IHDR. The kept ones are taken in name order while ``ATTACH_MAX_FILES``
+    and ``ATTACH_MAX_TOTAL`` allow. Each other member is counted in a limitation and none of it is stored."""
+    where = run.req.attach
+    if finished.attached is None or finished.attached_error is not None:
+        run.note("attachments_not_copied: %s; nothing of %s was stored" % (finished.attached_error or "copy_failed", where))
+        return ()
+    data = finished.attached
+    entries, stopped = safetar.scan(data)
+    refused: Dict[str, int] = {}
+    capped: Dict[str, int] = {}
+    found: Dict[str, Tuple[safetar.Entry, Tuple[int, int]]] = {}
+    seen: Set[str] = set()
+    prefix = where + "/"
+    for entry in entries:
+        if entry.name == where:
+            if not entry.directory:
+                refused["not_a_directory"] = refused.get("not_a_directory", 0) + 1
+            continue
+        name = entry.name[len(prefix):] if entry.name.startswith(prefix) else ""
+        why = None
+        if not name or "/" in name or name in (".", ".."):
+            why = "not_direct"
+        elif not entry.regular:
+            why = "not_regular"
+        elif not _png_named(name):
+            why = "not_named"
+        elif name in seen:
+            why = "duplicate"
+        if why is not None:
+            refused[why] = refused.get(why, 0) + 1
+            continue
+        seen.add(name)
+        if entry.size > ATTACH_MAX_BYTES:
+            capped["too_large"] = capped.get("too_large", 0) + 1
+            continue
+        if not entry.complete:  # the copy stopped inside its data: said once, below
+            continue
+        size = _png_size(data[entry.offset:entry.offset + min(entry.size, _PNG_HEAD)])
+        if size is None:
+            refused["not_png"] = refused.get("not_png", 0) + 1
+            continue
+        found[name] = (entry, size)
+    kept: List[_Attachment] = []
+    total = 0
+    for name in sorted(found):
+        entry, (width, height) = found[name]
+        if len(kept) >= ATTACH_MAX_FILES:
+            capped["too_many"] = capped.get("too_many", 0) + 1
+            continue
+        if total + entry.size > ATTACH_MAX_TOTAL:
+            capped["over_total"] = capped.get("over_total", 0) + 1
+            continue
+        total += entry.size
+        kept.append(_Attachment(name, data[entry.offset:entry.offset + entry.size], width, height))
+    if refused:
+        run.note("attachment_refused: %d member(s) of %s not stored: %s" % (sum(refused.values()), where, _counted(refused, (
+            ("not_regular", "%d not a regular file (a link, hard link, device, FIFO or directory)"),
+            ("not_direct", "%d not directly in " + where.replace("%", "%%")),
+            ("not_named", "%d not named *.png (printable, at most 255 bytes)"),
+            ("duplicate", "%d a second member of one name"),
+            ("not_png", "%d not PNG content (signature or IHDR)"),
+            ("not_a_directory", "%d " + where.replace("%", "%%") + " itself not a directory")))))
+    if capped:
+        run.note("attachments_capped: %d PNG file(s) of %s not stored: %s" % (sum(capped.values()), where, _counted(capped, (
+            ("too_large", "%%d over %d bytes" % ATTACH_MAX_BYTES), ("too_many", "%%d past %d files" % ATTACH_MAX_FILES),
+            ("over_total", "%%d past %d bytes in all" % ATTACH_MAX_TOTAL)))))
+    if finished.attached_dropped:
+        run.note("attachments_capped: the copy of %s stopped at the %d-byte cap; members after that point were not read"
+                 % (where, ATTACH_STREAM_MAX_BYTES))
+    elif stopped == "too_many_members":
+        run.note("attachments_capped: the copy of %s holds more than %d members; members after that point were not read"
+                 % (where, safetar.MAX_MEMBERS))
+    elif stopped is not None:
+        run.note("attachments_not_copied: the copy of %s could not be read past %d member(s); members after that point were "
+                 "not read" % (where, len(entries)))
+    return tuple(kept)
+
+
+def _store_attachments(run: _Run, directory: Path,
+                       found: Optional[Tuple[_Attachment, ...]]) -> Tuple[Optional[List[dict]], Dict[str, dict]]:
+    """The record's ``attachments`` and their manifest entries. Each file kept is stored, in name order, under a name the
+    kernel chooses (``attachments/A001.png``, ...) through ``_store_file``, so never through a link. The bytes are stored
+    as they came: binary, not redacted (deviation 112). The container's name is kept as data in ``source``."""
+    if run.req.attach is None:
+        return None, {}
+    if found is None:
+        run.note("attachments_not_copied: the tests did not run; nothing of %s was stored" % run.req.attach)
+        return [], {}
+    entries: List[dict] = []
+    manifest: Dict[str, dict] = {}
+    for item in found:
+        ident = "A%03d" % (len(entries) + 1)
+        name = "attachments/%s.png" % ident
+        try:
+            manifest[name] = _store_file(directory, name, item.data, "image/png", 0)
+        except OSError as exc:  # what is there must not stop the run from being recorded (T14-R20)
+            run.note("%s could not be stored (%s)" % (name, type(exc).__name__))
+            continue
+        entries.append({"id": ident, "source": item.source, "sha256": manifest[name]["sha256"], "bytes": len(item.data),
+                        "width": item.width, "height": item.height})
+    return entries, manifest
 
 
 def _no_reports(req: RunRequest) -> _Reports:
@@ -1153,7 +1441,8 @@ def _run_command(run: _Run, gate: _Gate, grace_s: float) -> _Recorded:
     if ran.service_log is not None:
         service_log, service_redactions = run.redactor.bytes_(ran.service_log[0])
         streams["service.log"] = (_with_marker(service_log, ran.service_log[1]), service_redactions)
-    evidence_manifest, redactions = _write_evidence(run, directory, streams, timeout_s, reports.manifest)
+    attachments, attached = _store_attachments(run, directory, ran.attachments)
+    evidence_manifest, redactions = _write_evidence(run, directory, streams, timeout_s, dict(reports.manifest, **attached))
     record = _execution_data(run, gate, verdict, dict({
         "started_at": outcome.started_at, "ended_at": outcome.ended_at, "duration_ms": outcome.duration_ms,
         "exit_code": outcome.exit_code, "signal": outcome.signal, "timed_out": outcome.timed_out,
@@ -1161,13 +1450,14 @@ def _run_command(run: _Run, gate: _Gate, grace_s: float) -> _Recorded:
         "evidence_manifest": evidence_manifest, "reports": reports.entries, "report": _report_block(reports.summary),
         "redactions": redactions,
     }, **({} if ran.container is None else {"container": ran.container}),
-        **({"measurements": list(reports.measurements)} if reports.measurements else {})))
+        **({"measurements": list(reports.measurements)} if reports.measurements else {}),
+        **({} if attachments is None else {"attachments": attachments})))
     with run.ws.lock():
         clean = _append(run, "execution.recorded", record)
         for case in reports.summary.cases if reports.summary is not None else ():
             _append(run, "result.recorded", _result_data(case, run.execution_id))
     return _Recorded(verdict, directory.relative_to(run.ws.root).as_posix(), reports.summary, clean["limitations"],
-                     reports.measurements)
+                     reports.measurements, clean.get("attachments"))
 
 
 # --------------------------------------------------------------------------- after the run
@@ -1196,11 +1486,16 @@ def ingest_file(ws: Workspace, actor: ledger.Actor, fmt: str, path: Path, *, fro
                 category: str = "security") -> dict:
     """Attach a report file to an existing execution, as a redacted copy under its ``ingested/``.
 
-    A k6 summary also records its report block (threshold counts and the metrics, labelled ``measured``), and is checked
-    against the limits of the ``load-test`` grant that covered the execution, as a run's own k6 report is. A limit it shows
-    the run went past adds ``load_limit_exceeded`` to the event, and the state applies the status rule: the execution's
-    pass turns ``inconclusive``; any other status keeps its reason, with the anomaly. The answer then carries the report
-    block and the execution's status, reason and anomalies as the state reads them after the ingest."""
+    A k6 summary also records its report block (threshold counts and the metrics), and is checked against the limits of
+    the ``load-test`` grant that covered the execution, as a run's own k6 report is. A limit the summary shows the run
+    went past adds ``load_limit_exceeded`` to the event, and the state applies the status rule: the execution's pass turns
+    ``inconclusive``; any other status keeps its reason, with the anomaly. That check runs on an ``attested`` summary too,
+    since it can only take a pass away. The answer then carries the report block and the execution's status, reason and
+    anomalies as the state reads them after the ingest.
+
+    The metrics of a report block, k6's or Lighthouse's, are labelled ``measured`` only for ``structured`` evidence (a file
+    the execution's intact manifest lists); an ``attested`` file's are labelled ``attested``, since nothing ties them to
+    the run."""
     if schema.errors(category, _CATEGORY):
         raise QaError("invalid_category", "unknown category", category=category)
     st = state.load(ws)
@@ -1225,10 +1520,11 @@ def ingest_file(ws: Workspace, actor: ledger.Actor, fmt: str, path: Path, *, fro
         flags = _flags(ws.root, summary)
         if flags:
             measured["anomalies"] = flags
+    label = "attested" if strength == "attested" else "measured"
     if summary.kind == "metrics":  # Lighthouse: the lab numbers, beside the run and never part of its status
-        measured["report"] = _report_block(summary)
+        measured["report"] = _report_block(summary, label=label)
     if metered:  # what the load test measured, and whether it stayed within the grant that covered the run
-        measured["report"] = _report_block(summary)
+        measured["report"] = _report_block(summary, label=label)
         over = _load_limits_passed(st, record["authorizations"], summary)
         if over:
             measured["anomalies"] = [_LOAD_LIMIT_EXCEEDED]

@@ -11,7 +11,7 @@ import pytest
 
 import test_compare
 from helpers import LAUNCHER, WRITE_JUNIT, base
-from qa import canonical, cli, config, ledger, schema, workspace
+from qa import canonical, cli, config, ledger, schema, state, workspace
 
 
 # --------------------------------------------------------------------------- the brief's tests
@@ -540,6 +540,7 @@ WRITE_ARGV = {
     "worktree add": ("worktree", "add", "HEAD"),
     "worktree remove": ("worktree", "remove", ".qa/work/wt-000000000000"),
     "run": ("run", "--", "true"),
+    "script run": ("script", "run", "static_ui_scan.py"),
     "ingest": ("ingest", "junit", "missing.xml", "--from", "EXE-X"),
     "result reclassify": ("result", "reclassify", "RES-X", "blocked", "--reason", "r", "--evidence", "EXE-X"),
     "finding add": ("finding", "add", "--json", "missing.json"),
@@ -568,6 +569,8 @@ WRITE_ARGV = {
     "revalidate": ("revalidate", "FIX-001", "--f2p", "EXE-X:EXE-Y", "--p2p", "EXE-X:EXE-Y", "--defect-test", "t.py::test_x"),
     "ci begin": ("ci", "begin", "--config-hash", "sha256:" + "0" * 64),
     "ci generate": ("ci", "generate", "--platform", "github-actions", "--environment", "ci", "--execution", "EXE-X"),
+    "baseline accept": ("baseline", "accept", "home", "--execution", "EXE-X", "--attachment", "A001", "--approval", "q"),
+    "baseline compare": ("baseline", "compare", "home", "--execution", "EXE-X", "--attachment", "A001"),
 }
 READ_ARGV = {
     "doctor": ("doctor",),
@@ -587,7 +590,8 @@ READ_ARGV = {
     "catalog list": ("catalog", "list"),
     "req list": ("req", "list"),
     "changes list": ("changes", "list"),
-    "compare": ("compare", "EXE-" + "0" * 25 + "A", "EXE-" + "0" * 25 + "B"),  # the test below records both
+    "baseline list": ("baseline", "list"),
+    "compare":("compare", "EXE-" + "0" * 25 + "A", "EXE-" + "0" * 25 + "B"),  # the test below records both
 }
 READ_COMMANDS = set(READ_ARGV) | {"init"}  # init writes, but runs without find_workspace and rewrites nothing
 
@@ -705,3 +709,36 @@ def test_finding_state_without_what_the_step_needs_is_refused(ws, qa_cli, tmp_pa
 def test_authorize_help_says_only_declared_hosts_can_be_named(qa_cli, tmp_path):  # T18-R16: the ruling is about this text
     text = " ".join(qa_cli("authorize", "--help", workspace=None, cwd=tmp_path)[1]["help"].split())
     assert "declared in the configuration" in text and "environment entry" in text
+
+
+# --------------------------------------------------------------------------- qa init in a CI-pinned workspace (milestone 5b)
+
+def _qa_files(ws):
+    """Each file under .qa/ by its SHA-256, so a failure never prints the workspace's keys."""
+    return {str(p.relative_to(ws.qa_dir)): canonical.sha256_bytes(p.read_bytes()) for p in sorted(ws.qa_dir.rglob("*"))
+            if p.is_file()}
+
+
+def test_init_in_a_ci_pinned_workspace_refuses_and_keeps_the_drift_block(tmp_path, qa_cli):
+    """Rule: a workspace `qa ci begin` pinned stays bound to the configuration the job checked. Location: `qa init`.
+    Input class: a pinned workspace whose config.json is gone, where init would write the default file and record it as
+    initialized. The refusal comes before anything is written, and the pin still blocks a run on any other file."""
+    root = tmp_path / "checkout"
+    ws = workspace.init_workspace(root)[0]
+    tracked = workspace.default_config(root.name)
+    tracked["project"]["trust"] = "trusted"  # the project's own file, not the default that init writes
+    ws.path("config.json").write_bytes(workspace.config_bytes(tracked))
+    pinned = config.current_hash(ws)
+    code, out = qa_cli("ci", "begin", "--config-hash", pinned, workspace=root)
+    assert (code, out["matched"]) == (0, True)
+    ws.path("config.json").unlink()
+    before = _qa_files(ws)
+    code, out = qa_cli("init", workspace=root)
+    assert (code, out["error"]["code"], out["error"]["message"]) == (2, "ci_config_pinned", config.CI_PINNED_REFUSAL)
+    assert _qa_files(ws) == before and not ws.path("config.json").exists()
+    # The file init would have written, put back by hand: it is not the pinned one, so the run is blocked as drift.
+    ws.path("config.json").write_bytes(workspace.config_bytes(workspace.default_config(root.name)))
+    st = state.load(ws)
+    assert (config.accepted_hash(st), config.ci_pinned(st)) == (pinned, True)
+    code, out = qa_cli("run", "--", sys.executable, "-c", "pass", workspace=root)
+    assert (code, out["status"], out["reason"]) == (3, "blocked", "config_drift")

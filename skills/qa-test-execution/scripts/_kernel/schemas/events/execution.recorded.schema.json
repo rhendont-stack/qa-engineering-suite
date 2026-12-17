@@ -27,6 +27,8 @@
     "reports": {"type": "array", "items": {"$ref": "#/$defs/declared_report"}},
     "report": {"anyOf": [{"$ref": "#/$defs/test_report"}, {"$ref": "#/$defs/alert_report"}, {"$ref": "#/$defs/metrics_report"}, {"type": "null"}]},
     "measurements": {"type": "array", "items": {"$ref": "#/$defs/measurement"}, "minItems": 1, "description": "absent, never empty, when no measurement report parsed"},
+    "suite_script": {"$ref": "#/$defs/suite_script"},
+    "attachments": {"type": "array", "items": {"$ref": "#/$defs/attachment"}, "maxItems": 50, "description": "Present only when the request named an attachment directory (qa run --attach): the PNG files kept from it, in name order, empty when none was."},
     "status": {"$ref": "defs.schema.json#/$defs/status"},
     "reason": {"anyOf": [{"$ref": "defs.schema.json#/$defs/reason"}, {"type": "null"}]},
     "strength": {"anyOf": [{"$ref": "defs.schema.json#/$defs/strength"}, {"type": "null"}]},
@@ -122,14 +124,16 @@
       "additionalProperties": false
     },
     "service": {
-      "description": "The fixture service of a container run, as the daemon described it after the tests. image_id and network_mode are null when it did not say; running_at_end is false unless it was seen running; exit_code is set only for a service that had exited.",
+      "description": "The fixture service of a container run, as the daemon described it after the tests. image_id and network_mode are null when it did not say; running_at_end is false unless it was seen running; exit_code is set only for a service that had exited. container_id is the ID the daemon gave the service (null when it did not say) and removed is whether cleanup removed it; both are absent from records made before they were kept.",
       "type": "object",
       "properties": {
         "image": {"type": "string"},
         "image_id": {"type": ["string", "null"]},
         "network_mode": {"type": ["string", "null"]},
         "running_at_end": {"type": "boolean"},
-        "exit_code": {"type": ["integer", "null"]}
+        "exit_code": {"type": ["integer", "null"]},
+        "container_id": {"type": ["string", "null"]},
+        "removed": {"type": "boolean"}
       },
       "required": ["image", "image_id", "network_mode", "running_at_end", "exit_code"],
       "additionalProperties": false
@@ -156,7 +160,7 @@
       "additionalProperties": false
     },
     "test_report": {
-      "description": "metrics and label appear only for a report that carried metrics (a k6 summary): what the run measured, per metric and statistic, labelled measured.",
+      "description": "metrics and label appear only for a report that carried metrics (a k6 summary): what the run measured, per metric and statistic, labelled measured. The same block on report.ingested is labelled attested when the attached file is attested evidence.",
       "type": "object",
       "properties": {
         "format": {"enum": ["junit", "ctrf", "sarif", "k6", "mixed"]},
@@ -166,7 +170,7 @@
         "errors": {"type": "integer", "minimum": 0},
         "skipped": {"type": "integer", "minimum": 0},
         "metrics": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"type": "number"}}},
-        "label": {"const": "measured"}
+        "label": {"$ref": "#/$defs/metrics_label"}
       },
       "required": ["format", "kind", "tests", "failures", "errors", "skipped"],
       "dependentRequired": {"metrics": ["label"], "label": ["metrics"]},
@@ -188,17 +192,46 @@
       "additionalProperties": false
     },
     "metrics_report": {
-      "description": "What a lab tool measured (Lighthouse): per metric and statistic, labelled measured. It never decides a status.",
+      "description": "What a lab tool measured (Lighthouse): per metric and statistic, labelled measured, or attested on report.ingested for an attested file. It never decides a status.",
       "type": "object",
       "properties": {
         "format": {"enum": ["lighthouse"]},
         "kind": {"const": "metrics"},
         "metrics": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"type": "number"}}},
-        "label": {"const": "measured"},
+        "label": {"$ref": "#/$defs/metrics_label"},
         "tool_version": {"type": "string", "maxLength": 200}
       },
       "required": ["format", "kind", "metrics", "label", "tool_version"],
       "additionalProperties": false
+    },
+    "suite_script": {
+      "description": "Present only on a run of the suite's own static script (qa script run, deviation 110): its skill, its name and the sha256 of every file it runs, as static-scripts.json pins them and as they were when checked. The kernel composed the argv; the activities the guard's rules add were not required of it. A finding citing this run, or a file of its evidence, stays suspected.",
+      "type": "object",
+      "properties": {
+        "skill": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1},
+        "files": {"type": "object", "additionalProperties": {"$ref": "defs.schema.json#/$defs/sha256"}, "minProperties": 1}
+      },
+      "required": ["skill", "name", "files"],
+      "additionalProperties": false
+    },
+    "attachment": {
+      "description": "One file kept from the attachment directory, stored as attachments/<id>.png in the evidence and listed in its manifest. source is the file's name in that directory as the container wrote it (a printable name ending in .png, through the run's redactor like every recorded text), kept as data only; sha256 and bytes are the stored file's, which is binary and not redacted (deviation 112); width and height are read from its IHDR.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "defs.schema.json#/$defs/attachment_id"},
+        "source": {"type": "string", "minLength": 1},
+        "sha256": {"$ref": "defs.schema.json#/$defs/sha256"},
+        "bytes": {"type": "integer", "minimum": 1},
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1}
+      },
+      "required": ["id", "source", "sha256", "bytes", "width", "height"],
+      "additionalProperties": false
+    },
+    "metrics_label": {
+      "description": "measured: read from a report the run itself stored; attested: read from a file attached with qa ingest that the execution's intact manifest does not list, so nothing ties the numbers to the run.",
+      "enum": ["measured", "attested"]
     },
     "measurement": {
       "description": "A measurement report that parsed (coverage, mutation or Lighthouse metrics). It never decides the run's status; the totals are those of the stored copy named by file. Lighthouse's carry the numbers themselves, labelled measured.",
@@ -264,7 +297,8 @@
       "properties": {
         "activity": {"$ref": "defs.schema.json#/$defs/activity"},
         "environment": {"type": "string"},
-        "authorization": {"type": "string"}
+        "authorization": {"type": "string"},
+        "basis": {"const": "suite-created", "description": "Set on a db-ephemeral check allowed because the run started its own service, in a container, naming loopback hosts only (section 12.2)."}
       },
       "required": ["activity", "environment", "authorization"],
       "additionalProperties": false

@@ -5,13 +5,21 @@ with an optional ``"cwe"`` (``"CWE-942"``).
 
 - An entry is **detectable** when one of its ``detectable_by`` tools is in ``tools_present``.
 - A detection **locates** an entry in one of three ways:
-  - by file and line: the detection's ``path`` is the entry's ``file``, or ends in ``/`` plus it (as a container path does), and
-    its ``line`` lies within the entry's ``lines``;
+  - by file and line: the detection's ``path`` names the entry's ``file`` and its ``line`` lies within the entry's ``lines``;
   - by file alone: the same path with no ``line``, which locates only an entry marked ``"file_level": true`` (a manifest that
     a tool reports without a region);
   - by operation: the detection's ``endpoint``, as ``METHOD /path`` or ``METHOD <url>``, names the entry's ``location``. The
     query string is ignored, the path is percent-decoded and a ``{name}`` segment matches one path segment.
-  Paths are percent-decoded too, and ``\\``, ``./`` and ``file://`` are normalised.
+  A path **names** the entry's file when it is that file, when it ends in ``/`` plus it (as a container path does), or when it
+  is a bare file name, with no directory, equal to the file's base name and no other file among the key's issues has that
+  base name. A bare name shared by two key files names neither. Paths are percent-decoded too, and ``\\``, ``./`` and
+  ``file://`` are normalised.
+
+  The bare-name rule closes loophole round L1 (fixed before Task 16). Rule: a path had to equal the entry's file or end in
+  ``/`` plus it. Location: ``locates``, the path test after the operation test. Input class it missed: a detection whose
+  path is the file's bare name, which the audit judge copies from a final message that names a file without its directory,
+  so a finding with the right file and line located nothing. ``locates`` takes the key to check the uniqueness; called
+  without one it keeps the earlier rule.
 - A detection's **class** must agree: when both the detection's ``cwe`` and the CWE that leads the entry's ``class`` are
   known, they must be equal. A detection without a ``cwe`` counts on its location alone.
 - An entry is **detected** when a detection from one of its present tools locates it and its class agrees. A detection from a
@@ -92,14 +100,25 @@ def _line_within(line: Any, lines: Any) -> bool:
     return first <= line <= last
 
 
-def locates(issue: Mapping[str, Any], detection: Mapping[str, Any]) -> bool:
-    """Whether ``detection`` points at ``issue``, by file and line, by file alone or by operation; tool and class not considered."""
+def _bare_and_unique(path: str, wanted: str, key: Optional[Mapping[str, Any]]) -> bool:
+    """Whether ``path`` is a bare file name (no ``/``) equal to the base name of ``wanted`` and of no other file among
+    ``key``'s issues; False without a key."""
+    if key is None or "/" in path or posixpath.basename(wanted) != path:
+        return False
+    files = {_path(issue.get("file")) for issue in key.get("issues", []) if isinstance(issue, Mapping)}
+    return {f for f in files if f is not None and posixpath.basename(f) == path} == {wanted}
+
+
+def locates(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Optional[Mapping[str, Any]] = None) -> bool:
+    """Whether ``detection`` points at ``issue``, by file and line, by file alone or by operation; tool and class not considered.
+    With ``key``, a bare file name unique among the key's issue files also names the file (loophole round L1)."""
     pattern = _operation_pattern(issue.get("location", ""))
     found = _operation(detection.get("endpoint"))
     if pattern is not None and found is not None and pattern.fullmatch(found):
         return True
     wanted, path = _path(issue.get("file")), _path(detection.get("path"))
-    if wanted is None or path is None or not (path == wanted or path.endswith("/" + wanted)):
+    if wanted is None or path is None or not (
+            path == wanted or path.endswith("/" + wanted) or _bare_and_unique(path, wanted, key)):
         return False
     if detection.get("line") is None:
         return issue.get("file_level") is True
@@ -126,7 +145,7 @@ def recall(key: Mapping[str, Any], detections: Iterable[Mapping[str, Any]], tool
             continue
         detectable += 1
         credits = [detection for detection in detections
-                   if detection.get("tool") in tools and locates(issue, detection) and class_agrees(issue, detection)]
+                   if detection.get("tool") in tools and locates(issue, detection, key) and class_agrees(issue, detection)]
         if not credits:
             missed.append(issue["id"])
             continue

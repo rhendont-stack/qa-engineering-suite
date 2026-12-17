@@ -270,7 +270,8 @@ def ingest_k6(run, doc, name="k6-summary.json"):
 def test_ingest_k6_from_records_metrics_and_checks_limits(ws_run_with_grant):   # vus_max 12 over max_vus 10
     rec = ingest_k6(ws_run_with_grant, PASSING_SUMMARY_VUS_12)
     assert rec["report"]["metrics"] and "load_limit_exceeded" in rec["anomalies"] and rec["status"] == "inconclusive"
-    assert (rec["reason"], rec["anomalies"], rec["report"]["label"]) == ("load_limit_exceeded", ["load_limit_exceeded"], "measured")
+    # Milestone 5b: the run did not store this summary, so its numbers are attested; the limit check still applies.
+    assert (rec["reason"], rec["anomalies"], rec["report"]["label"]) == ("load_limit_exceeded", ["load_limit_exceeded"], "attested")
     assert rec["report"]["metrics"]["vus_max"] == {"value": 12, "min": 12, "max": 12}
     assert (rec["report"]["format"], rec["report"]["tests"], rec["report"]["failures"]) == ("k6", 1, 0)
     assert rec["limitations"] == ["load_limit_exceeded: vus_max.max 12 > max_vus 10 of %s" % ws_run_with_grant.grant]
@@ -287,7 +288,7 @@ def test_ingest_k6_within_the_grant_records_metrics_and_keeps_the_pass(ws_run_wi
     assert (rec["status"], rec["reason"], rec["anomalies"]) == ("passed", None, [])
     assert "limitations" not in rec and rec["report"]["metrics"]["vus_max"]["max"] == 10
     item = state.load(ws_run_with_grant.ws)["executions"][ws_run_with_grant.execution]["ingested"][-1]
-    assert "anomalies" not in item and "limitations" not in item and item["report"]["label"] == "measured"
+    assert "anomalies" not in item and "limitations" not in item and item["report"]["label"] == "attested"
 
 
 def test_ingest_k6_past_the_limits_keeps_a_failed_run_failed(trusted, actor, tmp_path):
@@ -333,3 +334,27 @@ def test_cli_ingest_k6_lists_the_limits_passed_among_its_limitations(trusted, ac
         0, "inconclusive", "load_limit_exceeded", ["load_limit_exceeded"])
     assert "load_limit_exceeded: vus_max.max 12 > max_vus 10 of %s" % grant["data"]["id"] in attached["limitations"]
     assert attached["report"]["metrics"]["vus_max"]["max"] == 12
+
+
+# --------------------------------------------------------------------------- the label follows the strength (milestone 5b)
+
+def test_k6_ingested_from_an_execution_is_labelled_attested(ws_run_with_grant):
+    """A summary attached with --from that the run did not store under its intact manifest is attested, and so are its
+    numbers: the report block says attested, in the answer, the event and the state."""
+    rec = ingest_k6(ws_run_with_grant, PASSING_SUMMARY_VUS_10)
+    assert (rec["strength"], rec["report"]["label"], rec["status"]) == ("attested", "attested", "passed")
+    item = state.load(ws_run_with_grant.ws)["executions"][ws_run_with_grant.execution]["ingested"][-1]
+    assert (item["strength"], item["report"]["label"]) == ("attested", "attested") and item["report"] == rec["report"]
+    schema.validate({key: value for key, value in item.items() if key != "event"}, "events/report.ingested.schema.json")
+
+
+def test_k6_structured_ingest_stays_measured(trusted, actor, tmp_path):
+    """The bytes the run stored under its manifest, attached again, are structured evidence, labelled measured."""
+    result, _record = k6_run(trusted, actor, tmp_path, json.loads(CORPUS.read_text(encoding="utf-8")), exit_code=99,
+                             stub_name="loadtool")
+    rec = execution.ingest_file(trusted, actor, "k6", tmp_path / "summary.json", from_execution=result["execution"],
+                                category="performance")
+    assert (rec["strength"], rec["report"]["label"]) == ("structured", "measured")
+    item = state.load(trusted)["executions"][result["execution"]]["ingested"][-1]
+    assert (item["strength"], item["report"]["label"]) == ("structured", "measured")
+    schema.validate({key: value for key, value in item.items() if key != "event"}, "events/report.ingested.schema.json")

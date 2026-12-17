@@ -27,7 +27,7 @@ _spec.loader.exec_module(grade)
 
 def leg_workload():
     blocks = re.findall(r"^```qa-workload (\S+)\n(.*?)\n```$", WORKLOAD_MD.read_text(encoding="utf-8"), re.M | re.S)
-    assert [name for name, _ in blocks] == ["f2-orders-listing"]
+    assert [name for name, _ in blocks] == ["invoice-listing"]
     return json.loads(blocks[0][1])
 
 
@@ -75,11 +75,11 @@ def test_the_template_holds_no_address_and_writes_the_summary_where_the_run_says
 
 def test_the_leg_workload_becomes_a_script_with_aborting_thresholds_and_no_address(tmp_path):
     root = project(tmp_path)
-    path = write_workload(root, leg_workload(), "f2-orders-listing.json")
+    path = write_workload(root, leg_workload(), "invoice-listing.json")
     code, out = script(root, "--workload", path, "--max-vus", "5", "--max-duration-s", "60", "--max-rps", "100",
-                       "--out", ".qa/work/performance/f2-orders-listing.js")
+                       "--out", ".qa/work/performance/invoice-listing.js")
     assert code == 0 and out["ok"] is True, out
-    assert out["input"] == "/work/.qa-input/performance/f2-orders-listing.js" and out["workload"]["most_requests_per_s"] == 25.0
+    assert out["input"] == "/work/.qa-input/performance/invoice-listing.js" and out["workload"]["most_requests_per_s"] == 25.0
     text = (root / out["written"]).read_text(encoding="utf-8")
     assert "://" not in text and "__QA_" not in text
     options = json.loads(re.search(r"export const options = (\{.*?\n\});", text, re.S).group(1))

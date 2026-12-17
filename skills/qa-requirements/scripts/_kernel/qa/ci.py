@@ -7,12 +7,18 @@ grants, changes no configuration and computes no verdict (``authz``, ``config``,
 nowhere else. Nothing reads ``CI=true``: only these events say a workspace is a CI job's.
 
 ``generate`` (``qa ci generate``) writes, as a patch under ``.qa/work/patches/`` and never into the project, a GitHub Actions
-workflow that re-runs recorded host runs at their commit and uploads the evidence bundle (§5.2, §22.2 #10). The job runs the
+workflow that re-runs recorded runs at their commit and uploads the evidence bundle (§5.2, §22.2 #10). The job runs the
 launcher the project tracks at that commit, so a re-run is the same kernel the project pinned, not one the runner installs.
+A container run (D22) is re-run with every container flag it was asked for, read from its own ``command.json`` while its
+evidence verifies, after one ``docker pull`` by digest per distinct image (a run never pulls); only a run recorded on the
+local docker engine is, since that is the engine a runner has.
 
 What the workflow cannot carry, it refuses rather than escapes: an argument, report pattern or path holding ``${{`` (GitHub
 evaluates it in any ``run`` text, before the shell sees it) or a line break or other control character (a line break ends
-the block scalar the command sits in). Everything else is quoted for the shell with ``shlex.quote``.
+the block scalar the command sits in). Everything else is quoted for the shell with ``shlex.quote``. A container run's install
+or service script that holds such text is skipped (``request_not_reproducible``) rather than refused. A run of the suite's
+own static script (``qa script run``) is skipped too (``suite_script``): its argv names this machine's interpreter and the
+skill's installed copy, which a runner does not have.
 """
 from __future__ import annotations
 
@@ -26,7 +32,7 @@ import string
 from pathlib import Path
 from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from . import authz, config, gitinfo, integrity, ledger, redact, resource_dir, schema, state, workspace
+from . import authz, config, container, gitinfo, integrity, ledger, redact, resource_dir, schema, state, workspace
 from .canonical import loads, sha256_bytes
 from .errors import QaError
 from .workspace import Workspace
@@ -34,7 +40,8 @@ from .workspace import Workspace
 # QaError codes raised here: invalid_config_hash, ci_workspace_not_fresh (begin); ci_platform_unsupported, invalid_name,
 # ci_environment_invalid, config_drift, ci_no_executions, ci_mixed_commits, ci_argv_unrepresentable,
 # ci_time_budget_exceeded, ci_root_not_top, ci_launcher_untracked, ci_config_untracked, ci_workflow_exists, ci_patch_exists,
-# invalid_workspace (generate); plus whatever config.load_config and ledger.append raise.
+# invalid_workspace (generate); container_image_unpinned (render_github_actions); plus whatever config.load_config and
+# ledger.append raise.
 
 RUNNER_FIELDS = ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_WORKFLOW_REF")
 PLATFORMS = ("github-actions",)
@@ -58,6 +65,12 @@ _BUNDLE = '"$RUNNER_TEMP/qa-evidence-bundle.tar.gz"'
 _NEVER_EXECUTED = ("blocked", "not_run")
 JOB_MARGIN_S = 300  # checkout, `qa ci begin`, the bundle and its upload, beyond the steps' own timeouts
 JOB_LIMIT_MINUTES = 360  # the longest job a GitHub-hosted runner runs
+_RUNNER_ENGINE_KIND = "local"  # the engine a runner has: its own docker daemon, never one reached over ssh
+_NOT_REPRODUCIBLE = "request_not_reproducible"
+_SUITE_SCRIPT = "suite_script"  # a run of the suite's own static script: the job re-runs `qa run` commands only
+_SCRIPT_FIELDS = ("install", "service_run")
+# The record keeps no hosts, so none can be taken for loopback: a ci environment never takes the suite-created basis anyway.
+_UNRECORDED_HOST = "unrecorded.invalid"
 
 
 class CiStep(NamedTuple):
@@ -73,6 +86,13 @@ class CiStep(NamedTuple):
     shell: bool = False
     cwd: str = "."            # relative to the workspace root
     allow_empty: bool = False
+    container: Optional[str] = None   # the fields below are the run's container request, as its command.json holds it
+    install: Optional[str] = None
+    service: Optional[str] = None
+    service_run: Optional[str] = None
+    service_user: Optional[str] = None
+    inputs: Tuple[str, ...] = ()
+    attach: Optional[str] = None
 
 
 # --------------------------------------------------------------------------- qa ci begin
@@ -149,19 +169,28 @@ def _carried_text(record: dict) -> List[str]:
     return list(command["argv"]) + [report["pattern"] for report in record["reports"]] + [command["cwd"]]
 
 
-def _skip_reason(st: dict, ci_env: dict, covered: set, exe: str) -> Optional[str]:
+def _skip_reason(st: dict, ci_env: dict, covered: set, exe: str, engine: str) -> Optional[str]:
+    """Why the job cannot re-run ``exe``, or None; ``engine`` is the accepted configuration's container engine."""
     record = st["executions"].get(exe)
     if record is None:
         return "unknown_execution"
     if record["status"] in _NEVER_EXECUTED:  # a blocked record lists only the checks that passed; it is no re-run
         return "not_executed"
-    if record["isolation"] == "container":  # D22's route needs an image pull on the runner: milestone 5
-        return "container_run"
+    if record.get("suite_script") is not None:  # `qa script run`: its argv names this machine's interpreter and skill copy
+        return _SUITE_SCRIPT
+    contained = record["isolation"] == "container"
+    block = record.get("container") or {}
+    if contained and (block.get("engine_kind") != _RUNNER_ENGINE_KIND or engine != container.DEFAULT_ENGINE):
+        return "engine_not_on_runner"  # the runner has its own docker daemon, and the pinned job may use no other
     git = record["git"]
     if git is None or git["dirty"] or not _COMMIT.fullmatch(git["commit"]):
         return "dirty_tree"
     needed = [record["activity"]] + [entry["activity"] for entry in record["authorizations"]]
-    if not all(authz.runner_confined(activity, ci_env) for activity in needed):  # as the pinned job's authz.check decides
+    # As the pinned job's authz.check decides: every step re-runs under the ci environment, seen as the run's own
+    # execution sees an environment (``authz.suite_created``), so a ci environment never takes the suite-created basis.
+    judged = authz.suite_created(ci_env, kernel_service=block.get("service") is not None, containerized=contained,
+                                 hosts=(_UNRECORDED_HOST,))
+    if not all(authz.runner_confined(activity, judged) for activity in needed):
         return "activity_not_confined"
     if any(activity not in covered for activity in needed if activity != _STATIC):
         return "not_covered"
@@ -179,17 +208,22 @@ def job_timeout_minutes(steps: Sequence["CiStep"], default_timeout_s: int) -> in
     return int(math.ceil(total / 60.0))
 
 
-def _recorded_request(ws: Workspace, exe: str, record: dict, default_timeout: int) -> Tuple[Optional[int], bool]:
-    """(timeout_s, allow_empty) from the run's own command.json, while its evidence verifies; else the defaults."""
+def _command_document(ws: Workspace, exe: str, record: dict) -> Optional[dict]:
+    """The run's own command.json, while its evidence verifies; else None."""
     manifest = record["evidence_manifest"]
     directory = ws.path("evidence", exe)
     if manifest is None or integrity._check_manifest(directory, exe, manifest):
-        return None, False
+        return None
     try:
         document = loads(integrity.read_regular(directory / "command.json"))
     except (OSError, QaError):
-        return None, False
-    if not isinstance(document, dict):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def _request_values(document: Optional[dict], default_timeout: int) -> Tuple[Optional[int], bool]:
+    """(timeout_s, allow_empty) from the run's command.json; the defaults without one."""
+    if document is None:
         return None, False
     timeout = document.get("timeout_s")
     usable = isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and 0 < timeout < math.inf
@@ -197,16 +231,53 @@ def _recorded_request(ws: Workspace, exe: str, record: dict, default_timeout: in
     return timeout_s, document.get("allow_empty") is True
 
 
-def _step(ws: Workspace, exe: str, record: dict, default_timeout: int) -> CiStep:
+def _request_reason(record: dict, document: Optional[dict]) -> Optional[str]:
+    """Why a container run's request cannot be re-emitted as recorded, or None. Its container fields live only in its
+    command.json, which must verify and agree with the record; an input lives under ``.qa/work/``, which no checkout holds;
+    a script a workflow cannot carry is not escaped, and one the redaction changed would run the marker."""
+    if document is None:
+        return _NOT_REPRODUCIBLE
+    block = record.get("container") or {}
+    service = block.get("service") or {}
+    image, service_image = document.get("container"), document.get("service")
+    if image != block.get("image") or not container.is_pinned(image):
+        return _NOT_REPRODUCIBLE
+    if service_image != service.get("image") or (service_image is not None and not container.is_pinned(service_image)):
+        return _NOT_REPRODUCIBLE
+    if document.get("inputs") != []:
+        return _NOT_REPRODUCIBLE
+    scripts = [document.get(field) for field in _SCRIPT_FIELDS]
+    if any(text is not None and (not isinstance(text, str) or not text) for text in scripts):
+        return _NOT_REPRODUCIBLE
+    if (service_image is None) != (document.get("service_run") is None):
+        return _NOT_REPRODUCIBLE
+    user = document.get("service_user")
+    if user is not None and (service_image is None or not container.is_service_user(user)):
+        return _NOT_REPRODUCIBLE
+    attach = document.get("attach")  # the record lists attachments exactly when the request named a directory
+    if (attach is not None and not container.is_attach_dir(attach)) or (attach is None) == ("attachments" in record):
+        return _NOT_REPRODUCIBLE
+    if any(text is not None and _unrepresentable(text) for text in scripts):
+        return _NOT_REPRODUCIBLE
+    if any(text is not None and redact.has_marker(text) for text in scripts):
+        return "redacted"
+    return None
+
+
+def _step(exe: str, record: dict, document: Optional[dict], default_timeout: int) -> CiStep:
     command = record["command"]
     cwd, tree = command["cwd"], record["git"].get("worktree")
     if tree is not None:  # the checkout is the worktree's commit, at the top of the work tree
         cwd = posixpath.relpath(cwd, tree)
-    timeout_s, allow_empty = _recorded_request(ws, exe, record, default_timeout)
+    timeout_s, allow_empty = _request_values(document, default_timeout)
+    contained = {} if record["isolation"] != "container" or document is None else {
+        "container": document["container"], "install": document.get("install"), "service": document.get("service"),
+        "service_run": document.get("service_run"), "service_user": document.get("service_user"),
+        "inputs": tuple(item["path"] for item in document.get("inputs") or ()), "attach": document.get("attach")}
     return CiStep(exe, tuple(command["argv"]), record["scope"],
                   tuple("%s:%s" % (r["format"], r["pattern"]) for r in record["reports"]), timeout_s,
                   activity=record["activity"], category=record["category"], shell=command["shell"],
-                  cwd=posixpath.normpath(cwd), allow_empty=allow_empty)
+                  cwd=posixpath.normpath(cwd), allow_empty=allow_empty, **contained)
 
 
 def _unrepresentable(text: str) -> bool:
@@ -328,12 +399,19 @@ def generate(ws: Workspace, actor: ledger.Actor, *, platform: str, environment: 
         cfg = config.load_config(ws)  # read after the check, so the environment is the accepted file's
         ci_env, covered = _covered(cfg, environment)
         default_timeout = cfg["defaults"]["timeout_seconds"]
+        engine = cfg.get("container", {}).get("engine", container.DEFAULT_ENGINE)
         steps: List[CiStep] = []
         skipped: List[Dict[str, str]] = []
         for exe in dict.fromkeys(str(e) for e in executions):
-            reason = _skip_reason(st, ci_env, covered, exe)
+            reason = _skip_reason(st, ci_env, covered, exe, engine)
+            document = None
             if reason is None:
-                steps.append(_step(ws, exe, st["executions"][exe], default_timeout))
+                record = st["executions"][exe]
+                document = _command_document(ws, exe, record)
+                if record["isolation"] == "container":
+                    reason = _request_reason(record, document)
+            if reason is None:
+                steps.append(_step(exe, st["executions"][exe], document, default_timeout))
             else:
                 skipped.append({"execution": exe, "reason": reason})
         if not steps:
@@ -365,8 +443,10 @@ def generate(ws: Workspace, actor: ledger.Actor, *, platform: str, environment: 
         workflow_path = ".github/workflows/%s.yml" % name
         if os.path.lexists(str(ws.root / workflow_path)):
             raise QaError("ci_workflow_exists", "the project already has this workflow", workflow=workflow_path)
+        images = list(dict.fromkeys(image for s in steps for image in (s.container, s.service) if image is not None))
         text = render_github_actions(name=name, target_commit=commits[0], config_hash=accepted, environment=environment,
-                                     launcher=launcher_path, steps=steps, actions=actions, timeout_minutes=timeout_minutes)
+                                     launcher=launcher_path, steps=steps, actions=actions, timeout_minutes=timeout_minutes,
+                                     images=images)
         digest = sha256_bytes(text.encode("utf-8"))
         patch = "qa-ci-%s.patch" % digest[len("sha256:"):][:12]
         _write_patch(ws, patch, _patch(workflow_path, text))
@@ -403,6 +483,22 @@ def _run_words(step: CiStep, environment: str) -> List[str]:
         words.append("--allow-empty")
     if step.shell:
         words.append("--shell")
+    # The container request, flag for flag; a script travels as one ``--option=text`` word, so one that starts with
+    # "-" is still read as the option's value.
+    if step.container is not None:
+        words += ["--container", step.container]
+    if step.install is not None:
+        words.append("--install=" + step.install)
+    if step.service is not None:
+        words += ["--service", step.service]
+    if step.service_run is not None:
+        words.append("--service-run=" + step.service_run)
+    if step.service_user is not None:
+        words += ["--service-user", step.service_user]
+    for path in step.inputs:
+        words += ["--input", path]
+    if step.attach is not None:
+        words += ["--attach", step.attach]
     return words + ["--"] + list(step.argv)
 
 
@@ -420,15 +516,27 @@ def _yaml_text(text: str) -> str:
     return '"%s"' % text.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def _render_pull(image: str) -> str:
+    """One ``docker pull`` by digest: a run never pulls, so the job puts each image on the runner's engine first."""
+    return ("      - name: Pull %s\n        if: ${{ !cancelled() }}\n        run: |\n          docker pull %s\n"
+            % (image, shlex.quote(image)))
+
+
 def render_github_actions(*, name: str, target_commit: str, config_hash: str, environment: str, launcher: str,
-                          steps: Sequence[CiStep], actions: Mapping[str, dict], timeout_minutes: int) -> str:
-    """The workflow text: checkout at ``target_commit``, ``qa ci begin``, one step per run, the bundle and its upload.
-    ``timeout_minutes`` is the job's limit, ``job_timeout_minutes`` of the steps."""
+                          steps: Sequence[CiStep], actions: Mapping[str, dict], timeout_minutes: int,
+                          images: Sequence[str]) -> str:
+    """The workflow text: checkout at ``target_commit``, ``qa ci begin``, one pull per image in ``images`` (each
+    ``name@sha256:<digest>``), one step per run, the bundle and its upload. ``timeout_minutes`` is the job's limit,
+    ``job_timeout_minutes`` of the steps."""
+    if isinstance(images, (str, bytes)) or not all(container.is_pinned(image) for image in images):
+        # Never echoed: only a pinned image is known to be an image name and nothing else.
+        raise QaError("container_image_unpinned", "the job pulls an image by digest only: name@sha256:<64 hex digits>")
     template = string.Template((resource_dir("templates") / _TEMPLATE).read_text(encoding="utf-8"))
     qa = "python3 " + _program(launcher)
     return template.substitute(
         name=name, target_commit=target_commit, timeout_minutes=int(timeout_minutes), checkout=_uses(actions["checkout"]),
         upload_artifact=_uses(actions["upload-artifact"]),
         begin="%s ci begin --config-hash %s" % (qa, shlex.quote(config_hash)),
+        pulls="".join(_render_pull(image) for image in dict.fromkeys(images)),
         steps="".join(_render_step(step, environment, launcher) for step in steps),
         bundle="%s report bundle --output %s" % (qa, _BUNDLE))

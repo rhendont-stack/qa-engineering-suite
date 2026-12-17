@@ -19,8 +19,10 @@
         "type": "object",
         "properties": {
           "execution": {"type": "string"},
-          "reason": {"enum": ["unknown_execution", "not_executed", "container_run", "dirty_tree", "activity_not_confined",
-                              "not_covered", "environment_variables", "redacted"]}
+          "reason": {"description": "container_run is what generators before milestone 5b gave every container run; they now give engine_not_on_runner or request_not_reproducible, or re-run it. suite_script is a run of the suite's own static script (qa script run), whose argv names the recording machine's interpreter and skill copy.",
+                     "enum": ["unknown_execution", "not_executed", "container_run", "engine_not_on_runner", "dirty_tree",
+                              "activity_not_confined", "not_covered", "environment_variables", "redacted", "request_not_reproducible",
+                              "suite_script"]}
         },
         "required": ["execution", "reason"],
         "additionalProperties": false

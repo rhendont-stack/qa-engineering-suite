@@ -166,3 +166,12 @@ def test_the_output_and_the_help_say_the_file_is_untracked_and_temporary(tmp_pat
     assert code == 0 and "untracked" in summary["note"] and "must not be committed" in summary["note"] and "deleted" in summary["note"]
     help_text = " ".join(subprocess.run([sys.executable, "-I", str(TOOL), "--help"], capture_output=True, text=True).stdout.split())
     assert "untracked, must not be committed" in help_text and "deleted" in help_text and "--force" in help_text
+
+
+def test_ci_module_is_known(tmp_path):
+    code, summary, _ = mutate(tmp_path, "--modules", "ci")
+    assert code == 0 and summary["ok"] is True and summary["modules"] == ["ci"]
+    cfg = config_of(tmp_path)
+    assert cfg["only_mutate"] == ["src/qa/ci.py"] and cfg["pytest_add_cli_args_test_selection"] == ["tests/unit/test_ci.py"]
+    assert (REPO / "shared" / "kernel" / "qa" / "ci.py").is_file() and (REPO / "tests" / "unit" / "test_ci.py").is_file()
+    assert "ci" not in mutate(tmp_path / "default")[1]["modules"], "the default stays the six measurable modules"

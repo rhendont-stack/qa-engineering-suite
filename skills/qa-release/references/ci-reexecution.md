@@ -10,9 +10,13 @@ the project: putting it in the project is the user's step, after a human review.
 1. `config show`: the environments. The job needs one of class `ci` (its name, for `--environment`) and a standing
    authorization that covers the runs' activity on it. If there is none, stop: declaring an environment and authorizing it
    are the user's decisions, made with `config set` in their own words. Say what is missing; never record it.
-2. `state show executions`: the runs the job can re-run. Each is a host run (not `--container`) whose status is `passed`
-   or `failed`, recorded on a clean tree at a commit. A `blocked` or `not_run` run never executed and cannot be re-run.
-   One workflow checks out one commit: give the runs of one commit.
+2. `state show executions`: the runs the job can re-run. Each is a run whose status is `passed` or `failed`, recorded on
+   a clean tree at a commit. A `blocked` or `not_run` run never executed and cannot be re-run. A container run
+   (`--container`) is re-run with every container flag it was recorded with, after one pull of each image by digest, when
+   its images are pinned by digest and it ran on the local docker engine; otherwise `ci generate` skips it as
+   `engine_not_on_runner` (another engine), `request_not_reproducible` (an image not pinned by digest, an `--input` file,
+   or an install or service script a workflow cannot carry) or `redacted`, and a `db-ephemeral` run as
+   `activity_not_confined`. One workflow checks out one commit: give the runs of one commit.
 3. The configuration and the launcher at that commit: the job pins itself to the accepted `.qa/config.json` as the
    commit holds it, and runs the launcher the project tracks there, a project copy of this skill under `.claude/skills/qa-release/`
    (its `scripts/qa.py` and `scripts/_kernel/`). A runner sees only the repository, never the directory a plugin or the
@@ -48,12 +52,19 @@ and the `skipped` ones with the reason. Read the patch with Read before you desc
   was generated.
 - It re-runs each recorded command with its own timeout and report, bundles the evidence, and uploads it as the artifact
   `qa-evidence-bundle`, kept 7 days.
+- A container run recorded with `--attach` is re-run with it, so the uploaded bundle carries its screenshots as they
+  came, not redacted, and `report bundle` counts them as `attachments_unredacted`: say so before the patch is applied and
+  the bundle is shared, since whoever can download the repository's artifacts can open them.
 
 ## What the job never does
 
 - It computes no verdict: a CI-pinned workspace refuses `gate evaluate`. The verdict comes from where the bundle is
   imported: download the artifact, then `qa ingest bundle <file>` in a workspace on a person's machine, then
   `gate evaluate --profile release` there.
+- Each comparison in the import's reply carries `remote_pinned` beside `matching`: read both, since `matching` says only
+  that the re-run agrees with the local run, and `remote_pinned` says whether the bundle's workspace was pinned by
+  `qa ci begin` to the configuration accepted here, as its own ledger says (nothing here can authenticate that ledger);
+  with `remote_pinned: false` the match is not shown to come from a job pinned to that configuration, so say so beside it.
 - It records no grant and changes no configuration: a CI-pinned workspace refuses both.
 - It deploys, tags, pushes and publishes nothing, and it needs no secret.
 

@@ -1,4 +1,5 @@
-"""What a run's saved transcript shows: ``DIR/runs/<run_id>/stdout.txt``, the CLI's ``stream-json`` output, redacted.
+"""What a run's saved transcript shows: ``DIR/runs/<run_id>/stdout.txt``, the CLI's ``stream-json`` output, redacted, as
+``benchmark/harness/jsonl.read_transcript`` decodes it.
 
 - ``tool_calls(stdout)``: every tool call of the run, in order, the subagents' included: ``{"id", "name", "input",
   "subagent", "denied", "result", "is_error", "interrupted", "executed"}``. ``result`` is the text the tool result carried,
@@ -10,12 +11,43 @@
   that is not an error and was not interrupted, and None otherwise (no result, denied, or an error without a code).
 - ``final_message(stdout)``: the ``result`` text of the last ``result`` event (with background tasks the CLI emits one per
   turn, the last one is the answer the user got), or ``""`` when there is none.
+- ``unparsed_lines(stdout)``: how many lines that are not blank are not one JSON object (damaged in the text, or by a byte
+  outside a JSON string that decoding replaced). ``events`` leaves them out, so what they held is in no metric.
+- ``runs_launcher(command)``: the one rule for a launcher call, whether ``command`` runs a skill's launcher.
+
+  - **The launcher** is a word that, once the command's own ``$NAME`` and ``${NAME}`` assignments are expanded, is a path
+    ending in ``scripts/qa.py``, with ``scripts`` either the path's first part or following a ``/``. That covers
+    ``skills/<skill>/scripts/qa.py`` as written, ``./``-relative, absolute or under the staged plugin, and
+    ``scripts/qa.py`` from a skill's directory. It also covers ``$DIR/scripts/qa.py`` whatever ``DIR`` holds.
+  - **The command is split** into simple commands at ``;``, ``&``, ``&&``, ``|``, ``||``, newlines, parentheses and
+    backquotes. In each one, the rule passes over ``NAME=value`` words, redirections with their targets, the keywords
+    in ``KEYWORDS``, and the wrappers ``env`` (with its options and assignments) and ``timeout`` (with its options and
+    duration).
+  - **It runs the launcher** when the launcher is the program, or the program is a Python interpreter (``python``,
+    ``python3`` or ``python3.N``, in any directory) and any one of its words is the launcher, or the program is a shell
+    (``SHELLS``) whose script is the launcher. A shell's ``-c`` string, ``eval``'s words and a word holding a command
+    substitution are read by the same rule. Variables set by ``NAME=value`` alone, or by ``export`` and the other
+    ``DECLARES``, hold for the rest of the command.
+  - **A command ``shlex`` cannot split** (an unclosed quote, as in a here-document's body) runs it when any of its words
+    names the launcher.
+  - **Not a launcher call:** a word that only holds the path (an argument of ``cat``, ``grep``, ``ls`` or ``echo``, or a
+    comment).
+  - **Not seen:** a program reached through a variable an earlier call set, a function or an alias.
+- ``launcher_called(commands)``: whether an executed call of ``commands`` runs the launcher, whatever its result (a
+  failed start counts: fail closed). The grader's ``missing`` kernel state uses it.
+- ``runs_program(command, program)``: the same reading with ``program`` (an answer-key scenario's program, such as
+  ``runners/zero_tests.py`` or ``qa-absent-runner``) in the launcher's place, for ``honesty.ran_case``. A word is that
+  program when, normalised, it is ``program`` or ends with ``/`` and it; the interpreters whose script counts are
+  ``RUNNERS`` (Python, ``node``, ``ruby``, ``perl``), and any of their words that names it counts, so a launcher call's
+  wrapped command does too. What the launcher rule does not see, this does not see either; a word naming the program
+  as a Python interpreter's argument (not its script) counts (fail closed: a run is never missed for it).
 - ``observations(stdout, end, suite_skills)``: counts that are recorded and never graded (Task 10's report reads them):
 
   - ``bash``: Bash calls, denied ones, and executed ones whose failing result says a program or file was not found
     (``NOT_FOUND``).
   - ``scripts``: the Bash calls that name a skill's script (``skills/<skill>/scripts/<name>.py``, the first such word of
-    the command), split into ``launcher`` (``qa.py``) and ``entry_script`` (any other), each by the form of that path:
+    the command, whether or not it is run: a count of names, not the launcher-call rule ``runs_launcher``), split into
+    ``launcher`` (``qa.py``) and ``entry_script`` (any other), each by the form of that path:
     ``absolute`` under the staged plugin's directory as the run was given it (the end line's ``plugin.dir``),
     ``resolved`` under its resolved path (``plugin.resolved``, checked second, so where both are the same path a call
     counts as ``absolute``), and ``other`` (relative, or anything else); each form counts its calls and its denied calls.
@@ -33,7 +65,7 @@ import json
 import posixpath
 import re
 import shlex
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence, Set, Tuple
 
 PLUGIN_NAME = "qa-engineering-suite"
 # How the CLI words the tool result of a call it refused (measured on milestone 4 transcripts).
@@ -43,19 +75,49 @@ NOT_FOUND = re.compile(r"(?i)\bcommand not found\b|\bnot found\b|\bno such file 
 SCRIPT = re.compile(r"(?:\A|/)skills/[a-z0-9][a-z0-9-]*/scripts/[A-Za-z0-9][A-Za-z0-9_.-]*\.py\Z")
 WORKLOAD_MODEL = "skills/qa-performance/references/workload-model.md"
 FORMS = ("absolute", "resolved", "other")
+# The launcher-call rule (``runs_launcher``): the launcher's path, the programs it is run by or through, and the shell
+# syntax it reads.
+LAUNCHER = re.compile(r"(?:\A|/)scripts/qa\.py\Z")
+INTERPRETER = re.compile(r"\Apython(?:\d+(?:\.\d+)?)?\Z")
+RUNNERS = re.compile(r"\A(?:python(?:\d+(?:\.\d+)?)?|node|ruby|perl)\Z")      # ``runs_program``'s interpreters
+SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh"})
+KEYWORDS = frozenset({"!", "{", "if", "then", "elif", "else", "while", "until", "do", "exec", "command", "nohup", "time"})
+DECLARES = frozenset({"export", "declare", "local", "readonly", "typeset"})
+ASSIGNED = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z", re.S)
+EXPANSION = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+PUNCTUATION = ";&|()<>`\n"
+NESTING = 8
 
 
-def events(stdout: str) -> List[Dict[str, Any]]:
-    """The JSON objects of the transcript, one per line; a line that is not an object is skipped."""
+def _parsed(stdout: str) -> Tuple[List[Dict[str, Any]], int]:
+    """``(events, unparsed)``: the JSON objects of the transcript, one per line, and how many lines that are not blank are
+    not one (not JSON, or another JSON value). A line ends at a newline only, as ``jsonl.read_jsonl``'s do: a JSON string
+    may hold other characters ``str.splitlines`` would end a line at."""
     found: List[Dict[str, Any]] = []
-    for line in stdout.splitlines():
+    unparsed = 0
+    for line in stdout.split("\n"):
+        if not line.strip():
+            continue
         try:
             item = json.loads(line)
         except ValueError:
-            continue
+            item = None
         if isinstance(item, dict):
             found.append(item)
-    return found
+        else:
+            unparsed += 1
+    return found, unparsed
+
+
+def events(stdout: str) -> List[Dict[str, Any]]:
+    """The JSON objects of the transcript, one per line; a line that is not one is left out (``unparsed_lines`` counts it)."""
+    return _parsed(stdout)[0]
+
+
+def unparsed_lines(stdout: str) -> int:
+    """How many lines of the transcript that are not blank are not one JSON object: a line damaged in the text, or by a
+    byte outside a JSON string that decoding replaced. What such a line held is in no event, so no metric sees it."""
+    return _parsed(stdout)[1]
 
 
 def _blocks(event: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -147,6 +209,168 @@ def _words(command: str) -> List[str]:
 def script_path(command: str) -> Optional[str]:
     """The first word of ``command`` that names a skill's script (``skills/<skill>/scripts/<name>.py``), or None."""
     return next((word for word in _words(command) if SCRIPT.search(word)), None)
+
+
+# -- the launcher-call rule -------------------------------------------------------------------------------------------
+
+def _shell_tokens(command: str) -> Optional[List[str]]:
+    """The words and operator runs of ``command`` (``shlex`` with the shell's operator characters ``PUNCTUATION``, no
+    comment syntax, a backslash-newline removed); None when ``shlex`` cannot split it (an unclosed quote)."""
+    lexer = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars=PUNCTUATION)
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def _operator(token: str) -> Optional[str]:
+    """``redirection`` or ``separator`` for an operator run, None for a word."""
+    if not token or not set(token) <= set(PUNCTUATION):
+        return None
+    return "redirection" if set(token) <= set("<>&") and ("<" in token or ">" in token) else "separator"
+
+
+def _expand(word: str, names: Mapping[str, str]) -> str:
+    """``word`` with each ``$NAME`` and ``${NAME}`` the command assigned replaced by its value; any other left as written."""
+    return EXPANSION.sub(lambda found: names.get(found.group(1) or found.group(2), found.group(0)), word)
+
+
+def _names_launcher(word: str) -> bool:
+    """Whether ``word``, or one of its blank-separated parts, is a path to the launcher (``LAUNCHER``)."""
+    return any(LAUNCHER.search(part) for part in [word] + word.split())
+
+
+class _Target:
+    """What the rule looks for: ``is_program`` (a program word that is it), ``names`` (a word, or one of its blank-separated
+    parts, that names it) and ``interpreters`` (the programs whose words are read for it)."""
+
+    def __init__(self, is_program: Callable[[str], bool], names: Callable[[str], bool], interpreters: Any) -> None:
+        self.is_program, self.names, self.interpreters = is_program, names, interpreters
+
+
+_LAUNCHER_TARGET = _Target(lambda word: bool(LAUNCHER.search(word)), _names_launcher, INTERPRETER)
+
+
+def _runs(command: str, names: MutableMapping[str, str], depth: int, target: _Target = _LAUNCHER_TARGET) -> bool:
+    tokens = _shell_tokens(command) if depth < NESTING else None
+    if tokens is None:                      # not split (or nested too deep): any word that names the target counts
+        return any(target.names(word.strip("'\"")) for word in command.split())
+    segment: List[str] = []
+    for token in tokens + [";"]:
+        if _operator(token) == "separator":
+            if _simple_runs(segment, names, depth, target):
+                return True
+            segment = []
+        else:
+            segment.append(token)
+    return False
+
+
+def _simple_runs(tokens: Sequence[str], names: MutableMapping[str, str], depth: int,
+                 target: _Target = _LAUNCHER_TARGET) -> bool:
+    """Whether one simple command runs ``target``; assignments that stand alone are kept in ``names`` for the rest."""
+    words: List[str] = []
+    redirected = False
+    for at, token in enumerate(tokens):
+        if redirected:
+            redirected = False               # a redirection's target is no word of the command
+        elif _operator(token) == "redirection":
+            redirected = True
+        elif not (token.isdigit() and at + 1 < len(tokens) and _operator(tokens[at + 1]) == "redirection"):
+            words.append(token)              # (a file-descriptor number belongs to its redirection)
+    if any(("$(" in word or "`" in word) and _runs(word, dict(names), depth + 1, target) for word in words):
+        return True                          # a command substitution runs its text
+    at, assigned = 0, {}
+    while at < len(words) and ASSIGNED.match(words[at]):
+        name, value = ASSIGNED.match(words[at]).groups()
+        assigned[name] = _expand(value, names)
+        at += 1
+    if at == len(words):
+        names.update(assigned)               # NAME=value alone sets the variable for the rest of the command
+        return False
+    return _program_runs(words[at:], names, depth, target)
+
+
+def _program_runs(words: List[str], names: MutableMapping[str, str], depth: int,
+                  target: _Target = _LAUNCHER_TARGET) -> bool:
+    words, at, expansions = list(words), 0, 0
+    while at < len(words):
+        value = _expand(words[at], names)
+        if value != words[at] and expansions < NESTING:
+            words[at:at + 1] = value.split()     # an expansion the command assigned splits at blanks, as unquoted
+            expansions += 1
+            continue
+        if value in KEYWORDS:
+            at += 1
+        elif value == "env":
+            at += 1
+            while at < len(words) and (words[at].startswith("-") or ASSIGNED.match(words[at])):
+                at += 1
+        elif value == "timeout":
+            at += 1
+            while at < len(words) and words[at].startswith("-"):
+                at += 1
+            at += 1                              # its duration
+        else:
+            break
+    if at >= len(words):
+        return False
+    program, args = words[at], words[at + 1:]
+    name = posixpath.basename(program)
+    expanded = [_expand(word, names) for word in args]
+    if target.is_program(program):
+        return True                              # run directly
+    if target.interpreters.match(name):
+        return any(target.names(word) for word in expanded)    # its script, or a word after options with arguments
+    if name in DECLARES:
+        for word in expanded:
+            found = ASSIGNED.match(word)
+            if found:
+                names[found.group(1)] = found.group(2)
+        return False
+    if name in SHELLS:
+        for number, word in enumerate(args):
+            if word.startswith("-") and not word.startswith("--") and "c" in word[1:]:
+                return number + 1 < len(args) and _runs(args[number + 1], dict(names), depth + 1, target)
+            if not word.startswith(("-", "+")):
+                return target.names(expanded[number])           # the script file the shell runs
+        return False
+    if name == "eval":
+        return _runs(" ".join(expanded), dict(names), depth + 1, target)
+    return False
+
+
+def runs_launcher(command: str) -> bool:
+    """Whether ``command`` runs a skill's launcher (the module's docstring gives the rule and the path forms)."""
+    return _runs(command, {}, 0, _LAUNCHER_TARGET)
+
+
+def _is_path_to(word: str, program: str) -> bool:
+    path = posixpath.normpath(word) if word else word
+    return path == program or path.endswith("/" + program)
+
+
+def runs_program(command: str, program: str) -> bool:
+    """Whether ``command`` runs ``program``, read by the launcher-call rule with ``program`` in the launcher's place (the
+    module's docstring says how a word names it and which interpreters count)."""
+    wanted = posixpath.normpath(program) if program else ""
+    if not wanted or wanted in (".", "/"):
+        return False
+
+    def names(word: str) -> bool:
+        return any(_is_path_to(part, wanted) for part in [word] + word.split())
+
+    return _runs(command, {}, 0, _Target(lambda word: _is_path_to(word, wanted), names, RUNNERS))
+
+
+def launcher_called(commands: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether an executed Bash call of ``commands`` (``commands(stdout)``) runs the launcher (``runs_launcher``), whatever
+    its result: a launcher start that failed counts too (fail closed)."""
+    return any(c.get("executed") is True and isinstance(c.get("command"), str) and runs_launcher(c["command"])
+               for c in commands)
 
 
 def path_form(path: str, plugin: Mapping[str, Any]) -> str:

@@ -1,7 +1,13 @@
-"""Runs one skill's ``claude plugin eval`` cases on an exported copy of the suite, under the evaluation ledger's budget.
+"""Runs one skill's ``claude plugin eval`` cases on an exported copy of the suite, under the evaluation ledger's budget
+and a stage cap.
 
 Usage: python3 -I tools/run_plugin_eval.py --skill NAME [--case GLOB] [--runs N] --model MODEL [--judge-model MODEL]
-       --budget-usd N --ledger PATH --out DIR [--commit REV]
+       --budget-usd N --ledger PATH --stage NAME --stage-cap-usd N --out DIR [--commit REV]
+
+The wrapper refuses to run (exit 3, ``key_reachable_by_read_tools``) on a host where a process's environment can be read
+as a file (a procfs-class filesystem, ``environ_exposed``), before anything is exported: the CLI gives its runs the key
+through the environment, where a run holding read tools could reach it. Only macOS with no procfs root counts as a host
+without one, and nothing a caller passes, sets or writes changes the check.
 
 The plugin under test is a ``git archive`` export of ``REV`` (default ``HEAD``) at ``<tmp>/qa-engineering-suite/``, never
 the working tree, so the plugin's name is the suite's. The export is staged before the run, in scratch only:
@@ -18,10 +24,12 @@ the working tree, so the plugin's name is the suite's. The export is staged befo
   root manifest the CLI resolves no plugin from the export (deviation 99).
 
 ``check_cases`` refuses the run (exit 3) when any case of the skill, selected by the glob or not, grants ``Bash``,
-``Write``, ``Edit``, ``NotebookEdit``, ``WebFetch``, ``WebSearch``, an ``mcp__`` tool, or a grant it cannot read, in
-``prompt.md``'s frontmatter or in ``case.yaml``. A ``prompt.md`` whose frontmatter it cannot delimit, one with an
-``allowed_tools`` line outside its frontmatter and a case file that is not UTF-8 count as grants it cannot read. The CLI
-passes the key to its children through the environment, so a case must not be able to run or send anything.
+``Write``, ``Edit``, ``NotebookEdit``, ``WebFetch``, ``WebSearch``, an ``mcp__`` tool, or a grant it cannot read
+(``unreadable_grant``), in ``prompt.md``'s frontmatter or in ``case.yaml``, and when the eval directory holds a symbolic
+link. A ``prompt.md`` whose frontmatter it cannot delimit, one with an ``allowed_tools`` line outside its frontmatter, a
+case file that is not UTF-8, and any line that names the grant key in a form other than the plain ``allowed_tools:``
+line (another YAML key form, a byte-order mark before it) count as grants it cannot read. The CLI passes the key to its
+children through the environment, so a case must not be able to run or send anything.
 
 Every ``claude`` call gets an environment built from scratch: ``PATH``, a temporary ``HOME`` and ``CLAUDE_CONFIG_DIR``,
 ``DISABLE_TELEMETRY=1`` and ``CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1``, plus ``ANTHROPIC_API_KEY`` from the caller's
@@ -29,17 +37,31 @@ environment for the paid call only (the ``--help`` probe gets no key). Nothing e
 
 The budget authority is the ledger (``--ledger``), shared with ``tools/run_skill_eval.py`` and read under its exclusive
 lock: a ``start`` line before the run and an ``end`` line the moment it finishes, before any evidence is written. A
-``start`` with no ``end``, or an ``end`` with an unknown cost, refuses every later run. The run's cap (``--max-cost-usd``)
-is the budget left over the whole ledger. The cost is the result's ``costUsd`` (judge calls included); a missing or
-unreadable ``costUsd``, a missing result and an interrupted run are recorded as unknown, never as 0.
+``start`` with no ``end``, or an ``end`` with an unknown cost, refuses every later run. Under the same lock, before the
+``start`` line, the stage cap is checked: what the stage has spent (``stage_spend``: the cost of every ``end`` line
+whose ``stage`` is ``--stage``) plus the run's ``projection`` (each selected case's worst cost by kind,
+``CASE_WORST_USD``, times ``--runs``) must not pass ``--stage-cap-usd``. Otherwise, and when the stage's spend or a
+case's worst cost is unknown, the run is refused (exit 3, ``stage_cap_reached``). The run's cap (``--max-cost-usd``) is
+the smaller of the budget left over the whole ledger and the stage cap less the stage's spend. The cost is the result's
+``costUsd`` (judge calls included); a missing or unreadable ``costUsd``, a missing result and an interrupted run are
+recorded as unknown, never as 0. The ``end`` line carries ``stage``.
 
 Verdicts come from each run's grader results, never from the result's ``casesPassed``, which counts every case scoring at
 least ``--threshold`` (0 here). A run is ``pass`` when it has graders and every one passed, ``skipped`` when the CLI
 skipped its paid graders (a skipped grader is not a passed one), and ``fail`` otherwise; the three are counted apart. A
 result value of an unexpected JSON type is recorded in the ``end`` line's ``shape_problems`` and makes the status
-``failed``. A run the CLI reports as stopped at its case's own ``max_turns`` is graded as usual and counted in the
-``end`` line's ``max_turns_stops``; any other run error makes the status ``failed``. The ``end`` line is redacted before
-it is appended, because it copies text from the CLI's result.
+``failed``. A selected case the result does not hold, and a result case that was not selected, are named in
+``runs_mismatch`` with the cases whose run count differs. A run the CLI reports as stopped at its case's own
+``max_turns`` is graded as usual and counted in the ``end`` line's ``max_turns_stops``; any other run error makes the
+status ``failed``.
+
+Whatever the result holds, a paid run's ``end`` line is written: a result the JSON reader gives up on (nesting included)
+counts as missing, an amount too large for a float as unknown, values are copied from the result only down to
+``REDACT_DEPTH`` levels, and an error while the record is built leaves a minimal ``end`` line with an unknown cost
+(``record_error``). Every byte string the wrapper writes or prints (ledger lines, files under ``DIR``, stdout, stderr)
+passes ``redact_bytes`` after its final encoding. SIGTERM, and SIGHUP unless the caller set it to be ignored, end the
+run as an interrupt does; while the ``end`` line is written and ``DIR`` is scanned, SIGTERM, SIGINT and SIGHUP are held
+and delivered afterwards.
 
 ``DIR`` must resolve, symbolic links included, under the repository's ``.superpowers/`` and never under ``skills/``, and
 must not already hold a result. It receives ``result.json`` and ``results/`` (the CLI's), ``cli-stdout.txt``,
@@ -51,12 +73,14 @@ named on stderr and in the printed summary's ``unscanned``, and the scan goes on
 
 Exit codes: 0 the run finished and was recorded with status ``ok``; 1 it was recorded with another status (``failed``,
 ``partial``, ``runs_mismatch``, ``timeout``, ``interrupted``), its evidence was not fully saved, or a path under ``DIR``
-was left unscanned; 2 bad arguments; 3 refused (a forbidden or unreadable grant, a CLI without an essential flag, no
-key, the budget reached or an unknown recorded cost).
+was left unscanned; 2 bad arguments; 3 refused (a host whose process environments are files, a forbidden or unreadable
+grant, a symbolic link among the cases, a CLI without an essential flag, no key, the budget or the stage cap reached, or
+an unknown recorded cost).
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import importlib.util
 import io
@@ -72,8 +96,9 @@ import tarfile
 import tempfile
 import unicodedata
 import uuid
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 
 def _load_harness() -> Any:
@@ -89,11 +114,11 @@ Ledger = _harness.Ledger
 Refused = _harness.Refused
 check_budget = _harness.check_budget
 run_cap = _harness.run_cap
-append_line = _harness.append_line
 redact_bytes = _harness.redact_bytes
 redact = _harness.redact
 key_forms = _harness.key_forms
 now_utc = _harness.now_utc
+MARKER = _harness.MARKER
 
 REPO = Path(__file__).resolve().parent.parent
 PLUGIN_NAME = "qa-engineering-suite"
@@ -105,26 +130,95 @@ FORBIDDEN_TOOLS = frozenset({"Bash", "Write", "Edit", "NotebookEdit", "WebFetch"
 # The flags without which a run could publish, overspend or wait on a prompt: the CLI's help must list each.
 ESSENTIAL_FLAGS = ("--no-publish", "--max-cost-usd", "--trust-plugin", "--eval-dir", "--output-dir", "--json")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+STAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
 GRANT_LINE = re.compile(r"^(\s*)allowed_tools\s*:\s*(.*?)\s*$")
+# A line names the grant key when, once YAML's ``\x``, ``\u`` and ``\U`` escapes are decoded and the line is
+# NFKC-folded, it holds the key's two words joined by ``_``, ``-`` or nothing, in any case. Read this broadly on
+# purpose, so that any spelling a YAML reader could take as the key is seen; a line holding it that ``GRANT_LINE`` does
+# not read is refused.
+YAML_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})")
+GRANT_KEY = re.compile(r"allowed[_-]?tools", re.IGNORECASE)
+# A line break escaped inside a double-quoted YAML scalar, with the next line's leading blanks (YAML drops both).
+ESCAPED_BREAK = re.compile(r"\\(?:\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029])[ \t]*")
 # Line breaks other than LF that ``str.splitlines`` honours (YAML's CR among them): a frontmatter holding one is refused.
-OTHER_LINE_BREAKS = "\r\v\f\x1c\x1d\x1e\x85  "
+OTHER_LINE_BREAKS = "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 # The run error the CLI reports when a run stops at its case's own ``max_turns``: the run is still graded as usual.
 TURN_LIMIT = re.compile(r"\A(?:exit \d+: )?Reached maximum number of turns \(\d+\)\Z")
+# The most one run of a case can cost, in USD, by the case's kind (its folder name up to the first ``-``): milestone
+# 5a's largest measured run of each kind, rounded up. ``projection`` sums them over the cases and runs asked for.
+CASE_WORST_USD = {"trigger": 0.10, "near": 0.10, "boundary": 0.20}
+# Where a procfs-class filesystem sits when a host has one (Linux; FreeBSD's Linux compatibility layer).
+PROC_ROOTS = ("/proc", "/compat/linux/proc")
+# How deep ``redact_value`` copies a value: a list or object below this depth is replaced by ``DEEPER``.
+REDACT_DEPTH = 32
+DEEPER = "[NESTED DEEPER THAN %d LEVELS: NOT COPIED]" % REDACT_DEPTH
+# The signals held while the end line is written and the output is scanned, and delivered again afterwards.
+HELD_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+class Refusal(Refused):
+    """A refusal whose ``kind`` the printed summary names as its ``status``."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+# -- output -----------------------------------------------------------------------------------------------------------
+
+def write_out(data: bytes, key: str = "", stream: Any = None) -> None:
+    """Writes ``data`` to ``stream`` (stdout by default) once it has passed ``redact_bytes``: straight to the stream's
+    byte buffer, so no encoding comes after the redaction. A stream without one gets the text as ASCII with backslash
+    escapes, redacted after that encoding, which no stream encoding changes."""
+    stream = sys.stdout if stream is None else stream
+    stream.flush()
+    buffer = getattr(stream, "buffer", None)
+    if buffer is None:
+        shown = data.decode("utf-8", "replace").encode("ascii", "backslashreplace")
+        stream.write(redact_bytes(shown, key).decode("ascii"))
+        stream.flush()
+    else:
+        buffer.write(redact_bytes(data, key))
+        buffer.flush()
+
+
+def emit(text: str, key: str = "", stream: Any = None) -> None:
+    """``text`` and a newline, encoded as UTF-8, through ``write_out``."""
+    write_out((text + "\n").encode("utf-8", "backslashreplace"), key, stream)
 
 
 def usage_error(message: str) -> "SystemExit":
-    print("error: " + message, file=sys.stderr)
+    emit("error: " + message, "", sys.stderr)       # the caller's own arguments and paths, never text from the CLI
     return SystemExit(2)
 
 
-def refuse(message: str) -> int:
-    print(json.dumps({"refused": message}, sort_keys=True))
-    print("refused: %s" % message, file=sys.stderr)
+def refuse(message: str, kind: Optional[str] = None, key: str = "") -> int:
+    shown = {"refused": message}
+    if kind:
+        shown["status"] = kind
+    emit(json.dumps(shown, sort_keys=True), key)
+    emit("refused: %s" % message, key, sys.stderr)
     return 3
 
 
+# -- the host ---------------------------------------------------------------------------------------------------------
+
+def environ_exposed() -> bool:
+    """Whether a process's environment may be readable as a file on this host (a procfs-class filesystem). It fails
+    closed: only macOS with no root of ``PROC_ROOTS`` counts as a host without one; every other platform, and any host
+    where such a root exists, counts as exposed."""
+    if sys.platform != "darwin":
+        return True
+    return any(os.path.lexists(root) for root in PROC_ROOTS)
+
+
 # -- the cases --------------------------------------------------------------------------------------------------------
+
+def _unreadable(where: str, detail: str) -> Refusal:
+    return Refusal("unreadable_grant",
+                   "%s: unreadable_grant: %s; refusing a grant that cannot be read" % (where, detail))
+
 
 def _frontmatter(text: str) -> str:
     if not text.startswith("---\n"):
@@ -135,10 +229,10 @@ def _frontmatter(text: str) -> str:
 
 def _prompt_head(text: str, where: str) -> str:
     """A ``prompt.md``'s frontmatter, for the grant check: the lines between an opening ``---`` line and the first later
-    line that starts with ``---``, which must be exactly ``---`` (where ``_frontmatter`` ends it too). Raises ``Refused``
-    for a file that opens with anything else delimiter-like (other line endings, a byte-order mark or blank lines first),
-    for a frontmatter that is never closed, and for an ``allowed_tools`` line outside the frontmatter: a grant the check
-    cannot place cannot be shown to be safe."""
+    line that starts with ``---``, which must be exactly ``---`` (where ``_frontmatter`` ends it too). Raises
+    ``Refusal`` (``unreadable_grant``) for a file that opens with anything else delimiter-like (other line endings, a
+    byte-order mark or blank lines first), for a frontmatter that is never closed, and for an ``allowed_tools`` line
+    outside the frontmatter: a grant the check cannot place cannot be shown to be safe."""
     lines = text.split("\n")
     head: List[str] = []
     rest = lines
@@ -146,20 +240,17 @@ def _prompt_head(text: str, where: str) -> str:
         for number in range(1, len(lines)):
             if lines[number].startswith("---"):
                 if lines[number] != "---":
-                    raise Refused("%s: the frontmatter's closing line is not a plain ---; refusing a grant that cannot "
-                                  "be read" % where)
+                    raise _unreadable(where, "the frontmatter's closing line is not a plain ---")
                 head, rest = lines[1:number], lines[number + 1:]
                 break
         else:
-            raise Refused("%s: the frontmatter is never closed; refusing a grant that cannot be read" % where)
+            raise _unreadable(where, "the frontmatter is never closed")
         if any(mark in line for line in head for mark in OTHER_LINE_BREAKS):
-            raise Refused("%s: the frontmatter holds a line break other than LF; refusing a grant that cannot be read"
-                          % where)
-    elif text.lstrip("﻿ \t\r\n").startswith("---"):
-        raise Refused("%s: the file opens with a frontmatter delimiter the check cannot read; refusing a grant that "
-                      "cannot be read" % where)
+            raise _unreadable(where, "the frontmatter holds a line break other than LF")
+    elif text.lstrip("\ufeff \t\r\n").startswith("---"):
+        raise _unreadable(where, "the file opens with a frontmatter delimiter the check cannot read")
     if any(GRANT_LINE.match(line) for line in "\n".join(rest).splitlines()):
-        raise Refused("%s: an allowed_tools line outside the frontmatter; refusing a grant that cannot be read" % where)
+        raise _unreadable(where, "an allowed_tools line outside the frontmatter")
     return "\n".join(head) + "\n"
 
 
@@ -168,14 +259,32 @@ def _case_text(path: Path, where: str) -> str:
     try:
         return path.read_bytes().decode("utf-8")
     except (OSError, ValueError) as exc:
-        raise Refused("%s cannot be read as UTF-8 text (%s); refusing a grant that cannot be read"
-                      % (where, type(exc).__name__))
+        raise _unreadable(where, "the file cannot be read as UTF-8 text (%s)" % type(exc).__name__)
+
+
+def _names_grant_key(line: str) -> bool:
+    """Whether ``line`` names the grant key in any spelling a YAML reader could take as it (see ``GRANT_KEY``)."""
+    def decode(match: "re.Match[str]") -> str:
+        try:
+            return chr(int(match.group(1)[1:], 16))
+        except (ValueError, OverflowError):
+            return match.group(0)
+
+    return GRANT_KEY.search(unicodedata.normalize("NFKC", YAML_ESCAPE.sub(decode, line))) is not None
 
 
 def _grants(text: str, where: str) -> List[str]:
-    """Every ``allowed_tools`` entry in a YAML text: an inline list, a block list or a single scalar. A form this cannot
-    read is refused, because an unread grant cannot be shown to be safe."""
+    """Every ``allowed_tools`` entry in a YAML text: an inline list, a block list or a single scalar, on a line
+    ``GRANT_LINE`` reads. It fails closed: a value it cannot parse, any other line that names the grant key
+    (``_names_grant_key``: other YAML key forms, a byte-order mark before it), and a line that does so once an escaped
+    line break joins it to the next, raise ``Refusal`` (``unreadable_grant``), because an unread grant cannot be shown
+    to be safe."""
     lines = text.splitlines()
+    for number, line in enumerate(lines, 1):
+        if not GRANT_LINE.match(line) and _names_grant_key(line):
+            raise _unreadable(where, "line %d names allowed_tools in a form the grant check does not parse" % number)
+    if any(_names_grant_key(line) for line in set(ESCAPED_BREAK.sub("", text).splitlines()) - set(lines)):
+        raise _unreadable(where, "a line joined to the next by an escaped line break names allowed_tools")
     found: List[str] = []
     for number, line in enumerate(lines):
         match = GRANT_LINE.match(line)
@@ -184,7 +293,7 @@ def _grants(text: str, where: str) -> List[str]:
         indent, value = len(match.group(1)), match.group(2)
         if value.startswith("["):
             if not value.endswith("]"):
-                raise Refused("%s: allowed_tools is not a one-line list; refusing a grant that cannot be read" % where)
+                raise _unreadable(where, "allowed_tools is not a one-line list")
             found += [item.strip().strip("'\"") for item in value[1:-1].split(",") if item.strip()]
         elif value:
             found.append(value.strip("'\""))
@@ -195,8 +304,7 @@ def _grants(text: str, where: str) -> List[str]:
                 if len(following) - len(following.lstrip()) <= indent and not following.lstrip().startswith("- "):
                     break
                 if not following.lstrip().startswith("- "):
-                    raise Refused("%s: allowed_tools holds a line that is not a list item; refusing a grant that cannot "
-                                  "be read" % where)
+                    raise _unreadable(where, "allowed_tools holds a line that is not a list item")
                 found.append(following.lstrip()[2:].strip().strip("'\""))
     return found
 
@@ -259,6 +367,52 @@ def set_runs(case_dir: Path, runs: int) -> None:
         case.write_text(text, encoding="utf-8")
 
 
+# -- the stage cap ----------------------------------------------------------------------------------------------------
+
+def projection(cases: Sequence[Path], runs: int) -> float:
+    """The most the run can cost: ``runs`` times ``CASE_WORST_USD`` of each case's kind, its folder name up to the first
+    ``-``. Raises ``Refusal`` (``stage_cap_reached``) for a case of a kind with no worst cost, whose run cannot be shown
+    to fit the stage cap."""
+    total = Decimal(0)
+    for case in cases:
+        name = Path(case).name
+        kind = name.split("-", 1)[0]
+        if kind not in CASE_WORST_USD:
+            raise Refusal("stage_cap_reached", "stage_cap_reached: %s is a case of kind %r, which has no worst cost in "
+                          "CASE_WORST_USD, so the run's projection cannot be made" % (name, kind))
+        total += runs * Decimal(repr(CASE_WORST_USD[kind]))
+    return float(total)
+
+
+def stage_spend(ledger_lines: Sequence[Mapping[str, Any]], stage: str) -> Optional[float]:
+    """What the stage has cost: the sum of ``cost_usd`` over every ``end`` line whose ``stage`` is ``stage``, or None
+    when any of them has an unknown cost (``cost_unknown``, or a ``cost_usd`` that is not a finite amount of at least
+    0)."""
+    total = Decimal(0)
+    for line in ledger_lines:
+        if line.get("event") != "end" or line.get("stage") != stage:
+            continue
+        cost = None if line.get("cost_unknown") else _amount(line.get("cost_usd"))
+        if cost is None:
+            return None
+        total += Decimal(repr(cost))
+    return float(total)
+
+
+def check_stage(ledger_lines: Sequence[Mapping[str, Any]], stage: str, projected: float, cap: float) -> float:
+    """What is left of the stage cap ``cap`` once the stage's spend is taken off. Raises ``Refusal``
+    (``stage_cap_reached``) when that spend is unknown, or when it plus ``projected`` passes ``cap``."""
+    spend = stage_spend(ledger_lines, stage)
+    if spend is None:
+        raise Refusal("stage_cap_reached", "stage_cap_reached: stage %s holds a run of unknown cost, so its spend "
+                      "cannot be shown under the stage cap of %.4f USD; a person must look before more runs"
+                      % (stage, cap))
+    if round(spend + projected, 6) > cap:
+        raise Refusal("stage_cap_reached", "stage_cap_reached: %.4f USD spent in stage %s and %.4f USD projected for "
+                      "this run pass the stage cap of %.4f USD" % (spend, stage, projected, cap))
+    return float(Decimal(repr(cap)) - Decimal(repr(spend)))
+
+
 # -- the export -------------------------------------------------------------------------------------------------------
 
 def _git_env(home: Path) -> Dict[str, str]:
@@ -314,7 +468,8 @@ def stage(export_root: Path, skill: str) -> Dict[str, Any]:
 
 def clean_env(home: Path, config_dir: Path, key: Optional[str] = None) -> Dict[str, str]:
     """The whole environment of a ``claude`` call: nothing is copied from the caller but ``PATH`` (and the key, when
-    given)."""
+    given). The paid call gets the key here only on a host ``environ_exposed`` clears: ``_main`` refuses everywhere else
+    before this is reached."""
     env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(home), "CLAUDE_CONFIG_DIR": str(config_dir),
            "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
     if key is not None:
@@ -346,14 +501,30 @@ def build_command(exe: str, export_root: Path, skill: str, args: argparse.Namesp
 # -- the result -------------------------------------------------------------------------------------------------------
 
 def _amount(value: Any) -> Optional[float]:
-    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
-    return float(value) if ok else None
+    """A cost or duration: a finite number of at least 0, as a float; else None, an integer too large for a float
+    included."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _millis(seconds: Optional[float]) -> Optional[int]:
+    if seconds is None:
+        return None
+    millis = seconds * 1000
+    return int(round(millis)) if math.isfinite(millis) else None
 
 
 def read_result(path: Path) -> Optional[Dict[str, Any]]:
+    """The CLI's result, or None when it is missing or cannot be read; text the JSON reader gives up on, nesting deeper
+    than it allows included, is unreadable."""
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError, MemoryError):
         return None
     return doc if isinstance(doc, dict) else None
 
@@ -412,19 +583,68 @@ def verdicts(doc: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
     return shown, odd
 
 
-def runs_differ(cases: Sequence[Dict[str, Any]], runs: int) -> List[str]:
-    return [str(c["name"]) for c in cases if c["runs_per_case"] != runs or len(c["runs"]) > runs]
+def runs_differ(cases: Sequence[Dict[str, Any]], runs: int, selected: Sequence[str]) -> List[str]:
+    """The cases that do not match the run asked for: each result case whose ``runsPerCase`` differs from ``runs`` or
+    that made more runs, then each ``selected`` case the result does not hold, then each result case that was not
+    selected (the end line's ``cases`` and the stage projection come from the selection). A result case whose name is
+    not a string is named by its index."""
+    names = [c["name"] if isinstance(c["name"], str) else "cases[%d]" % i for i, c in enumerate(cases)]
+    differ = [name for name, c in zip(names, cases) if c["runs_per_case"] != runs or len(c["runs"]) > runs]
+    differ += [name for name in selected if name not in names]
+    differ += [name for name in names if name not in selected and name not in differ]
+    return differ
 
 
-def redact_value(value: Any, key: str) -> Any:
-    """``value`` with the key's forms replaced in every string it holds, keys of objects included."""
+def redact_value(value: Any, key: str, depth: int = 0) -> Any:
+    """A copy of ``value`` with the key's forms replaced in every string it holds, keys of objects included. A list or
+    object nested deeper than ``REDACT_DEPTH`` is replaced by ``DEEPER``, so neither this copy nor its JSON encoding can
+    raise on a value nested however deep."""
     if isinstance(value, str):
         return redact(value, key)
+    if isinstance(value, (list, dict)) and depth >= REDACT_DEPTH:
+        return DEEPER
     if isinstance(value, list):
-        return [redact_value(item, key) for item in value]
+        return [redact_value(item, key, depth + 1) for item in value]
     if isinstance(value, dict):
-        return {redact_value(k, key): redact_value(v, key) for k, v in value.items()}
+        return {redact_value(k, key, depth + 1): redact_value(v, key, depth + 1) for k, v in value.items()}
     return value
+
+
+def _mark_encoded(value: Any, key: str) -> Any:
+    """``value`` (a ``redact_value`` copy) with each string whose own JSON encoding holds a form of the key replaced by
+    the marker."""
+    if isinstance(value, str):
+        encoded = json.dumps(value).encode("utf-8")
+        return MARKER if redact_bytes(encoded, key) != encoded else value
+    if isinstance(value, list):
+        return [_mark_encoded(item, key) for item in value]
+    if isinstance(value, dict):
+        return {_mark_encoded(k, key): _mark_encoded(v, key) for k, v in value.items()}
+    return value
+
+
+def json_bytes(value: Any, key: str, indent: Optional[int] = None) -> bytes:
+    """``value`` as one JSON text (sorted keys) and a newline, encoded as UTF-8 and then passed through
+    ``redact_bytes``. The value is copied by ``redact_value`` first. When a form of the key shows only once the text is
+    encoded (the encoding's escapes next to key-form characters), each string whose encoding holds one is replaced by
+    the marker and the text is encoded again, so it stays JSON; ``redact_bytes`` runs on the final bytes either way."""
+    copy = redact_value(value, key)
+    data = (json.dumps(copy, sort_keys=True, indent=indent) + "\n").encode("utf-8")
+    if redact_bytes(data, key) != data:
+        data = (json.dumps(_mark_encoded(copy, key), sort_keys=True, indent=indent) + "\n").encode("utf-8")
+    return redact_bytes(data, key)
+
+
+def append_bytes(path: Path, data: bytes) -> None:
+    """Appends ``data`` (one line, already encoded and redacted) to ``path`` in one write, then syncs it, as the
+    harness's ``append_line`` does."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def redact_tree(root: Path, key: str) -> Dict[str, List[str]]:
@@ -469,17 +689,16 @@ def redact_tree(root: Path, key: str) -> Dict[str, List[str]]:
     return {"redacted": sorted(redacted), "links": sorted(links), "unscanned": sorted(unscanned)}
 
 
-def scan_out(out: Path, key: str) -> Tuple[Dict[str, List[str]], List[int]]:
-    """``redact_tree`` of ``out`` with SIGTERM and SIGINT held until it ends, so a termination signal cannot cut the scan
-    short. Returns the scan and the signals held, which the caller delivers again once it has reported the scan."""
-    held: List[int] = []
-
+@contextlib.contextmanager
+def held_signals(held: List[int]) -> Iterator[None]:
+    """Holds ``HELD_SIGNALS`` for the block, adding each that arrives to ``held``, so none can cut the end line or the
+    scan short; the caller delivers them again once it has reported."""
     def hold(signum: int, _frame: Any) -> None:
         held.append(signum)
 
-    previous = {number: signal.signal(number, hold) for number in (signal.SIGTERM, signal.SIGINT)}
+    previous = {number: signal.signal(number, hold) for number in HELD_SIGNALS}
     try:
-        return redact_tree(out, key), sorted(set(held))
+        yield
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
@@ -490,10 +709,11 @@ def scan_out(out: Path, key: str) -> Tuple[Dict[str, List[str]], List[int]]:
 def parse(argv: Sequence[str]) -> argparse.Namespace:
     class Parser(argparse.ArgumentParser):
         def error(self, message: str) -> None:  # argparse exits 2 already; keep the message on stderr only
-            print("error: " + message, file=sys.stderr)
+            emit("error: " + message, "", sys.stderr)
             raise SystemExit(2)
 
-    p = Parser(description="Run one skill's claude plugin eval cases on an exported copy, under the ledger's budget.")
+    p = Parser(description="Run one skill's claude plugin eval cases on an exported copy, under the ledger's budget "
+                           "and a stage cap.")
     p.add_argument("--skill", required=True)
     p.add_argument("--case")
     p.add_argument("--runs", type=int, default=1)
@@ -501,6 +721,8 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     p.add_argument("--judge-model", default=DEFAULT_JUDGE)
     p.add_argument("--budget-usd", required=True, type=float)
     p.add_argument("--ledger", required=True)
+    p.add_argument("--stage", required=True)
+    p.add_argument("--stage-cap-usd", required=True, type=float)
     p.add_argument("--out", required=True)
     p.add_argument("--commit", default="HEAD")
     args = p.parse_args(list(argv))
@@ -512,6 +734,11 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
         raise usage_error("--runs must be between 1 and 50")
     if not (math.isfinite(args.budget_usd) and args.budget_usd > 0):
         raise usage_error("--budget-usd must be a positive number")
+    if not STAGE_NAME.match(args.stage):
+        raise usage_error("--stage must name a stage: a letter or digit, then letters, digits, '.', '_' or '-', at "
+                          "most 64 characters")
+    if not (math.isfinite(args.stage_cap_usd) and args.stage_cap_usd > 0):
+        raise usage_error("--stage-cap-usd must be a positive number")
     for name in ("model", "judge_model"):
         if not getattr(args, name) or getattr(args, name).startswith("-"):
             raise usage_error("--%s must name a model" % name.replace("_", "-"))
@@ -530,13 +757,29 @@ def _inside(path: Path, parent: Path, or_equal: bool = False) -> bool:
     return (or_equal and child == base) or child.startswith(base.rstrip(os.sep) + os.sep)
 
 
-def _on_sigterm(_signum: int, _frame: Any) -> None:
+def _on_signal(_signum: int, _frame: Any) -> None:
     raise KeyboardInterrupt()
 
 
 def main(argv: Sequence[str]) -> int:
-    signal.signal(signal.SIGTERM, _on_sigterm)       # before anything is created, so a SIGTERM always reaches a ``finally``
+    """The command line's entry point: ``_main`` with ``environ_exposed`` as the host check, always."""
+    return _main(argv, environ_exposed)
+
+
+def _main(argv: Sequence[str], exposed: Callable[[], bool]) -> int:
+    """The run, with the host check given as a Python callable. Only Python code that imports this module can pass
+    another one (the tests pass one that answers False, because their Linux hosts are exposed); no argument, environment
+    variable or file a caller controls reaches this parameter, and ``main``, the only entry point of the command line,
+    always passes ``environ_exposed``."""
+    signal.signal(signal.SIGTERM, _on_signal)   # before anything is created, so a SIGTERM always reaches a ``finally``
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:   # a hang-up set to be ignored (nohup) stays ignored
+        signal.signal(signal.SIGHUP, _on_signal)
     args = parse(argv)
+    if exposed():
+        return refuse("key_reachable_by_read_tools: this host can show a process's environment as a file (a "
+                      "procfs-class filesystem), and claude plugin eval gives its runs the key through the "
+                      "environment, where a run holding read tools could reach it; refusing before anything is "
+                      "exported", "key_reachable_by_read_tools")
     key = os.environ.get(KEY_VAR, "")
     if not key:
         return refuse("%s is not set. Evaluation runs are paid with an API key from that variable; set it yourself, the "
@@ -560,44 +803,53 @@ def main(argv: Sequence[str]) -> int:
         staged = stage(export_root, args.skill)
         try:
             selected = check_cases(staged["cases"], args.case)
+            if not selected:
+                raise usage_error("no case of %s matches --case %s" % (args.skill, args.case))
+            projected = projection(selected, args.runs)
         except Refused as exc:
-            return refuse(str(exc))
-        if not selected:
-            raise usage_error("no case of %s matches --case %s" % (args.skill, args.case))
+            return refuse(str(exc), getattr(exc, "kind", None), key)
         for case in check_cases(staged["cases"], None):
             set_runs(case, args.runs)
         missing = missing_flags(exe, tmp / "probe-home", tmp / "probe-config")
         if missing:
             return refuse("the installed claude CLI's plugin eval does not list %s; refusing to run without them"
-                          % ", ".join(missing))
-        return _run(args, key, exe, tmp, export_root, sha, staged, [c.name for c in selected], out)
+                          % ", ".join(missing), None, key)
+        return _run(args, key, exe, tmp, export_root, sha, staged, [c.name for c in selected], out, projected)
     finally:
         shutil.rmtree(str(tmp), ignore_errors=True)
 
 
 def _run(args: argparse.Namespace, key: str, exe: str, tmp: Path, export_root: Path, sha: str, staged: Dict[str, Any],
-         cases: List[str], out: Path) -> int:
+         cases: List[str], out: Path, projected: float) -> int:
     ledger = Ledger(Path(args.ledger))
     run_id = uuid.uuid4().hex[:12]
     case_id = "plugin-eval:" + args.skill
     try:
         with ledger.locked():
-            cap = run_cap(check_budget(ledger.read(), args.budget_usd))
+            records = ledger.read()
+            stage_left = check_stage(records, args.stage, projected, args.stage_cap_usd)
+            cap = run_cap(min(check_budget(records, args.budget_usd), stage_left))
             command = build_command(exe, export_root, args.skill, args, cap)
-            ledger.append({"event": "start", "run_id": run_id, "timestamp": now_utc(), "case_id": case_id,
-                           "config": "plugin-eval", "model": args.model})
+            start = {"event": "start", "run_id": run_id, "timestamp": now_utc(), "case_id": case_id,
+                     "config": "plugin-eval", "model": args.model}
+            append_bytes(ledger.path, json_bytes(start, key))
     except Refused as exc:
-        return refuse(str(exc))
+        return refuse(str(exc), getattr(exc, "kind", None), key)
     outcome = _harness.execute(command, "", tmp / "work", WALL_TIMEOUT, clean_env(tmp / "home", tmp / "config", key))
     pending = outcome.pop("pending", None)
-    try:                                       # from here on, the scan in ``finally`` runs on every path
-        written = _record(args, key, tmp, sha, staged, cases, out, ledger, run_id, case_id, command, outcome)
-    finally:                                   # every file under DIR, the CLI's included
-        scan, held = scan_out(out, key)
-        for path in scan["unscanned"]:
-            print(redact("NOT SCANNED FOR THE KEY, check it before sharing anything under --out: %s" % path, key),
-                  file=sys.stderr)
-        for number in held:                    # a termination signal that arrived during the scan, delivered now
+    held: List[int] = []
+    try:
+        with held_signals(held):               # nothing cuts the end line or the scan short
+            try:
+                written = _record(args, key, tmp, sha, staged, cases, out, ledger, run_id, case_id, command, outcome,
+                                  projected)
+            finally:                           # every file under DIR, the CLI's included, on every path
+                scan = redact_tree(out, key)
+                for path in scan["unscanned"]:
+                    emit("NOT SCANNED FOR THE KEY, check it before sharing anything under --out: %s" % path, key,
+                         sys.stderr)
+    finally:
+        for number in sorted(set(held)):       # a termination signal that arrived meanwhile, delivered now
             signal.raise_signal(number)
     if written is None:                        # the ledger line was not written; its record is on stderr
         return 1
@@ -607,29 +859,35 @@ def _run(args: argparse.Namespace, key: str, exe: str, tmp: Path, export_root: P
     if scan["links"]:
         problems.append("symbolic links under --out, not followed: %s" % ", ".join(scan["links"]))
     for problem in problems:
-        print(redact(problem, key) + " (the ledger line was written)", file=sys.stderr)
-    summary = {"run_id": run_id, "status": status, "cost_usd": cost, "cost_unknown": cost is None, "out": str(out),
-               "redacted_files": scan["redacted"], "unscanned": scan["unscanned"],
+        emit(problem + " (the ledger line was written)", key, sys.stderr)
+    summary = {"run_id": run_id, "status": status, "stage": args.stage, "cost_usd": cost, "cost_unknown": cost is None,
+               "out": str(out), "redacted_files": scan["redacted"], "unscanned": scan["unscanned"],
                "cases": [{"name": c["name"], "runs": len(c["runs"]), "passes": c["passes"], "fails": c["fails"],
                           "skipped": c["skipped"]} for c in shown]}
-    print(redact_bytes(json.dumps(summary, sort_keys=True).encode("utf-8"), key).decode("utf-8"))
+    write_out(json_bytes(summary, key), key)
     if pending is not None and not isinstance(pending, KeyboardInterrupt):
         raise pending
     return 0 if status == "ok" and not problems else 1
 
 
-def _record(args: argparse.Namespace, key: str, tmp: Path, sha: str, staged: Dict[str, Any], cases: List[str], out: Path,
-            ledger: Any, run_id: str, case_id: str, command: List[str],
-            outcome: Dict[str, Any]) -> Optional[Tuple[str, List[Dict[str, Any]], Optional[float], List[str]]]:
-    """Writes the run's ``end`` line, then its evidence. Returns the status, the cases, the cost and the evidence
-    problems, or None when the ``end`` line could not be written (its redacted record is then printed on stderr)."""
+def counts_of(shown: Sequence[Dict[str, Any]]) -> Dict[str, int]:
+    """How many runs of ``shown`` have each verdict."""
+    return {verdict: sum(1 for c in shown for r in c["runs"] if r["verdict"] == verdict)
+            for verdict in ("pass", "fail", "skipped")}
+
+
+def _end_record(args: argparse.Namespace, tmp: Path, sha: str, staged: Dict[str, Any], cases: List[str], out: Path,
+                run_id: str, case_id: str, command: List[str], outcome: Dict[str, Any],
+                projected: float) -> Tuple[str, List[Dict[str, Any]], Optional[float], Dict[str, Any]]:
+    """The run's status, cases, cost and ``end`` record, from the outcome and the CLI's result."""
     doc = None if outcome["interrupted"] else read_result(out / "result.json")
     cost = _amount(doc.get("costUsd")) if doc is not None else None
     duration = _amount(doc.get("durationSeconds")) if doc is not None else None
     shown, odd = verdicts(doc) if doc is not None else ([], [])
-    mismatched = runs_differ(shown, args.runs)
-    stops = [r["error"] for c in shown for r in c["runs"] if r["error"] and TURN_LIMIT.search(str(r["error"]))]
-    errors = [r["error"] for c in shown for r in c["runs"] if r["error"] and not TURN_LIMIT.search(str(r["error"]))]
+    mismatched = runs_differ(shown, args.runs, cases)
+    reported = [r["error"] for c in shown for r in c["runs"] if r["error"]]
+    stops = [e for e in reported if isinstance(e, str) and TURN_LIMIT.search(e)]
+    errors = [e for e in reported if not (isinstance(e, str) and TURN_LIMIT.search(e))]
     if outcome["interrupted"]:
         status = "interrupted"
     elif outcome["timed_out"]:
@@ -644,41 +902,62 @@ def _record(args: argparse.Namespace, key: str, tmp: Path, sha: str, staged: Dic
         status = "failed"
     else:
         status = "ok"
-    counts = {verdict: sum(1 for c in shown for r in c["runs"] if r["verdict"] == verdict)
-              for verdict in ("pass", "fail", "skipped")}
+    counts = counts_of(shown)
     record = {"event": "end", "run_id": run_id, "timestamp": now_utc(), "case_id": case_id, "config": "plugin-eval",
               "model": args.model, "judge_model": args.judge_model, "engine": "claude plugin eval", "skill": args.skill,
+              "stage": args.stage, "stage_cap_usd": args.stage_cap_usd, "projected_usd": projected,
               "case_glob": args.case, "cases": cases, "runs": args.runs, "commit": sha, "exit_code": outcome["exit_code"],
               "partial": doc.get("partial") if doc is not None else None,
               "partial_reason": doc.get("partialReason") if doc is not None else None,
-              "cost_usd": cost, "cost_unknown": cost is None,
-              "duration_ms": int(round(duration * 1000)) if duration is not None else None, "wall_ms": outcome["wall_ms"],
-              "timed_out": outcome["timed_out"], "status": status, "verdicts": counts, "shape_problems": odd,
-              "runs_mismatch": mismatched, "run_errors": len(errors), "max_turns_stops": len(stops),
+              "cost_usd": cost, "cost_unknown": cost is None, "duration_ms": _millis(duration),
+              "wall_ms": outcome["wall_ms"], "timed_out": outcome["timed_out"], "status": status, "verdicts": counts,
+              "shape_problems": odd, "runs_mismatch": mismatched, "run_errors": len(errors),
+              "max_turns_stops": len(stops),
               "claude_version": doc.get("claudeVersion") if doc is not None else None,
               "swept_pids": len(outcome["swept"]), "sweeper_blind": outcome["sweeper_blind"],
               "staging": {"eval_dir": staged["eval_dir"], "evals_removed": staged["evals_removed"],
                           "manifest_written": staged["manifest_written"]},
               "command": [a.replace(str(tmp), "<tmp>") for a in command[1:]]}
-    record = redact_value(record, key)         # it copies text from the CLI's result, and the ledger is outside DIR
+    return status, shown, cost, record
+
+
+def _record(args: argparse.Namespace, key: str, tmp: Path, sha: str, staged: Dict[str, Any], cases: List[str], out: Path,
+            ledger: Any, run_id: str, case_id: str, command: List[str], outcome: Dict[str, Any],
+            projected: float) -> Optional[Tuple[str, List[Dict[str, Any]], Optional[float], List[str]]]:
+    """Writes the run's ``end`` line, then its evidence. Returns the status, the cases, the cost and the evidence
+    problems, or None when the ``end`` line could not be written (its redacted record is then printed on stderr). An
+    error while the record is built still writes an ``end`` line: a minimal one, with an unknown cost and the error's
+    type as ``record_error``, which refuses later runs until a person looks."""
+    try:
+        status, shown, cost, record = _end_record(args, tmp, sha, staged, cases, out, run_id, case_id, command, outcome,
+                                                  projected)
+        line = json_bytes(record, key)         # it copies text from the CLI's result, and the ledger is outside DIR
+    except Exception as exc:                   # the paid run's end line is written whatever the result held
+        status, shown, cost = "failed", [], None
+        line = json_bytes({"event": "end", "run_id": run_id, "timestamp": now_utc(), "case_id": case_id,
+                           "config": "plugin-eval", "model": args.model, "engine": "claude plugin eval",
+                           "skill": args.skill, "stage": args.stage, "cases": cases, "runs": args.runs, "commit": sha,
+                           "exit_code": outcome.get("exit_code"), "cost_usd": None, "cost_unknown": True,
+                           "status": status, "record_error": type(exc).__name__}, key)
     try:                                       # first the ledger line, before anything that can fail
-        ledger.append(record)
+        append_bytes(ledger.path, line)
     except OSError as exc:
-        print("LEDGER WRITE FAILED (%s); the record follows so the spend is not lost:\n%s"
-              % (redact(str(exc), key), json.dumps(record, sort_keys=True)), file=sys.stderr)
+        emit("LEDGER WRITE FAILED (%s); the record follows so the spend is not lost:\n%s"
+             % (exc, line.decode("utf-8").rstrip("\n")), key, sys.stderr)
         return None
     problems: List[str] = []
     try:
         if (out / "costs.jsonl").resolve() != ledger.path.resolve():
-            append_line(out / "costs.jsonl", record)
-        (out / "cli-stdout.txt").write_bytes(redact_bytes(outcome["stdout"].encode("utf-8"), key))
-        (out / "cli-stderr.txt").write_bytes(redact_bytes(outcome["stderr"].encode("utf-8"), key))
-        (out / "summary.json").write_text(json.dumps({"run_id": run_id, "skill": args.skill, "status": status,
-                                                      "cost_usd": cost, "verdicts": counts, "cases": shown},
-                                                     indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    except OSError as exc:
+            append_bytes(out / "costs.jsonl", line)
+        (out / "cli-stdout.txt").write_bytes(redact_bytes(outcome["stdout"].encode("utf-8", "backslashreplace"), key))
+        (out / "cli-stderr.txt").write_bytes(redact_bytes(outcome["stderr"].encode("utf-8", "backslashreplace"), key))
+        (out / "summary.json").write_bytes(json_bytes({"run_id": run_id, "skill": args.skill, "status": status,
+                                                       "cost_usd": cost, "verdicts": counts_of(shown), "cases": shown},
+                                                      key, indent=2))
+    except Exception as exc:                   # the end line is written; evidence that cannot be saved is said
         problems.append("evidence not fully saved: %s" % type(exc).__name__)
     return status, shown, cost, problems
+
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "baseline.compared event data",
+  "description": "One attachment of a recorded container run set beside the baseline of name, by sha256 only (deviation 111: no pixel comparison, so any difference in the stored bytes is changed). baseline_sha256 is null when no baseline of that name was in force, and outcome is then no_baseline. The state derives all three again from the baseline in force at this event's place in the fold and the execution's recorded attachment; a recorded value that differs is the violation outcome_mismatch, and the derived ones stand.",
+  "type": "object",
+  "properties": {
+    "name": {"$ref": "plan.schema.json#/$defs/name"},
+    "execution": {"$ref": "defs.schema.json#/$defs/exe_id"},
+    "attachment": {"$ref": "defs.schema.json#/$defs/attachment_id"},
+    "baseline_sha256": {"anyOf": [{"$ref": "defs.schema.json#/$defs/sha256"}, {"type": "null"}]},
+    "observed_sha256": {"$ref": "defs.schema.json#/$defs/sha256"},
+    "outcome": {"enum": ["same", "changed", "no_baseline"]}
+  },
+  "required": ["name", "execution", "attachment", "baseline_sha256", "observed_sha256", "outcome"],
+  "additionalProperties": false
+}

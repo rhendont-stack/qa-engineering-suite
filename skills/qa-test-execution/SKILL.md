@@ -1,6 +1,6 @@
 ---
 name: qa-test-execution
-description: Runs a project's existing tests and records each run as evidence with honest statuses. Use whenever someone asks to run or re-run tests, confirm or report that tests pass (even from an earlier or CI result), give a release status, capture a baseline, or chase flaky or failing tests.
+description: "Runs a project's existing tests and records each run with honest statuses. Load it first, even to refuse: run or re-run the tests, do they pass, call them green from CI or an earlier run, a release status, a baseline, or flaky and failing tests."
 license: Apache-2.0
 compatibility: Requires python3 3.9+. Detects pytest, Jest, Vitest, JUnit (Maven/Gradle), go test, cargo test, Playwright and Cypress; installs nothing without approval.
 metadata:

@@ -155,18 +155,25 @@ def _with_defaults(f: dict) -> dict:
 
 
 def _cited_strengths(st: dict, reference: str) -> List[Optional[str]]:
-    """The strength each record behind a citation carries: an ingested copy has its own, apart from its execution's."""
+    """The strength each record behind a citation carries: an ingested copy has its own, apart from its execution's.
+
+    A run of the suite's own static script (``suite_script``, ``qa script run``) carries none, nor does any file of its
+    evidence: such a script reads source text, so what it lists is a lead, and a finding citing only it stays suspected."""
     found: List[Optional[str]] = []
+
+    def strength(record: dict, value: Optional[str]) -> Optional[str]:
+        return None if record.get("suite_script") is not None else value
+
     if reference.startswith("EXE-"):
         record = st["executions"].get(reference)
         if record is not None:
-            found.append(record["strength"])
+            found.append(strength(record, record["strength"]))
     elif reference.startswith("EV-"):
         for record in st["executions"].values():
             manifest = record["evidence_manifest"]
             if manifest is not None and reference in manifest["ids"].values():
-                found.append(record["strength"])
-            found.extend(item["strength"] for item in record["ingested"] if item["ev_id"] == reference)
+                found.append(strength(record, record["strength"]))
+            found.extend(strength(record, item["strength"]) for item in record["ingested"] if item["ev_id"] == reference)
     return found
 
 

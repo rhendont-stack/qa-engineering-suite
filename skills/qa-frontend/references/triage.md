@@ -16,18 +16,18 @@ One finding per problem, each written to `.qa/work/frontend/<name>.json` with Wr
 
 ```json
 {
-  "title": "site/index.html:19: the hero image has no text alternative (WCAG 1.1.1)",
-  "description": "The img element at site/index.html:19 has no alt attribute and no other accessible name. Read from the source by the static scan, not shown in a browser.",
+  "title": "public/team.html:63: the team photo has no text alternative (WCAG 1.1.1)",
+  "description": "The img element at public/team.html:63 has no alt attribute and no other accessible name. Read from the source by the static scan, not shown in a browser.",
   "category": "accessibility",
   "severity_rationale": {"anchor": "A11Y-M1", "modifiers": []},
-  "component": {"path": "site/index.html", "criticality": "normal"},
+  "component": {"path": "public/team.html", "criticality": "normal"},
   "verification_status": "suspected",
-  "evidence": ["site/index.html:19", ".qa/work/frontend/static-ui.sarif"],
-  "reproduction_steps": ["Open site/index.html at line 19", "Load / in a browser with a screen reader and move to the image"],
+  "evidence": ["public/team.html:63", ".qa/work/frontend/static-ui.sarif"],
+  "reproduction_steps": ["Open public/team.html at line 63", "Load /team in a browser with a screen reader and move to the image"],
   "impact": "A screen reader announces the image by its file name or not at all.",
-  "probable_cause": "site/index.html:19 the img element has no alt attribute",
+  "probable_cause": "public/team.html:63 the img element has no alt attribute",
   "recommendation": "Give the image an alt text that says what it shows, or alt=\"\" if it is decorative; nothing was changed here.",
-  "refs": {"rule": "img-without-alt", "location": "site/index.html", "wcag": ["1.1.1"]}
+  "refs": {"rule": "img-without-alt", "location": "public/team.html", "wcag": ["1.1.1"]}
 }
 ```
 
@@ -75,3 +75,4 @@ Read the page's scripts and styles for these. Each is a `suspected` finding with
 - axe (`axe` report): each violation opens a finding of the run's category, `accessibility`, with the axe rule as `refs.rule` and the page path (`/`) as its place; it carries no WCAG reference of its own. Read the rule's WCAG tags in the stored report (`.qa/evidence/<EXE>/reports/axe.json`), add them with `finding update <FND> --json <file>` (`refs.wcag`, the anchor, `confirmed` with the EXE and your static finding's `path:line` in `evidence`), then make your static finding for the same problem its duplicate (two records of one problem, above).
 - Playwright (`junit` report): each test case is a result of the run; a failed one names the page, the viewport and what failed. Record one finding per problem (not per viewport), `confirmed` with the EXE and the failed test case names in `evidence`.
 - Lighthouse (`lighthouse` report): the scores and lab metrics are measurements of the run, never findings and never a verdict. A failing audit you report is a finding of its own, `probable` with the EXE.
+- Baseline comparisons (`baseline compare`): each `changed` screenshot is one finding, `suspected`: category `usability`, anchor `FUNC-I1`, `refs.rule` `visual-baseline`, `component.path` and `refs.location` the page's source file (step 2), the page and viewport in the title, and in `evidence` the run's EXE, `.qa/evidence/<EXE>/attachments/<id>.png`, and the baseline's execution and attachment from `baseline list`. It says the stored bytes differ from the accepted ones, not that the page is wrong: the user opens both files and decides. `same` and `no_baseline` open nothing.

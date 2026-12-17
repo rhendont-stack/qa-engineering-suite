@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "scripts": [
+    {
+      "skill": "qa-frontend",
+      "name": "static_ui_scan.py",
+      "files": {
+        "static_ui_scan.py": "sha256:890ce9a4cfe9a1fdb373e3a64b991804318ffec72ee89ab93f05663fd5e5c847"
+      },
+      "path_options": [
+        "--root"
+      ],
+      "out_options": [
+        "--out"
+      ]
+    },
+    {
+      "skill": "qa-frontend",
+      "name": "wcag_table.py",
+      "files": {
+        "wcag_table.py": "sha256:872b0e451ce07ead0cdf7562393126402af76f3ff8c2fa3b45afb4a883102338",
+        "static_ui_scan.py": "sha256:890ce9a4cfe9a1fdb373e3a64b991804318ffec72ee89ab93f05663fd5e5c847"
+      },
+      "path_options": [
+        "--axe-report"
+      ],
+      "out_options": [
+        "--out"
+      ]
+    },
+    {
+      "skill": "qa-release",
+      "name": "workflow_scan.py",
+      "files": {
+        "workflow_scan.py": "sha256:fe61c4814e4bee44d04a8d725187b8f24a3a0814a0673710c90d849107b390bd",
+        "_workflow_rules.py": "sha256:f68000acf8561bb9c712756f92d686b0e78f0f4ce52a2a6997c38a67c95663e7",
+        "_workflow_yaml.py": "sha256:dc34bb4a3aef8e4569045e15676a240d06d994370db2b448ea5d31b4856f0dc9"
+      },
+      "path_options": [
+        "--root"
+      ],
+      "out_options": [
+        "--out"
+      ]
+    },
+    {
+      "skill": "qa-release",
+      "name": "release_check.py",
+      "files": {
+        "release_check.py": "sha256:ce1e8061c0a18a950f7885211e0c5b4b5977d8836c52e386044b29771aecdb91"
+      },
+      "path_options": [
+        "--root"
+      ],
+      "out_options": [
+        "--out"
+      ]
+    },
+    {
+      "skill": "qa-mobile",
+      "name": "mobile_static.py",
+      "files": {
+        "mobile_static.py": "sha256:7952e21d1ea07b8fe15575054a7121cadcc1088e1668214254c31fbf8482649b"
+      },
+      "path_options": [
+        "--root"
+      ],
+      "out_options": [
+        "--out"
+      ]
+    },
+    {
+      "skill": "qa-security",
+      "name": "unicode_scan.py",
+      "files": {
+        "unicode_scan.py": "sha256:e3c2677b2e224eee124fd30820eb9db42026439a9c9f92d8d0a3b4e43bde4e51"
+      },
+      "path_options": [],
+      "out_options": [
+        "--out"
+      ]
+    }
+  ]
+}

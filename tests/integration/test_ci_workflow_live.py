@@ -1,5 +1,6 @@
-"""The workflow `qa ci generate` writes (tests/corpus/ci/qa-reexecution.yml) through actionlint and zizmor, each in its pinned
-image on a real engine, offline. Skipped unless QA_TEST_CONTAINER_ENGINE names one.
+"""The workflows `qa ci generate` writes (tests/corpus/ci/qa-reexecution.yml for host runs, and
+tests/corpus/ci/qa-reexecution-container.yml for a container run with its image pulls) through actionlint and zizmor, each in
+its pinned image on a real engine, offline. Skipped unless QA_TEST_CONTAINER_ENGINE names one.
 
 Each tool runs through `qa run --container` (D4) as static analysis, so the kernel records the run; its findings are read
 from the run's own stdout evidence, because only declared reports leave the container and neither tool writes one here. A
@@ -18,6 +19,7 @@ from qa import config, execution, resource_dir, state
 pytestmark = pytest.mark.docker
 
 GENERATED = ".github/workflows/qa-reexecution.yml"
+GENERATED_CONTAINER = ".github/workflows/qa-reexecution-container.yml"
 CONTROL = ".github/workflows/control.yml"
 CONTROL_TEXT = ("name: control\n"
                 "on: issues\n"
@@ -49,6 +51,7 @@ def live(ws, actor):
     config.set_value(ws, actor, "container.engine", text, "the live suite's own engine")
     (ws.root / ".github" / "workflows").mkdir(parents=True)
     (ws.root / GENERATED).write_bytes((CORPUS / "ci" / "qa-reexecution.yml").read_bytes())
+    (ws.root / GENERATED_CONTAINER).write_bytes((CORPUS / "ci" / "qa-reexecution-container.yml").read_bytes())
     (ws.root / CONTROL).write_text(CONTROL_TEXT, encoding="utf-8")
     return ws
 
@@ -69,5 +72,6 @@ def test_generated_workflow_passes_actionlint_and_zizmor(live, actor):
     for name in ("actionlint", "zizmor"):
         code, found, stderr = findings(live, actor, name, CONTROL)
         assert code != 0 and found, (name, code, found, stderr)  # the tool reads the file and reports, run this way
-        code, found, stderr = findings(live, actor, name, GENERATED)
-        assert (code, found) == (0, []), (name, found, stderr)
+        for workflow in (GENERATED, GENERATED_CONTAINER):
+            code, found, stderr = findings(live, actor, name, workflow)
+            assert (code, found) == (0, []), (name, workflow, found, stderr)

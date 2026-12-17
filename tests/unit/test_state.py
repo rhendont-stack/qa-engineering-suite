@@ -11,7 +11,8 @@ INIT = {"kernel_version": "0.1.0-dev", "schema_version": "1", "config_hash": "sh
 def test_skeleton():
     assert set(state.fold([])) == {"executions", "results", "tests", "findings", "authorizations", "config",
                                    "blocked_commands", "gates", "reports", "plans", "bundles", "violations", "heads", "worktrees",
-                                   "requirements", "criteria", "assumptions", "risks", "testcases", "links", "fixes", "revalidations", "files"}
+                                   "requirements", "criteria", "assumptions", "risks", "testcases", "links", "fixes", "revalidations", "files",
+                                   "baselines"}
 
 
 def test_unknown_type_is_violation():
@@ -128,3 +129,31 @@ def test_new_record_keys_are_left_out_of_the_hash_while_empty():
     assert state.state_hash(base) == state.state_hash(stripped)
     held = dict(base, links=[{"source": "AC-001.1", "relation": "verified_by", "target": "TC-001", "event": "EVT-1"}])
     assert state.state_hash(held) != state.state_hash(base)
+
+
+# --------------------------------------------------------------------------- workspace.initialized after ci.begun (milestone 5b)
+
+def _event(number, event_type, data):
+    return {"id": "EVT-%026d" % number, "type": event_type, "data": data}
+
+
+def test_initialized_after_ci_begun_keeps_the_pinned_hash():
+    """Rule: in a CI-pinned workspace only ci.begun sets the accepted configuration. Location: the workspace.initialized
+    reducer. Input class: an initialization folded after the pin, matched or not. The entry stays in the history, marked
+    ignored, and settling a gate.policy_accepted whose proposal never appears does not bring its hash back."""
+    pinned, default = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+    begun = _event(1, "ci.begun", {"expected": pinned, "found": pinned, "matched": True, "runner": {}})
+    accepted = _event(2, "config.accepted", {"hash": pinned, "approval": "ci-pin " + pinned, "basis": "ci-pin"})
+    initialized = _event(3, "workspace.initialized", dict(INIT, config_hash=default))
+    orphan = _event(4, "gate.policy_accepted", {"proposal": "EVT-" + "9" * 26, "approval": "yes", "config_hash": default})
+    st = state.fold([begun, accepted, initialized])
+    assert (st["config"]["accepted_hash"], st["config"]["accepted_basis"]) == (pinned, "ci-pin")
+    assert st["config"]["history"][-1] == {"event": initialized["id"], "kind": "initialized", "hash": default,
+                                           "ignored": "ci_pinned"}
+    assert state.fold([begun, accepted, initialized, orphan])["config"]["accepted_hash"] == pinned
+    unmatched = dict(begun, data=dict(begun["data"], found=default, matched=False))
+    for events in ([unmatched, initialized], [unmatched, initialized, orphan]):
+        st = state.fold(events)
+        assert st["config"]["accepted_hash"] is None and st["config"]["history"][1]["ignored"] == "ci_pinned"
+    plain = state.fold([initialized])  # no pin: initialization accepts the file as before
+    assert plain["config"]["accepted_hash"] == default and "ignored" not in plain["config"]["history"][0]

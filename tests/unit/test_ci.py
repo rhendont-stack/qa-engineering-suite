@@ -44,6 +44,14 @@ RUN_JUNIT = ("import pathlib\n"
              "    pathlib.Path(args[args.index(\"--out\") + 1]).write_text(\n"
              "        '<testsuite tests=\"1\"><testcase classname=\"fixture\" name=\"passes\"/></testsuite>')\n")
 LAUNCHER_TEXT = "# Stands for the launcher a project-scoped install tracks; the tests never run it.\n"
+# Two images of shared/policies/container-images.json (python-3.9 and python-newest), as a recorded container run names them.
+CONTAINER_IMAGE = "python@sha256:2d97f6910b16bd338d3060f261f53f144965f755599aab1acda1e13cf1731b1b"
+SERVICE_IMAGE = "python@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928"
+SERVE = "exec python -m http.server --bind 127.0.0.1 8080"
+INSTALL = "pip install -r requirements.txt"
+SERVICE_USER = "65534:65534"
+CONTAINER_NAME = "qa-reexecution-container"
+EXPECTED_CONTAINER = CORPUS / "ci" / (CONTAINER_NAME + ".yml")
 
 
 # --------------------------------------------------------------------------- building projects
@@ -153,6 +161,17 @@ def synthetic_run(ws, actor, number, **over):
 
 def clean_git(root):
     return {"commit": head(root), "branch": None, "dirty": False, "diff_hash": "sha256:" + "0" * 64}
+
+
+def container_block(engine_kind="local", service=None):
+    """A schema-valid ``container`` block of a run that reached the engine."""
+    return {"image": CONTAINER_IMAGE, "image_id": None, "engine_kind": engine_kind, "daemon_version": None,
+            "network_mode": "none", "install_ran": False, "service": service}
+
+
+def service_block():
+    return {"image": SERVICE_IMAGE, "image_id": None, "network_mode": "none", "running_at_end": True, "exit_code": None,
+            "container_id": None, "removed": True}
 
 
 @pytest.fixture
@@ -419,7 +438,8 @@ def test_ci_generate_writes_only_a_patch(ws_with_run):
 def test_ci_generate_skips_container_dirty_and_env_runs(ci_ws, actor):
     clean = clean_git(ci_ws.root)
     good = synthetic_run(ci_ws, actor, 1, git=clean)
-    contained = synthetic_run(ci_ws, actor, 2, git=clean, isolation="container")
+    # Milestone 5b: a container run on the runner's engine is re-run, from its own command.json; a record with none is not.
+    contained = synthetic_run(ci_ws, actor, 2, git=clean, isolation="container", container=container_block())
     dirty = synthetic_run(ci_ws, actor, 3, git=dict(clean, dirty=True))
     no_git = synthetic_run(ci_ws, actor, 4, git=None)
     env = synthetic_run(ci_ws, actor, 5, git=clean, env_values={"NODE_ENV": "test"})
@@ -432,14 +452,14 @@ def test_ci_generate_skips_container_dirty_and_env_runs(ci_ws, actor):
     out = generate(ci_ws, [contained, dirty, no_git, env, db, install, downloads, unknown, good, good])
     assert out["executions"] == [good]
     assert out["skipped"] == [
-        {"execution": contained, "reason": "container_run"}, {"execution": dirty, "reason": "dirty_tree"},
+        {"execution": contained, "reason": "request_not_reproducible"}, {"execution": dirty, "reason": "dirty_tree"},
         {"execution": no_git, "reason": "dirty_tree"}, {"execution": env, "reason": "environment_variables"},
         {"execution": db, "reason": "activity_not_confined"}, {"execution": install, "reason": "not_covered"},
         {"execution": downloads, "reason": "not_covered"}, {"execution": unknown, "reason": "unknown_execution"}]
     with pytest.raises(QaError) as e:
         generate(ci_ws, [contained, unknown], name="other")
     assert e.value.code == "ci_no_executions"
-    assert e.value.details["skipped"] == [{"execution": contained, "reason": "container_run"},
+    assert e.value.details["skipped"] == [{"execution": contained, "reason": "request_not_reproducible"},
                                           {"execution": unknown, "reason": "unknown_execution"}]
 
 
@@ -621,7 +641,9 @@ def test_ci_generate_refuses_a_job_past_the_hosted_limit(ws_with_run):
 
 
 def test_ci_generate_skips_db_ephemeral_runs_as_not_confined(tmp_path, actor):
-    """The ci environment's standing authorization may list db-ephemeral, but a ci environment holds no suite-created database."""
+    """The ci environment's standing authorization may list db-ephemeral, but a ci environment holds no suite-created database.
+    Every step re-runs under the ci environment and the job checks each activity there, so even a run whose own service gave
+    its db-ephemeral authorization the suite-created basis is not confined to the runner as the job would run it."""
     cfg = ci_config()
     cfg["standing_authorizations"][-1]["activities"].append("db-ephemeral")
     root = build_tree(tmp_path / "project", cfg)
@@ -632,10 +654,155 @@ def test_ci_generate_skips_db_ephemeral_runs_as_not_confined(tmp_path, actor):
     db = synthetic_run(ws, actor, 2, git=clean, activity="db-ephemeral")
     via = synthetic_run(ws, actor, 3, git=clean, authorizations=[
         {"activity": "db-ephemeral", "environment": "local", "authorization": "standing:local"}])
-    out = generate(ws, [good, db, via])
+    suite = synthetic_run(ws, actor, 4, git=clean, isolation="container", activity="db-ephemeral",
+                          container=container_block(service=service_block()), authorizations=[
+                              {"activity": "db-ephemeral", "environment": "fixture-pg", "authorization": "standing:fixture-pg",
+                               "basis": "suite-created"}])
+    out = generate(ws, [good, db, via, suite])
     assert out["executions"] == [good]
     assert out["skipped"] == [{"execution": db, "reason": "activity_not_confined"},
-                              {"execution": via, "reason": "activity_not_confined"}]
+                              {"execution": via, "reason": "activity_not_confined"},
+                              {"execution": suite, "reason": "activity_not_confined"}]
+
+
+# --------------------------------------------------------------------------- D22's container route (milestone 5b)
+
+def container_config():
+    """``ci_config`` with install-dependencies standing on local and on the ci environment, for a run with an install step."""
+    cfg = ci_config()
+    cfg["standing_authorizations"] = [{"environment": "local", "activities": ["install-dependencies"]},
+                                      {"environment": CI_ENV, "activities": ["test-execution-local", "install-dependencies"]}]
+    return cfg
+
+
+def container_project(root, fake, exe_id=FIXED_EXE, **request):
+    """A developer's workspace on ``build_tree``'s commit, with one container run recorded through the fake engine: by
+    default with an install step and a service run as user 65534."""
+    import test_run_container as daemon
+
+    fields = dict(container=CONTAINER_IMAGE, install=INSTALL, service=SERVICE_IMAGE, service_run=SERVE, service_user=SERVICE_USER)
+    fields.update(request)
+    daemon.answer_as_a_daemon(fake)
+    if fields["service"] is not None:
+        daemon.answer_with_a_service(fake)
+    if not (Path(root) / ".git").exists():
+        build_tree(root, container_config())
+    ws = workspace.init_workspace(root)[0]
+    if not events_of(ws, "workspace.initialized"):
+        config.record_initialized(ws, ACTOR)
+    result = run_in(ws, exe_id=exe_id, **fields)
+    assert (result["status"], result["reason"]) == ("passed", None), result
+    return ws, result["execution"]
+
+
+def test_generate_reruns_a_container_run_after_pulling_its_images_by_digest(tmp_path, fake_engine):
+    ws, exe = container_project(tmp_path / "project", fake_engine)
+    out = generate(ws, [exe], name=CONTAINER_NAME)
+    text = workflow_of(ws, out)
+    assert text.encode("utf-8") == EXPECTED_CONTAINER.read_bytes()
+    assert (out["executions"], out["skipped"]) == ([exe], [])
+    blocks = run_blocks(text)
+    assert len(blocks) == 5 and blocks[3].startswith("python3 %s run " % LAUNCHER)
+    assert blocks[1:3] == ["docker pull " + CONTAINER_IMAGE, "docker pull " + SERVICE_IMAGE]   # pulled before the re-run
+    assert text.count("docker pull") == 2 and "\n      - name: Pull %s\n        if: ${{ !cancelled() }}\n" % CONTAINER_IMAGE in text
+    # One pull per distinct image: a service from the test's own image is pulled once.
+    same, exe = container_project(tmp_path / "same", fake_engine, service=CONTAINER_IMAGE)
+    blocks = run_blocks(workflow_of(same, generate(same, [exe])))
+    assert [block for block in blocks if block.startswith("docker ")] == ["docker pull " + CONTAINER_IMAGE]
+
+
+def test_generate_reemits_every_recorded_container_flag(tmp_path, fake_engine):
+    from qa import ci
+
+    ws, exe = container_project(tmp_path / "project", fake_engine)
+    blocks = run_blocks(workflow_of(ws, generate(ws, [exe])))
+    assert blocks[3] == ("python3 %s run --environment %s --scope targeted --report 'junit:{evidence}/junit.xml' --container %s "
+                         "'--install=%s' --service %s '--service-run=%s' --service-user %s -- python3 tests/run_junit.py --out "
+                         "'{evidence}/junit.xml'" % (LAUNCHER, CI_ENV, CONTAINER_IMAGE, INSTALL, SERVICE_IMAGE, SERVE, SERVICE_USER))
+    bare, exe = container_project(tmp_path / "bare", fake_engine, install=None, service=None, service_run=None, service_user=None)
+    blocks = run_blocks(workflow_of(bare, generate(bare, [exe])))
+    assert blocks[1:] == ["docker pull " + CONTAINER_IMAGE,
+                          "python3 %s run --environment %s --scope targeted --report 'junit:{evidence}/junit.xml' --container %s -- "
+                          "python3 tests/run_junit.py --out '{evidence}/junit.xml'" % (LAUNCHER, CI_ENV, CONTAINER_IMAGE),
+                          'python3 %s report bundle --output "$RUNNER_TEMP/qa-evidence-bundle.tar.gz"' % LAUNCHER]
+    # Every container field of a step, as render writes it: a script that starts with "-" still reads as the option's value.
+    step = ci.CiStep(FIXED_EXE, ("pytest",), "targeted", (), None, container=CONTAINER_IMAGE, install="-q x",
+                     service=SERVICE_IMAGE, service_run="-x", service_user="70", inputs=(".qa/work/a b.txt",), attach="shots")
+    text = ci.render_github_actions(name="flags", target_commit="a" * 40, config_hash=OTHER_HASH, environment=CI_ENV,
+                                    launcher=LAUNCHER, steps=[step], actions=ci.load_actions(), timeout_minutes=20,
+                                    images=[CONTAINER_IMAGE, SERVICE_IMAGE])
+    assert ("--container %s '--install=-q x' --service %s --service-run=-x --service-user 70 --input '.qa/work/a b.txt' --attach shots -- pytest"
+            % (CONTAINER_IMAGE, SERVICE_IMAGE)) in text
+    with pytest.raises(QaError) as e:
+        ci.render_github_actions(name="flags", target_commit="a" * 40, config_hash=OTHER_HASH, environment=CI_ENV,
+                                 launcher=LAUNCHER, steps=[step], actions=ci.load_actions(), timeout_minutes=20,
+                                 images=["python:3-slim"])
+    assert e.value.code == "container_image_unpinned"
+
+
+def test_generate_skips_a_container_run_whose_engine_is_not_docker(ci_ws, actor, tmp_path):
+    """The job's runner has the local docker engine only: a run recorded through ssh, or a record that names no engine, is
+    not re-run, and neither is any container run while the accepted configuration names another engine."""
+    clean = clean_git(ci_ws.root)
+    good = synthetic_run(ci_ws, actor, 1, git=clean)
+    over_ssh = synthetic_run(ci_ws, actor, 2, git=clean, isolation="container", container=container_block(engine_kind="ssh"))
+    unnamed = synthetic_run(ci_ws, actor, 3, git=clean, isolation="container")
+    out = generate(ci_ws, [over_ssh, unnamed, good])
+    assert out["executions"] == [good]
+    assert out["skipped"] == [{"execution": over_ssh, "reason": "engine_not_on_runner"},
+                              {"execution": unnamed, "reason": "engine_not_on_runner"}]
+    cfg = ci_config()
+    cfg["container"] = {"engine": "ssh build-box docker"}
+    root = build_tree(tmp_path / "project", cfg)
+    ws = workspace.init_workspace(root)[0]
+    config.record_initialized(ws, actor)
+    local = synthetic_run(ws, actor, 4, git=clean_git(root), isolation="container", container=container_block())
+    host = synthetic_run(ws, actor, 5, git=clean_git(root))
+    out = generate(ws, [local, host])
+    assert (out["executions"], out["skipped"]) == ([host], [{"execution": local, "reason": "engine_not_on_runner"}])
+
+
+def test_generate_skips_a_suite_script_run(ci_ws, actor):
+    """A `qa script run` record names this machine's interpreter and its skill copy of the script: the job does not re-run
+    it, even from a clean tree, and says why."""
+    clean = clean_git(ci_ws.root)
+    good = synthetic_run(ci_ws, actor, 1, git=clean)
+    pinned_script = {"skill": "qa-frontend", "name": "static_ui_scan.py", "files": {"static_ui_scan.py": "sha256:" + "0" * 64}}
+    script = synthetic_run(ci_ws, actor, 2, git=clean, activity="static-analysis", authorization="default:static-analysis",
+                           command={"argv": ["/usr/bin/python3", "-I", "/skills/qa-frontend/scripts/static_ui_scan.py", "--root", "."],
+                                    "shell": False, "cwd": "."},
+                           suite_script=pinned_script)
+    out = generate(ci_ws, [script, good])
+    assert out["executions"] == [good]
+    assert out["skipped"] == [{"execution": script, "reason": "suite_script"}]
+    blocked = synthetic_run(ci_ws, actor, 3, git=clean, status="blocked", reason="not_executable", strength=None,
+                            suite_script=pinned_script)
+    assert generate(ci_ws, [blocked, good], name="second")["skipped"] == [{"execution": blocked, "reason": "not_executed"}]
+
+
+def test_generate_skips_a_container_request_the_job_cannot_reemit(tmp_path, fake_engine):
+    """The container fields live only in the run's command.json: a run whose evidence no longer verifies, that named an
+    input (under .qa/work/, which no checkout holds), or whose script a workflow cannot carry is not re-run; a script the
+    redaction changed is skipped as an argument would be."""
+    ws, good = container_project(tmp_path / "project", fake_engine)
+    (ws.root / ".qa" / "work").mkdir(exist_ok=True)
+    (ws.root / ".qa" / "work" / "a.txt").write_text("input\n")
+    _ws, with_input = container_project(ws.root, fake_engine, exe_id=None, inputs=(".qa/work/a.txt",))
+    _ws, two_lines = container_project(ws.root, fake_engine, exe_id=None, service_run="echo up\n" + SERVE)
+    value = "fixture-value-2026"
+    _ws, redacted = container_project(ws.root, fake_engine, exe_id=None, install="pip install x --label " + value,
+                                      environ=dict(ENVIRON, FIXTURE_TOKEN=value))
+    stored = ws.path("evidence", redacted, "command.json").read_text(encoding="utf-8")
+    assert value not in stored and "[REDACTED:env_value:" in stored
+    _ws, tampered = container_project(ws.root, fake_engine, exe_id=None)
+    command_json = ws.path("evidence", tampered, "command.json")
+    command_json.write_bytes(command_json.read_bytes().replace(b"8080", b"8081"))
+    out = generate(ws, [good, with_input, two_lines, redacted, tampered])
+    assert out["executions"] == [good]
+    assert out["skipped"] == [{"execution": with_input, "reason": "request_not_reproducible"},
+                              {"execution": two_lines, "reason": "request_not_reproducible"},
+                              {"execution": redacted, "reason": "redacted"},
+                              {"execution": tampered, "reason": "request_not_reproducible"}]
 
 
 def test_generated_workflow_runs_on_a_fresh_checkout(ws_with_run, tmp_path):
@@ -672,9 +839,13 @@ def test_bundle_from_a_pinned_workspace_pairs_with_the_local_run(tmp_path):
     made = bundle.create(remote, RUNNER, tmp_path / "bundle.tar.gz")
     assert made["executions"] == 1
     imported = bundle.ingest(local, ACTOR, tmp_path / "bundle.tar.gz")
-    assert imported["comparisons"] == [{"local": local_exe, "remote": remote_exe, "commit": head(local.root), "matching": True}]
+    # Milestone 5b: the job pinned itself to the hash this workspace accepted, so the comparison says so.
+    assert imported["comparisons"] == [{"local": local_exe, "remote": remote_exe, "commit": head(local.root), "matching": True,
+                                        "remote_pinned": True}]
+    assert imported["remote_config"] == {"basis": "ci-pin", "accepted_hash": config_hash_of(local.root),
+                                         "ci_begun": {"expected": config_hash_of(local.root), "matched": True}}
     [compared] = events_of(local, "bundle.compared")
-    assert compared["data"]["matching"] is True
+    assert compared["data"]["matching"] is True and compared["data"]["remote_pinned"] is True
     assert not config.ci_pinned(state.load(local))  # the importer folds the job's ci.begun apart, so it keeps its verdict
 
 

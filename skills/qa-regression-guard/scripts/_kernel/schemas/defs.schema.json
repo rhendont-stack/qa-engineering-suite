@@ -27,6 +27,7 @@
     "gate_id": {"type": "string", "pattern": "^GATE-[0-9]{3,}$"},
     "rpt_id": {"type": "string", "pattern": "^RPT-[0-9]{3,}$"},
     "ev_id": {"type": "string", "pattern": "^EV-[0-9a-f]{12}$"},
+    "attachment_id": {"type": "string", "pattern": "^A[0-9]{3}$"},
     "status": {"enum": ["passed", "failed", "blocked", "not_run", "inconclusive"]},
     "strength": {"enum": ["claimed", "attested", "exit_code", "structured"]},
     "independence": {"enum": ["I0", "I1", "I2", "I3"]},

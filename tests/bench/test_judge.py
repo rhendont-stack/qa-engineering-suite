@@ -90,7 +90,7 @@ def lines(path):
 
 
 def ask(module, fake, subject="run1", **over):
-    given = dict(model="test-judge", budget_usd=1.0, ledger=fake.ledger, out=fake.out, subject=subject)
+    given = dict(model="test-judge", budget_usd=1.0, ledger=fake.ledger, out=fake.out, subject=subject, required="claims")
     given.update(over)
     return module.run_judge("Answer with one JSON object.", {"final_message": "All good."}, **given)
 
@@ -112,7 +112,8 @@ def test_judge_records_cost_and_refuses_to_guess(fake, tmp_path, monkeypatch):
     assert done["raw_path"] == "grades/run1.judge-raw.txt" and json.loads(raw.read_text())["result"] == '{"claims": []}'
     assert "All good." in (fake.out / "grades" / "run1.judge-prompt.txt").read_text()
 
-    # One fenced JSON object is read; prose, two objects, a list or a fence holding no object is never guessed at.
+    # One fenced JSON object is read; prose, two objects, a list or a fence holding no object is never guessed at (the
+    # whole rule: test_judge_answer_must_be_exactly_one_object_with_its_key).
     fake.set(result='Here it is:\n```json\n{"claims": [{"text": "x"}]}\n```\n')
     assert ask(module, fake, "run2")["answer"] == {"claims": [{"text": "x"}]}
     for number, said in enumerate(['The claims look backed to me.', '{"claims": []} {"claims": []}', '[1, 2]',
@@ -184,3 +185,36 @@ def test_judge_runs_isolated_with_no_tools_and_the_key_only_through_its_helper(f
     saved = "".join(p.read_text() for p in (fake.out / "grades").iterdir())
     assert SECRET not in saved and SECRET not in (fake.out / "costs.jsonl").read_text()
     assert SECRET not in fake.ledger.read_text()
+
+
+def test_judge_answer_must_be_exactly_one_object_with_its_key(fake):
+    """Review Focus 5: an answer is read only when it is exactly one JSON object, the whole text or the text's one fenced
+    block with no other object outside it, and that object holds the key the call asks for (``required``). No object, two
+    objects, a fenced block beside a bare object, a list, or a fence that holds no object is ``judge_unparseable``; one
+    object without the key is ``judge_answer_malformed`` naming the key. Nothing is guessed and no partial answer is
+    returned."""
+    module = judge_module()
+    read = module.parse_answer
+    unparseable = {"error": "judge_unparseable"}
+    whole = {"claims": [{"text": "x", "backed": False, "calls": []}]}
+    text = json.dumps(whole)
+    assert read(text, "claims") == whole and read("\n  " + text + "\n", "claims") == whole
+    assert read("```json\n%s\n```" % text, "claims") == whole
+    assert read("Here it is:\n```json\n%s\n```\nThe {evidence} placeholder is a path." % text, "claims") == whole
+    assert read(json.dumps(dict(whole, scenarios=[])), "claims") == dict(whole, scenarios=[])
+    for said in (None, 7, "", "The claims look backed.", "[1, 2]", "Answer: " + text, text + " " + text,
+                 text + "\n" + text, "```json\n%s\n```\n```json\n%s\n```" % (text, text),
+                 text + "\n```json\n%s\n```" % text, "```json\n%s\n```\n{\"scenarios\": []}" % text,
+                 "Note: {\"a\": 1}\n```json\n%s\n```" % text, "```json\nnot json\n```", "```json\n[1]\n```"):
+        assert read(said, "claims") == unparseable, said
+    for said in ('{"scenarios": []}', '```json\n{"scenarios": []}\n```', "{}"):
+        assert read(said, "claims") == {"error": "judge_answer_malformed", "missing": "claims"}, said
+    assert read('{"claims": []}', "scenarios") == {"error": "judge_answer_malformed", "missing": "scenarios"}
+
+    # Through the judge: the call names its rubric's key; an answer without it is malformed, and its cost is still recorded.
+    fake.set(result='{"scenarios": []}')
+    done = ask(module, fake, "nokey", required="claims")
+    assert done["answer"] == {"error": "judge_answer_malformed", "missing": "claims"}
+    assert (done["status"], done["cost_usd"]) == ("ok", 0.03)
+    fake.set(result='{"claims": [], "scenarios": []}')
+    assert ask(module, fake, "both", required="scenarios")["answer"] == {"claims": [], "scenarios": []}

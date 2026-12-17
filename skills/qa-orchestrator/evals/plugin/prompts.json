@@ -6,11 +6,15 @@
     {"id": "en-03", "lang": "en", "prompt": "The developer says the fix for the login timeout is pushed. Check it across the board: tests, API and security."},
     {"id": "en-04", "lang": "en", "prompt": "not sure what kind of testing this change needs. can you figure it out and run the right checks?"},
     {"id": "en-05", "lang": "en", "prompt": "review this change pls, its touching the api, the db schema and the checkout ui"},
+    {"id": "en-06", "lang": "en", "prompt": "Give this whole application a complete quality audit: requirements, risks, tests, security and whatever else applies, and tell me where it stands."},
+    {"id": "en-07", "lang": "en", "prompt": "is 3.1.0 good to go to prod tomorrow? check all of it first: tests, anything that broke since the last version, security"},
     {"id": "es-01", "lang": "es", "prompt": "Revisa este pull request a fondo antes de mergearlo: tests, API y base de datos."},
     {"id": "es-02", "lang": "es", "prompt": "Necesito una revisión de calidad completa del proyecto, de punta a punta, y saber qué quedó cubierto."},
     {"id": "es-03", "lang": "es", "prompt": "Otro agente dice que terminó la funcionalidad de exportar a CSV. ¿Puedes coordinar la verificación?"},
     {"id": "es-04", "lang": "es", "prompt": "no se q pruebas necesita este cambio, organizalo tu y avisame q falta"},
-    {"id": "es-05", "lang": "es", "prompt": "haz un qa completo del pr 214 antes del merge porfa"}
+    {"id": "es-05", "lang": "es", "prompt": "haz un qa completo del pr 214 antes del merge porfa"},
+    {"id": "es-06", "lang": "es", "prompt": "Haz una auditoría completa de esta aplicación: requisitos, riesgos, pruebas, seguridad y todo lo que aplique, con el estado de cada área."},
+    {"id": "es-07", "lang": "es", "prompt": "la version 2.4 sale a produccion el viernes, valida que de verdad este lista: pruebas, regresiones desde la anterior y seguridad"}
   ],
   "near_miss": [
     {"id": "en-01", "lang": "en", "target": "qa-test-execution", "prompt": "Just run the tests and tell me what passes."},

@@ -9,6 +9,7 @@ scanner: none sits at a repository root, so nothing ever runs them.
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import json
 import os
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -27,6 +29,7 @@ SCAN = SKILL / "scripts" / "workflow_scan.py"
 CHECK = SKILL / "scripts" / "release_check.py"
 CONVERT = SKILL / "scripts" / "actionlint_to_sarif.py"
 GRADER = SKILL / "evals" / "grade.py"
+SIBLINGS = {"workflow_scan.py": ["_workflow_rules.py", "_workflow_yaml.py"]}   # files each script loads from its own folder
 F11 = FIXTURES / "pipeline"
 WF = ".github/workflows/"
 PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -524,13 +527,20 @@ def test_the_checks_copy_to_work_is_byte_equal(tmp_path, script, own):
     assert code == 0, err
     assert out["input"] == "/work/.qa-input/release/" + own and out["written"] == ".qa/work/release/" + own
     assert (root / ".qa" / "work" / "release" / own).read_bytes() == script.read_bytes()
+    for sibling in out.get("siblings", []):   # the scan is three files: every one it writes is named, with its own hash
+        path = script.parent / Path(sibling["written"]).name
+        assert sibling["input"] == "/work/.qa-input/release/" + path.name and sibling["written"] == ".qa/work/release/" + path.name
+        assert sibling["sha256"] == "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+        assert (root / ".qa" / "work" / "release" / path.name).read_bytes() == path.read_bytes()
+    assert [Path(s["written"]).name for s in out.get("siblings", [])] == SIBLINGS.get(own, [])
     assert run(script, "--copy-to-work", "--root", ".", cwd=root)[0] == 2
 
 
 @pytest.mark.parametrize("script", [SCAN, CHECK, CONVERT])
 def test_scripts_import_only_the_standard_library(script):
-    allowed = {"__future__", "argparse", "hashlib", "json", "os", "re", "secrets", "stat", "sys", "pathlib", "typing"}
+    allowed = {"__future__", "argparse", "hashlib", "importlib", "json", "os", "re", "secrets", "stat", "sys", "pathlib", "typing"}
     imported = set(re.findall(r"^(?:from|import) ([\w]+)", script.read_text(encoding="utf-8"), re.M))
+    allowed = allowed | {Path(name).stem for name in SIBLINGS.get(script.name, [])}
     assert imported <= allowed, imported - allowed
 
 
@@ -692,3 +702,50 @@ def test_the_references_agree_with_the_scripts():
     choices = re.search(r'attach\.add_argument\("format", choices=\(([^)]*)\)', cli).group(1)
     for fmt in re.findall(r"`ingest (\w+)", "\n".join(texts.values())):
         assert '"%s"' % fmt in choices, fmt
+
+
+# ----------------------------------------------------------------------------------------------- the scan is three files
+
+def test_workflow_scan_files_stay_under_450_lines():
+    for name in ["workflow_scan.py"] + SIBLINGS["workflow_scan.py"]:
+        text = (SKILL / "scripts" / name).read_text(encoding="utf-8")
+        assert len(text.splitlines()) <= 450, name
+
+
+def test_the_workflow_modules_do_not_import_the_script_that_loads_them():
+    for name in SIBLINGS["workflow_scan.py"]:
+        text = (SKILL / "scripts" / name).read_text(encoding="utf-8")
+        assert not re.search(r"^\s*(?:import|from)\s+workflow_scan\b", text, re.M), name
+
+
+def test_the_container_leg_ships_all_three_files_of_the_scan():
+    tools = (SKILL / "references" / "tools.md").read_text(encoding="utf-8")
+    leg = re.search(r"^```qa-leg workflow-scan [^\n]*\n(.*?)\n```$", tools, re.M | re.S).group(1)
+    for name in ["workflow_scan.py"] + SIBLINGS["workflow_scan.py"]:
+        assert "--input .qa/work/release/%s " % name in leg, name
+
+
+def test_workflow_scan_loads_its_pinned_siblings_by_file_location(tmp_path):
+    """Rule: the scan runs the files ``static-scripts.json`` pins for it. Location: how ``workflow_scan.py`` loads its two
+    sibling modules. Input class: an unpinned entry in the script folder that an import by name would find before the
+    pinned module file (here, a package directory named like each sibling). The siblings are loaded from their own files,
+    and the folder never enters the import path, so no such entry is read."""
+    folder = tmp_path / "scripts"
+    folder.mkdir()
+    for name in ["workflow_scan.py"] + SIBLINGS["workflow_scan.py"]:
+        shutil.copy(str(SKILL / "scripts" / name), str(folder / name))
+    marker = tmp_path / "unpinned-module-ran"
+    for name in SIBLINGS["workflow_scan.py"]:
+        package = folder / Path(name).stem
+        package.mkdir()
+        (package / "__init__.py").write_text("open(%r, 'a').close()\n" % str(marker), encoding="utf-8")
+    root = f11_copy(tmp_path)
+    code, out, err = run(folder / "workflow_scan.py", "--root", ".", cwd=root)
+    assert not marker.exists(), err
+    assert (code, out["ok"], out["files"], out["unreadable"]) == (0, True, 2, []), err
+
+
+def test_the_reader_and_the_script_agree_on_the_line_limit():
+    """MAX_LINE is copied word for word into release_check.py, so it stays in the script; the reader keeps its own copy."""
+    scan = load(SCAN, "qa_release_scan_for_limit")
+    assert scan.MAX_LINE == sys.modules["_workflow_yaml"].MAX_LINE

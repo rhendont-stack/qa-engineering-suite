@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The suite's own static scripts (shared/policies/static-scripts.json)",
+  "description": "What qa script run may run, written by tools/vendor_kernel.py from its STATIC_SCRIPTS list and the shipped files. Each entry names a skill and one of its scripts; files pins the sha256 of every file that script runs (the script itself and any file beside it that it loads); path_options are the options whose value is a path the script reads, and out_options those whose value is a file it writes, as the script's own argument parser names them.",
+  "type": "object",
+  "properties": {
+    "version": {"const": 1},
+    "scripts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "skill": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+          "name": {"$ref": "#/$defs/file"},
+          "files": {
+            "type": "object",
+            "propertyNames": {"$ref": "#/$defs/file"},
+            "additionalProperties": {"$ref": "defs.schema.json#/$defs/sha256"},
+            "minProperties": 1
+          },
+          "path_options": {"type": "array", "items": {"$ref": "#/$defs/option"}, "uniqueItems": true},
+          "out_options": {"type": "array", "items": {"$ref": "#/$defs/option"}, "uniqueItems": true}
+        },
+        "required": ["skill", "name", "files", "path_options", "out_options"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["version", "scripts"],
+  "additionalProperties": false,
+  "$defs": {
+    "file": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*\\.py$"},
+    "option": {"type": "string", "pattern": "^--[a-z][a-z0-9-]*$"}
+  }
+}

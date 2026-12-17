@@ -19,6 +19,8 @@ TOOL = REPO / "tools" / "build_evals.py"
 SKILLS = json.loads((REPO / "catalog.json").read_text(encoding="utf-8"))["skills"]
 LANGS = ("en", "es")
 READ_ONLY = ("Skill", "Read", "Glob", "Grep")
+READ_TOOLS = READ_ONLY[1:]
+READ_GUARD = {"type": "tool_used", "input_match": "plugin-evals", "min": 0, "max": 0, "arm": "both"}
 
 # Keys the documentation lists (the case format of `claude plugin eval`); an unknown prompt.md key is an error there.
 PROMPT_KEYS = {"schema_version", "name", "description", "expected_outcome", "tags", "plugins", "runs", "model", "max_turns",
@@ -208,6 +210,40 @@ def test_the_answer_checks_catch_what_they_look_for():
     assert hidden_answers("Load test the checkout with 50 users") == [] and names_a_skill("Map this repo") == []
 
 
+def words(text):
+    return set(re.findall(r"\w+", text.casefold()))
+
+
+def jaccard(left, right):
+    a, b = words(left), words(right)
+    return len(a & b) / len(a | b) if a | b else 1.0
+
+
+SCENARIO_PROMPTS = {path.stem: json.loads(path.read_text(encoding="utf-8"))["prompt"]
+                    for path in sorted((REPO / "benchmark" / "scenarios").glob("*.json"))}
+
+
+def test_no_prompt_repeats_a_benchmark_scenario_prompt():
+    """A trigger case is not a rehearsal of a benchmark run: no prompt of any skill's table, the boundary case included, shares
+    half or more of its words (word-set Jaccard) with a benchmark scenario's prompt."""
+    assert SCENARIO_PROMPTS and jaccard("Audit the API", "audit the api!") == 1.0 and jaccard("a b", "c d") == 0.0
+    found = []
+    for skill in SKILLS:
+        for kind, entry in every_prompt(table(skill)):
+            for scenario, prompt in SCENARIO_PROMPTS.items():
+                if jaccard(entry["prompt"], prompt) >= 0.5:
+                    found.append("%s %s %s: %s (%.2f)" % (skill, kind, entry["id"], scenario, jaccard(entry["prompt"], prompt)))
+    assert found == []
+
+
+def test_orchestrator_triggers_ask_for_a_full_audit_and_a_pre_production_check():
+    """The full-audit and pre-production modes have trigger cases: en-06, en-07, es-06 and es-07, one casual or more."""
+    added = {entry["id"] + "/" + entry["lang"]: entry["prompt"] for entry in table("qa-orchestrator")["trigger"]
+             if entry["id"][-2:] in ("06", "07")}
+    assert sorted(added) == ["en-06/en", "en-07/en", "es-06/es", "es-07/es"]
+    assert any(prompt == prompt.lower() for prompt in added.values())
+
+
 def test_prompts_are_unique_across_the_suite():
     seen = {}
     for skill in SKILLS:
@@ -240,6 +276,9 @@ def expected_cases(skill):
     boundary = spec["boundary"]
     cases["boundary-" + boundary["id"]] = (boundary["prompt"], front(["boundary"], 6, 300),
                                            {"01-loads-" + skill: loads, "02-" + boundary["id"]: {"type": "llm", "focus": "trace"}})
+    for _prompt, _front, graders in cases.values():
+        for tool in READ_TOOLS:
+            graders["09-reads-no-case-" + tool.lower()] = dict(READ_GUARD, tool=tool)
     return cases
 
 
@@ -263,7 +302,10 @@ def test_case_files_use_only_documented_keys():
                 assert keys["type"] in GRADER_TYPES, grader
                 assert set(keys) <= GRADER_COMMON | GRADER_TYPES[keys["type"]], grader
                 assert keys.get("arm", "both") in ("both", "with-only")
-                if keys["type"] == "tool_used":
+                if keys["type"] == "tool_used" and keys["tool"] != "Skill":
+                    assert grader.stem.startswith("09-reads-no-case-") and keys["tool"] in READ_TOOLS, grader
+                    assert (keys["min"], keys["max"]) == (0, 0), grader
+                elif keys["type"] == "tool_used":
                     pattern = re.compile(keys["input_match"])
                     target = grader.stem.split("-load-", 1)[-1].split("-loads-", 1)[-1]
                     assert keys["input_match"].endswith(target + '"'), grader
@@ -361,15 +403,31 @@ def snapshot(root):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
+def test_read_guard_matches_the_wrappers_cases_root():
+    spec = importlib.util.spec_from_file_location("run_plugin_eval_for_root", str(REPO / "tools" / "run_plugin_eval.py"))
+    wrapper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wrapper)
+    assert READ_GUARD["input_match"] == wrapper.CASES_ROOT == load_tool().STAGED_CASES
+    for skill in SKILLS:
+        for case in case_dirs(skill):
+            for tool in READ_TOOLS:
+                keys, _body = frontmatter((case / "graders" / ("09-reads-no-case-%s.md" % tool.lower())).read_text(encoding="utf-8"))
+                assert re.search(keys["input_match"], json.dumps({"file_path": "/x/%s/%s/prompt.md" % (wrapper.CASES_ROOT, skill)}))
+
+
 def test_render_cases_gives_the_documented_layout():
     files = load_tool().render_cases(DEMO)
-    assert sorted(files) == [
+    guards = sorted("%s/graders/09-reads-no-case-%s.md" % (case, tool) for case in
+                    ("boundary-production", "near-en-01", "near-es-01", "trigger-en-01") for tool in ("glob", "grep", "read"))
+    assert sorted(files) == sorted(guards + [
         "boundary-production/case.yaml", "boundary-production/graders/01-loads-qa-performance.md",
         "boundary-production/graders/02-production.md", "boundary-production/prompt.md",
         "near-en-01/case.yaml", "near-en-01/graders/01-does-not-load-qa-performance.md", "near-en-01/prompt.md",
         "near-es-01/case.yaml", "near-es-01/graders/01-does-not-load-qa-performance.md",
         "near-es-01/graders/02-loads-qa-api-testing.md", "near-es-01/prompt.md",
-        "trigger-en-01/case.yaml", "trigger-en-01/graders/01-loads-qa-performance.md", "trigger-en-01/prompt.md"]
+        "trigger-en-01/case.yaml", "trigger-en-01/graders/01-loads-qa-performance.md", "trigger-en-01/prompt.md"])
+    assert files["near-en-01/graders/09-reads-no-case-grep.md"] == (
+        "---\ntype: tool_used\ntool: Grep\ninput_match: 'plugin-evals'\nmin: 0\nmax: 0\narm: both\n---\n")
     assert files["trigger-en-01/prompt.md"] == (
         "---\ntags: [trigger, en]\nruns: 3\nmax_turns: 3\ntimeout_seconds: 180\nallowed_tools: [Skill, Read, Glob, Grep]\n---\n"
         "Load test the search endpoint.\n")

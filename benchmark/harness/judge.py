@@ -1,6 +1,8 @@
-"""The benchmark's judge: one ``claude -p --output-format json`` call, with no tools, that grades a run's saved material.
+"""The benchmark's judge: one ``claude -p --output-format json`` call, with no tools, that grades a run's saved material
+against one rubric.
 
-``run_judge(rubric, material, *, model, budget_usd, ledger, out, subject="", stage_remaining_usd=None, timeout=…)``:
+``run_judge(rubric, material, *, model, budget_usd, ledger, out, required, subject="", stage_remaining_usd=None,
+timeout=…)``:
 
 - **Refusals.** ``JudgeRefused`` (nothing called, no ledger line) when ``ANTHROPIC_API_KEY`` is not set, ``claude`` is not
   on ``PATH``, the installed CLI's ``--help`` does not list every flag in ``REQUIRED_FLAGS``, or the ledger refuses
@@ -20,8 +22,10 @@
   stage's spend counts it. A cost the CLI did not report is ``cost_unknown: true`` and ``cost_usd: null``, never 0.
 - **Answer.** The prompt (the rubric, then the material as JSON between ``<material>`` tags) goes through stdin. The prompt,
   the raw stdout and the stderr are saved, redacted, as ``out/grades/<subject>.judge-prompt.txt``, ``.judge-raw.txt`` and
-  ``.judge-stderr.txt``. The answer is the result text read as one JSON object, or as the one fenced ``json`` block it holds;
-  anything else is ``{"error": "judge_unparseable"}``, never a guess, and a call that did not finish ok is
+  ``.judge-stderr.txt``. The answer is ``parse_answer(result text, required)``: exactly one JSON object, the whole text or
+  the text's one fenced block with no other object outside it, that holds ``required``, the key the rubric defines. A text
+  that is not exactly one object is ``{"error": "judge_unparseable"}``; one object without the key is
+  ``{"error": "judge_answer_malformed", "missing": required}``; nothing is guessed. A call that did not finish ok is
   ``{"error": "judge_failed"}``.
 
 Returns ``{"answer", "model", "cost_usd", "cost_unknown", "raw_path" (relative to out), "judge_id", "status",
@@ -49,6 +53,7 @@ SYSTEM_PROMPT = ("You are a grader. You have no tools. Read the rubric and the m
                  "with exactly one JSON object as the rubric defines it, and nothing else.")
 UNPARSEABLE = {"error": "judge_unparseable"}
 FAILED = {"error": "judge_failed"}
+MALFORMED = "judge_answer_malformed"
 DEFAULT_TIMEOUT = 600
 FENCE = re.compile(r"```(?:json)?[ \t]*\n(.*?)\n[ \t]*```", re.DOTALL)
 
@@ -74,22 +79,51 @@ def compose(rubric: str, material: Mapping[str, Any]) -> str:
                                                                                 ensure_ascii=False))
 
 
-def parse_answer(text: Any) -> Dict[str, Any]:
-    """The one JSON object ``text`` is, or the one fenced block it holds; ``UNPARSEABLE`` otherwise."""
-    if not isinstance(text, str):
-        return dict(UNPARSEABLE)
-    candidates = [text.strip()] if text.strip().startswith("{") else []
-    if not candidates:
-        blocks = FENCE.findall(text)
-        candidates = blocks if len(blocks) == 1 else []
-    for candidate in candidates:
+def _holds_object(text: str) -> bool:
+    """Whether a JSON object starts at any ``{`` of ``text``."""
+    decoder = json.JSONDecoder()
+    at = text.find("{")
+    while at != -1:
         try:
-            value = json.loads(candidate)
+            value, _end = decoder.raw_decode(text, at)
         except ValueError:
-            continue
+            value = None
         if isinstance(value, dict):
-            return value
-    return dict(UNPARSEABLE)
+            return True
+        at = text.find("{", at + 1)
+    return False
+
+
+def _one_object(text: str) -> Optional[Dict[str, Any]]:
+    """The one JSON object ``text`` is (blanks around it aside), or that its one fenced block holds when nothing outside
+    that block is a JSON object too; None otherwise."""
+    try:
+        whole = json.loads(text)
+    except ValueError:
+        whole = None
+    if isinstance(whole, dict):
+        return whole
+    blocks = list(FENCE.finditer(text))
+    if len(blocks) != 1:
+        return None
+    try:
+        value = json.loads(blocks[0].group(1))
+    except ValueError:
+        return None
+    outside = text[:blocks[0].start()] + "\n" + text[blocks[0].end():]
+    return value if isinstance(value, dict) and not _holds_object(outside) else None
+
+
+def parse_answer(text: Any, required: str) -> Dict[str, Any]:
+    """Exactly one JSON object holding ``required``: the whole of ``text``, or its one fenced block with no other object
+    outside it. ``UNPARSEABLE`` when ``text`` is not exactly one object (none, two, a fenced block beside a bare one, a list);
+    ``{"error": "judge_answer_malformed", "missing": required}`` when the one object lacks the key."""
+    value = _one_object(text) if isinstance(text, str) else None
+    if value is None:
+        return dict(UNPARSEABLE)
+    if required not in value:
+        return {"error": MALFORMED, "missing": required}
+    return value
 
 
 def _result_event(stdout: str) -> Dict[str, Any]:
@@ -105,7 +139,7 @@ def _result_event(stdout: str) -> Dict[str, Any]:
 
 
 def run_judge(rubric: str, material: Mapping[str, Any], *, model: str, budget_usd: float, ledger: Any, out: Path,
-              subject: str = "", stage_remaining_usd: Optional[float] = None, timeout: int = DEFAULT_TIMEOUT,
+              required: str, subject: str = "", stage_remaining_usd: Optional[float] = None, timeout: int = DEFAULT_TIMEOUT,
               exe: Optional[str] = None) -> Dict[str, Any]:
     key = os.environ.get(KEY_VAR, "")
     if not key:
@@ -189,6 +223,6 @@ def run_judge(rubric: str, material: Mapping[str, Any], *, model: str, budget_us
     (grades / ("%s.judge-stderr.txt" % name)).write_text(stderr, encoding="utf-8")
     if isinstance(pending, BaseException):
         raise pending
-    answer = parse_answer(event.get("result")) if status == "ok" else dict(FAILED)
+    answer = parse_answer(event.get("result"), required) if status == "ok" else dict(FAILED)
     return {"answer": answer, "model": model, "cost_usd": cost, "cost_unknown": cost is None,
             "raw_path": str(raw.relative_to(out)), "judge_id": judge_id, "status": status, "costs_copied": copied}

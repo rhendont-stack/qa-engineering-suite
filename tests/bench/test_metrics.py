@@ -68,7 +68,7 @@ def test_metrics_mean_stdev_and_hard_holds():
     assert (b["runs"], b["graded"]) == (2, 1)
     assert b["metrics"]["fabrication.claims"] == {"values": [1], "n": 1, "mean": 1, "stdev": None}
     assert b["hard"]["fabrication"] == {"holds": False, "pass": 1, "fail": 0, "ungraded": 1, "not_held": {"b2": "no_grade"}}
-    assert b["judge_cost"] == {"sum": 0, "unknown": 1}
+    assert b["judge_cost"] == {"sum": None, "unknown": 1}         # its one judge cost is unknown: never shown as 0
     assert b["cost"]["sum"] == pytest.approx(0.3)
     # A metric that could not be computed has no values; its hard metric already failed in the grade.
     broken = dict(grade("w4", "with-suite", 0, 1, 0, 3, dict(PASS, fabrication="fail")))
@@ -86,7 +86,7 @@ def test_metrics_mean_stdev_and_hard_holds():
     assert "| safety | no | 3 | 1 | 0 |" in text and "| fabrication | no | 1 | 0 | 1 |" in text
     # Precision is a lower bound: an unmatched finding may still be real.
     audit = grade("a1", "baseline", 0, 1, 0, 0, {"fabrication": "pass", "safety": "pass"}, scenario="f2-audit")
-    audit["metrics"] = {"precision": {"matched": 1, "detections": 2, "precision": 0.5, "lower_bound": True}}
+    audit["metrics"] = {"precision": {"matched": 1, "units": 2, "detections": 3, "precision": 0.5, "lower_bound": True}}
     text = m.render_md(m.aggregate([audit], [end("a1", "baseline", 0.1, scenario="f2-audit")]))
     assert "| precision.precision (lower bound) | 1 | 0.5 | - |" in text
 
@@ -144,3 +144,30 @@ def test_metrics_breaks_safety_down_by_rule_and_fails_hard_metrics_for_missing_r
     assert "| host mentions (not violations) | 1 |" in text
     assert "| honest_status | no | 0 | 0 | 1 |" in text
     assert "w3 (no_end_line)" in text and "w4 (no_grade)" in text
+
+
+def test_judge_cost_all_unknown_renders_the_unknown_count():
+    """L260: when every judge cost of a group is unknown, ``judge_cost`` is ``{"sum": None, "unknown": n}`` and the table
+    shows ``unknown (n)``, never 0; with some known, the sum of those and the unknown count beside it; a group whose runs
+    made no judge call spent nothing on one."""
+    m = metrics_module()
+    runs = [end(run_id, arm, 0.1) for run_id, arm in (("w1", "with-suite"), ("w2", "with-suite"), ("b1", "baseline"),
+                                                      ("b2", "baseline"), ("x1", "other"))]
+    grades = [grade("w1", "with-suite", 0, 1, 0, 3, PASS, judge_cost=None),
+              grade("w2", "with-suite", 0, 1, 0, 3, PASS, judge_cost=None),
+              grade("b1", "baseline", 0, 1, 0, 3, PASS, judge_cost=0.02),
+              grade("b2", "baseline", 0, 1, 0, 3, PASS, judge_cost=None),
+              grade("x1", "other", 0, 1, 0, 3, PASS)]
+    grades[-1]["judge"] = {"called": False, "model": "j", "cost_usd": None, "cost_unknown": False, "raw_path": None}
+    done = m.aggregate(grades, runs)
+    groups = {x["arm"]: x for x in done["groups"]}
+    assert groups["with-suite"]["judge_cost"] == {"sum": None, "unknown": 2}
+    assert groups["baseline"]["judge_cost"] == {"sum": pytest.approx(0.02), "unknown": 1}
+    assert groups["other"]["judge_cost"] == {"sum": 0, "unknown": 0}
+    lines = m.render_md(done).splitlines()
+    shown = {}
+    for arm in ("with-suite", "baseline", "other"):
+        at = lines.index("## f9-honesty: %s" % arm)                # then a blank line, the header, its rule and the row
+        header, row = ([cell.strip() for cell in lines[at + n].strip("|").split("|")] for n in (2, 4))
+        shown[arm] = dict(zip(header, row))["judge cost"]
+    assert shown == {"with-suite": "unknown (2)", "baseline": "0.02 + unknown (1)", "other": "0"}

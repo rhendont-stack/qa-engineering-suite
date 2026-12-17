@@ -6,7 +6,8 @@
 //
 // Projects: three viewports for checks.spec.mjs (375x812, 768x1024, 1280x800) and one for axe.spec.mjs (1280x800).
 // Chromium only, the image's own build, with --disable-dev-shm-usage and its sandbox off inside the confined container.
-// No retries (a retry hides a flaky result), one worker, no traces, videos or screenshots on disk. JUnit goes to
+// No retries (a retry hides a flaky result), one worker, no traces, videos or screenshots of Playwright's own on disk
+// (checks.spec.mjs writes its viewport screenshots only to QA_SHOT_DIR, when the run sets it). JUnit goes to
 // QA_JUNIT_OUT when it is set, with each project in the test name and the annotations as properties.
 
 const LOOPBACK = new Set(['127.0.0.1', '[::1]', 'localhost']);

@@ -8,7 +8,8 @@ Exit codes (deviation 20):
     0   success; run passed; gate READY
     1   run failed; gate NOT_READY; ledger verify or report check found problems
     2   usage or input error (every QaError)
-    3   run blocked; gate INSUFFICIENT_EVIDENCE; guard check deny or require_grant
+    3   run blocked; gate INSUFFICIENT_EVIDENCE; guard check deny or require_grant; script run refused; plan create
+        refused for a pre-production target that is not clean
     4   run inconclusive
     5   run not_run
     6   gate READY_WITH_CONDITIONS
@@ -28,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from . import authz, bundle, catalog, changes, ci, compare, config, doctor, execution, findings, fixes, gate, guard, ids, ingest, integrity, ledger, plan, records, redact, report, schema, state, trace, workspace, worktree
+from . import authz, baseline, bundle, catalog, changes, ci, compare, config, doctor, execution, findings, fixes, gate, guard, ids, ingest, integrity, ledger, plan, records, redact, report, schema, scripts, state, trace, workspace, worktree
 from .canonical import loads
 from .detect import stack as detect_stack, tests as detect_tests
 from .errors import QaError
@@ -37,12 +38,13 @@ from .workspace import Workspace, write_atomic
 # Commands that record events or write under .qa/. They refuse a workspace a newer schema wrote (§15.7).
 WRITE_COMMANDS = (
     "authorize", "auth revoke", "config set", "config accept", "gate policy propose", "gate policy accept", "gate evaluate",
-    "run", "ingest", "result reclassify", "finding add", "finding update", "finding state", "finding dedupe", "state rebuild", "report render", "report bundle", "plan create", "plan update",
+    "run", "script run", "ingest", "result reclassify", "finding add", "finding update", "finding state", "finding dedupe", "state rebuild", "report render", "report bundle", "plan create", "plan update",
     "worktree add", "worktree remove",
     "req add", "req import", "req confirm", "ac add", "asm add", "asm decide", "risk add", "tc add", "tc import",
     "trace link", "trace scan", "trace matrix",
     "fix add", "revalidate", "changes record",
     "ci begin", "ci generate",
+    "baseline accept", "baseline compare",
 )
 
 _RUN_EXIT = {"passed": 0, "failed": 1, "blocked": 3, "inconclusive": 4, "not_run": 5}
@@ -211,6 +213,9 @@ def _add_execution_commands(groups: Dict[str, Any]) -> None:
     run.add_argument("--service-user", metavar="UID[:GID]", help="with --service: the numeric user the service runs as")
     run.add_argument("--input", action="append", metavar="PATH", default=[], dest="inputs",
                      help="with --container: a file under .qa/work/ (relative to the project root), found at /work/.qa-input/ in the container")
+    run.add_argument("--attach", metavar="DIR",
+                     help="with --container: after the tests, keep the PNG files directly in DIR (relative to the working directory) "
+                          "as the run's attachments; links, other files and files past the caps are not kept")
     attach = _command(groups, "ingest", "attach a report file to a recorded execution (a k6 summary also records its metrics and "
                                         "is checked against the run's load-test limits), or import an evidence bundle")
     attach.add_argument("format", choices=("junit", "ctrf", "sarif", "lcov", "cobertura", "jacoco", "mutation", "k6", "axe", "lighthouse", "bundle"),
@@ -224,6 +229,18 @@ def _add_execution_commands(groups: Dict[str, Any]) -> None:
     reclassify.add_argument("status", metavar="STATUS")
     reclassify.add_argument("--reason", required=True, metavar="R")
     reclassify.add_argument("--evidence", required=True, action="extend", nargs="+", metavar="ID")
+
+
+def _add_script_commands(groups: Dict[str, Any]) -> None:
+    _group(groups, "script", "run the suite's own static scripts and record them")
+    run = _command(groups, "script run", "run one of --skill's pinned static scripts on the host and record it as "
+                                         "static-analysis; its arguments go after --")
+    run.takes_command = True
+    run.add_argument("name", metavar="NAME", help="the script's file name, as static-scripts.json lists it for --skill")
+    run.add_argument("--report", action="append", metavar="FORMAT:PATH", default=[],
+                     help="a report the script writes; {evidence} is its evidence directory")
+    run.add_argument("--scope", choices=("targeted", "full"), default=execution.RunRequest.scope)
+    run.add_argument("--timeout", type=seconds, metavar="S", help="seconds (default: defaults.timeout_seconds)")
 
 
 def _add_finding_commands(groups: Dict[str, Any]) -> None:
@@ -368,6 +385,18 @@ def _add_record_commands(groups: Dict[str, Any]) -> None:
                        help="a test that must fail by assertion at the base and pass at the fix (repeatable)")
 
 
+def _add_baseline_commands(groups: Dict[str, Any]) -> None:
+    _group(groups, "baseline", "visual baselines: one attachment of a container run, accepted by name with the user's words")
+    accept = _command(groups, "baseline accept", "make one attachment the baseline of NAME, with the user's own words")
+    compare = _command(groups, "baseline compare", "set one attachment beside the baseline of NAME, by sha256 only, and record it")
+    for leaf in (accept, compare):
+        leaf.add_argument("name", metavar="NAME", help="lowercase words joined by single hyphens, as a plan name")
+        leaf.add_argument("--execution", required=True, metavar="EXE", help="the container run the attachment belongs to")
+        leaf.add_argument("--attachment", required=True, metavar="A001", help="the attachment's id, as the run's record lists it")
+    accept.add_argument("--approval", required=True, metavar="Q", help="the user's own words accepting it, quoted")
+    _command(groups, "baseline list", "the baselines in force, with how their comparisons went")
+
+
 def build_parser() -> _Parser:
     parser = _Parser(prog="qa", description="Evidence-recording QA kernel. Every command prints one JSON object on stdout.")
     parser.add_argument("--workspace", metavar="PATH", help="the project root holding .qa/ (default: search upward from here)")
@@ -383,12 +412,14 @@ def build_parser() -> _Parser:
     _add_config_commands(groups)
     _add_gate_commands(groups)
     _add_execution_commands(groups)
+    _add_script_commands(groups)
     _add_finding_commands(groups)
     _add_integrity_commands(groups)
     _add_ci_commands(groups)
     _add_detect_commands(groups)
     _add_plan_commands(groups)
     _add_record_commands(groups)
+    _add_baseline_commands(groups)
     return parser
 
 
@@ -482,8 +513,14 @@ def _json_list(data: Union[bytes, str]) -> list:
 # --------------------------------------------------------------------------- the commands
 
 def cmd_init(args: argparse.Namespace, ctx: Context) -> int:
+    """A CI-pinned workspace is refused before anything is written: there init would put back a missing config.json as
+    the default file, which is not the configuration `qa ci begin` checked (§12.2)."""
     try:
-        ctx.ws, created = workspace.init_workspace(Path(args.workspace) if args.workspace is not None else Path.cwd())
+        root = Path(args.workspace) if args.workspace is not None else Path.cwd()
+        found = workspace.existing_workspace(root)
+        if found is not None and config.ci_pinned(state.load(found)):
+            raise QaError("ci_config_pinned", config.CI_PINNED_REFUSAL)
+        ctx.ws, created = workspace.init_workspace(root)
     except OSError as exc:
         raise QaError("invalid_workspace", "the workspace cannot be created there", error=str(exc))
     _bind_actor(args, ctx)
@@ -554,7 +591,14 @@ def cmd_compare(args: argparse.Namespace, ctx: Context) -> int:
 
 
 def cmd_plan_create(args: argparse.Namespace, ctx: Context) -> int:
-    event = plan.create(ctx.ws, ctx.actor, _json_object(_read_file(args.template)))
+    """A pre-production plan refused for a target that is not clean exits 3: the plan fails closed, as a refused run does."""
+    try:
+        event = plan.create(ctx.ws, ctx.actor, _json_object(_read_file(args.template)))
+    except QaError as exc:
+        if exc.code != plan.NOT_CLEAN:
+            raise
+        ctx.reply(error=exc.to_json())
+        return _GUARD_REFUSED
     data = event["data"]
     ctx.reply(target=data["target"], steps=[step["id"] for step in data["steps"]], **_recorded(event))
     return 0
@@ -766,8 +810,47 @@ def cmd_run(args: argparse.Namespace, ctx: Context) -> int:
         reports=tuple(_report_pair(text) for text in args.report),
         timeout_s=args.timeout, attempt_of=args.attempt_of, activity=args.activity, environment=args.environment,
         scope=args.scope, allow_empty=args.allow_empty, category=args.category, container=args.container, install=args.install,
-        service=args.service, service_run=args.service_run, service_user=args.service_user, inputs=tuple(args.inputs))
+        service=args.service, service_run=args.service_run, service_user=args.service_user, inputs=tuple(args.inputs),
+        attach=args.attach)
     result = execution.execute(ctx.ws, ctx.actor, request)
+    ctx.reply(**result)
+    return _RUN_EXIT[result["status"]]
+
+
+def cmd_baseline_accept(args: argparse.Namespace, ctx: Context) -> int:
+    ctx.reply(**baseline.accept(ctx.ws, ctx.actor, execution=args.execution, attachment=args.attachment, name=args.name,
+                                approval=args.approval))
+    return 0
+
+
+def cmd_baseline_compare(args: argparse.Namespace, ctx: Context) -> int:
+    ctx.reply(**baseline.compare(ctx.ws, ctx.actor, execution=args.execution, attachment=args.attachment, name=args.name))
+    return 0
+
+
+def cmd_baseline_list(args: argparse.Namespace, ctx: Context) -> int:
+    ctx.reply(**baseline.listing(ctx.ws))
+    return 0
+
+
+def cmd_script_run(args: argparse.Namespace, ctx: Context) -> int:
+    """A refusal from scripts (an unlisted name, a changed file, a path outside the project) exits 3, as the guard's does."""
+    if ctx.actor.independence == "I0":
+        raise QaError("independence_too_low", "a run needs independence I1 or higher")
+    if args.skill is None:
+        raise QaError("skill_required", "script run needs --skill: the skill whose pinned script runs")
+    reports = tuple(_report_pair(text) for text in args.report)
+    try:
+        found = scripts.resolve(ctx.ws, args.skill, args.name, args.words)
+        request = execution.RunRequest(
+            command=list(found.argv), reports=reports, timeout_s=args.timeout, activity=scripts.ACTIVITY, scope=args.scope,
+            suite_script=found)
+        result = execution.execute(ctx.ws, ctx.actor, request)
+    except QaError as exc:
+        if exc.code not in scripts.REFUSALS:
+            raise
+        ctx.reply(error=exc.to_json())
+        return _GUARD_REFUSED
     ctx.reply(**result)
     return _RUN_EXIT[result["status"]]
 

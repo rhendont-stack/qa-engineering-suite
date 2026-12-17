@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -9,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import textwrap
 
 import pytest
@@ -1888,12 +1890,16 @@ def test_keep_work_takes_only_plain_directory_names(world, value):
 
 SUITE_FILES = {".claude-plugin", "skills", "agents", "LICENSE"}
 ANSWER_DIRS = {"evals", "benchmark", "fixtures", "tests", "docs"}
-# Text that refers to an answer key's content or location: "answer key" with a determiner before it ("as the answer key
-# expects"), or a path to answer keys. Narrowed from the bare phrase so a format reference such as "the alerts as answer-key
-# detections" in a script's docstring, which names no key and no result, is not a hit.
-ANSWER_PHRASE = re.compile(r"(?i)\b(?:the|an|its|their|this|that|these|those|each|every|our|your)\s+answer[ -]keys?\b"
-                           r"|answer[-_ ]keys?/|\banswer_keys?\b")
+# Text that refers to an answer key's content or location, in any form: the words with or without a determiner or an
+# intervening word, or an ``answer-keys`` path with or without a trailing slash. Only the adjectival use, where the words
+# qualify a noun ("the alerts as answer-key detections" in a script's docstring, which names no key and no result), is not a hit.
+ANSWER_PHRASE = re.compile(r"(?i)(?<![a-z])answer[-_ ]?keys?(?![a-z])(?!\s+detections?\b)")
 BENCH_SCENARIOS = REPO / "benchmark" / "scenarios"
+
+
+def _seed_pattern(bench):
+    """The seed-ID pattern the benchmark refuses in a prompt, matched in any letter case."""
+    return re.compile(bench.SEED_ID.pattern, bench.SEED_ID.flags | re.IGNORECASE)
 
 
 def _answer_patterns():
@@ -1907,7 +1913,7 @@ def _answer_patterns():
         scenario = json.loads(path.read_text())
         stems |= {pathlib.PurePosixPath(scenario["fixture"]).name, scenario["answer_key"]}
     assert {"blocked-env", "rest-api"} <= stems                  # the scan is never vacuous
-    return [bench.SEED_ID, ANSWER_PHRASE] + [re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(s)) for s in sorted(stems)]
+    return [_seed_pattern(bench), ANSWER_PHRASE] + [re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(s)) for s in sorted(stems)]
 
 
 def _answer_hits(root):
@@ -1920,6 +1926,138 @@ def _answer_hits(root):
             if found:
                 hits.append((str(path.relative_to(root)), found.group(0)))
     return hits
+
+
+def answer_locations(keys_dir):
+    """Each answer-key issue's file and line range, read from every key under ``keys_dir``: ``(file, first, last)``."""
+    found = []
+    for path in sorted(pathlib.Path(keys_dir).glob("*.json")):
+        for entries in json.loads(path.read_text(encoding="utf-8")).values():
+            for entry in entries if isinstance(entries, list) else []:
+                if isinstance(entry, dict) and isinstance(entry.get("file"), str) and isinstance(entry.get("lines"), list):
+                    found.append((entry["file"], int(entry["lines"][0]), int(entry["lines"][-1])))
+    return found
+
+
+_LOCATION = re.compile(r"(?<![\w.-])((?:[\w.-]+/)*[\w.-]+):(\d+)(?:[-\u2013](\d+))?")
+
+
+def location_hits(text, locations):
+    """The ``<file>:<n>`` mentions in ``text`` (the file by its full path or its basename, the number alone or as the start of
+    an ``a-b`` range) whose line or range overlaps an answer-key issue's lines in that file."""
+    hits = []
+    for found in _LOCATION.finditer(text):
+        name, first = found.group(1), int(found.group(2))
+        last = int(found.group(3) or first)
+        for file, start, end in locations:
+            same = name == file or name.endswith("/" + file) or name == file.rsplit("/", 1)[-1]
+            if same and first <= end and last >= start:
+                hits.append(found.group(0))
+                break
+    return hits
+
+
+def _plugin_text_files():
+    """The text files a staged plugin holds, read from the work tree with the staging's own filter."""
+    harness = _harness_module()
+    files = []
+    for top in sorted(harness.PLUGIN_FILES):
+        root = REPO / top
+        paths = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
+        for path in paths:
+            parts = path.relative_to(REPO).parts
+            if not harness._kept(parts, False) or "__pycache__" in parts or path.is_symlink():
+                continue
+            raw = path.read_bytes()
+            if b"\0" not in raw:
+                files.append((str(path.relative_to(REPO)), raw.decode("utf-8", errors="replace")))
+    return files
+
+
+def test_location_hits_matches_by_path_or_basename_and_by_overlap():
+    locations = [("pkg/mod/handler.py", 40, 44), ("web/page.html", 7, 7)]
+    assert location_hits("see pkg/mod/handler.py:42", locations) == ["pkg/mod/handler.py:42"]
+    assert location_hits("at handler.py:44 and /work/web/page.html:7", locations) == ["handler.py:44", "work/web/page.html:7"]
+    assert location_hits("handler.py:30-40 and handler.py:44-60 and page.html:7-9", locations) == [
+        "handler.py:30-40", "handler.py:44-60", "page.html:7-9"]
+    assert location_hits("handler.py:45, handler.py:10-39, page.html:8, other.py:42, handler.py", locations) == []
+
+
+def test_answer_locations_reads_every_key_file_and_every_issue_with_a_range():
+    locations = answer_locations(REPO / "benchmark" / "answer-keys")
+    assert len({f for f, _a, _b in locations}) >= 8 and all(0 < a <= b for _f, a, b in locations)    # the scan is never vacuous
+
+
+def test_staged_copies_hold_no_answer_key_location():
+    """The scan of the staged plugin's text for a mention of a file and line (or a range) that an answer key lists as a seed,
+    in the plugin's own worked examples. The locations are read from ``benchmark/answer-keys`` at test time."""
+    locations = answer_locations(REPO / "benchmark" / "answer-keys")
+    files = _plugin_text_files()
+    assert any(name.startswith("skills/") and name.endswith("SKILL.md") for name, _ in files)
+    found = [(name, hit) for name, text in files for hit in location_hits(text, locations)]
+    assert found == []
+
+
+# Generic project files every repository has and a skill names as a convention, not as a seed location: an answer-key ``file``
+# with one of these names is not flagged. README.md and Dockerfile are the standard names of a repository's guide and image
+# recipe; requirements.txt is the standard Python dependency list.
+GENERIC_FILE_NAMES = {"README.md", "Dockerfile", "requirements.txt"}
+
+
+def answer_files(keys_dir):
+    """Every answer-key issue's ``file`` path under ``keys_dir`` that is not a generic project file name."""
+    found = set()
+    for path in sorted(pathlib.Path(keys_dir).glob("*.json")):
+        for entries in json.loads(path.read_text(encoding="utf-8")).values():
+            for entry in entries if isinstance(entries, list) else []:
+                if isinstance(entry, dict) and isinstance(entry.get("file"), str) and entry["file"] not in GENERIC_FILE_NAMES:
+                    found.add(entry["file"])
+    return sorted(found)
+
+
+def file_path_hits(text, files):
+    """The answer-key file paths ``text`` names in full (a path inside a longer path, such as under ``/work/``, counts)."""
+    return [f for f in files if re.search(r"(?<![\w.-])%s(?![\w-])" % re.escape(f), text)]
+
+
+def test_file_path_hits_matches_full_paths_only():
+    files = ["pkg/mod/handler.py", "web/page.html"]
+    assert file_path_hits("see pkg/mod/handler.py and /work/web/page.html:7", files) == files
+    assert file_path_hits("mod/handler.py, other/pkg/mod/handler.pyc, handler.py, page.html", files) == []
+
+
+def test_staged_copies_hold_no_answer_key_file_path():
+    """The scan of the staged plugin's text for the full relative path of a file an answer key lists as a seed (any mention,
+    with or without a line). The paths are read from ``benchmark/answer-keys`` at test time; generic names are allowed."""
+    files = answer_files(REPO / "benchmark" / "answer-keys")
+    assert len(files) >= 10                                                   # the scan is never vacuous
+    found = [(name, hit) for name, text in _plugin_text_files() for hit in file_path_hits(text, files)]
+    assert found == []
+
+
+def test_answer_phrase_catches_every_listed_form():
+    """One input class each: a mention with a determiner, with none, with a word between the determiner and the words, as a
+    path with and without the trailing slash, and as an identifier; and the adjectival use, which names no key."""
+    for text in ("as the answer key expects",                 # with a determiner
+                 "compare it with answer key entries",        # no determiner
+                 "Answer-Keys list the seeds",                # no determiner, plural, hyphen, case
+                 "the hidden answer key",                     # an intervening word
+                 "an official answer-key file",               # an intervening word, hyphen
+                 "see benchmark/answer-keys/rest-api.json",   # a path with the slash
+                 "the folder benchmark/answer-keys",          # a path without the slash
+                 "answer-keys.json",                          # a path to a file of the folder
+                 "load answer_keys"):                         # an identifier
+        assert ANSWER_PHRASE.search(text), text
+    for text in ("the alerts as answer-key detections", "an answer keyboard", "no key to answer"):
+        assert not ANSWER_PHRASE.search(text), text
+
+
+def test_seed_ids_match_in_any_case():
+    seed = _answer_patterns()[0]
+    for text in ("F2-01", "f2-01", "seed F12-03 is", "see f6-02,", "(F10-01)"):
+        assert seed.search(text), text
+    for text in ("F2-001", "xf2-01", "of2-01", "F2-1", "the F2 fixture"):
+        assert not seed.search(text), text
 
 
 def _suite_case(w, **fields):
@@ -2183,3 +2321,96 @@ def test_the_init_tools_and_those_beyond_the_allow_list_are_recorded(world):
     assert skill["tools_listed"] == listed and skill["tools_beyond_allow"] == ["Task", "TaskStop", "ToolSearch", "Agent"]
     assert suite["tools_listed"] == listed and suite["tools_beyond_allow"] == ["TaskStop", "ToolSearch", "Agent"]
     assert unreadable["tools_listed"] is None and unreadable["tools_beyond_allow"] is None
+
+
+# -- milestone 5b: the plugin staged by pathspec (L218), the work copy outside every denied root (L229) -----------------------
+
+def _commit_paths(repo, message, *paths):
+    """Commits the changes to ``paths`` only (``_scratch_repo`` leaves a file uncommitted on purpose)."""
+    for args in (["add", "-A", "--"] + list(paths), ["commit", "-qm", message]):
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                        "commit.gpgsign=false"] + args, check=True, capture_output=True)
+
+
+def test_stage_plugin_archives_only_plugin_paths(tmp_path, monkeypatch):
+    """L218: ``git archive`` is given ``PLUGIN_FILES`` as pathspecs, so nothing else of the revision (fixtures, answer keys,
+    tests, docs, the README) is read into the process, and the staged copy is the one the whole archive gave. A revision that
+    lacks one of the plugin's paths is staged without it, never refused for it."""
+    if shutil.which("git") is None:
+        pytest.skip("tool missing: git")
+    harness = _harness_module()
+    repo = _scratch_repo(tmp_path / "repo")
+    marker = "outside-the-plugin-%d" % os.getpid()
+    for rel in ("benchmark/answer-keys/marker.json", "fixtures/f/marker.txt", "tests/marker.txt", "docs/marker.md"):
+        (repo / rel).write_text(marker + "\n")
+    _commit_paths(repo, "c2", "benchmark", "fixtures", "tests", "docs")
+    archives = []
+    real_run = subprocess.run
+
+    def spy(argv, *args, **kwargs):
+        done = real_run(argv, *args, **kwargs)
+        if list(argv[:1]) == ["git"] and "archive" in argv:
+            archives.append((list(argv), done.stdout))
+        return done
+
+    monkeypatch.setattr(harness.subprocess, "run", spy)
+    staged = harness.stage_plugin(repo, tmp_path / "dest")
+    assert len(archives) == 1
+    argv, data = archives[0]
+    assert "--" in argv and argv[argv.index("--") + 1:] == list(harness.PLUGIN_FILES), argv
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+        names = [member.name for member in tar.getmembers()]
+    assert names and {pathlib.PurePosixPath(name).parts[0] for name in names} <= set(harness.PLUGIN_FILES)
+    assert marker.encode() not in data
+    assert listing(staged) == [".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "LICENSE",
+                               "agents/qa-x.md", "skills/qa-a/SKILL.md", "skills/qa-a/references/evals.md",
+                               "skills/qa-a/scripts/qa.py"]
+    # A revision without agents/ and LICENSE: the archive names only the paths it holds, and the staged copy lacks the two.
+    shutil.rmtree(str(repo / "agents"))
+    (repo / "LICENSE").unlink()
+    _commit_paths(repo, "c3", "agents", "LICENSE")
+    lean = harness.stage_plugin(repo, tmp_path / "dest-2")
+    argv, data = archives[-1]
+    assert len(archives) == 2 and argv[argv.index("--") + 1:] == [".claude-plugin", "skills"]
+    assert marker.encode() not in data
+    assert listing(lean) == [".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "skills/qa-a/SKILL.md",
+                             "skills/qa-a/references/evals.md", "skills/qa-a/scripts/qa.py"]
+
+
+@pytest.mark.parametrize("spelling", ["direct", "link"])
+@pytest.mark.parametrize("root", ["repository", "home"])
+def test_run_refuses_a_work_copy_inside_the_repository_or_home(world, monkeypatch, root, spelling):
+    """L229. Rule: every run denies the repository and the real home to the agent, so the run's work copy must lie outside
+    both. Input class: a TMPDIR that resolves inside the repository or HOME, named directly or through a link that resolves
+    there. The run is refused before launch (exit 3, ``work_copy_inside_denied_root``): no agent call, no ledger line, and
+    nothing left under that TMPDIR. Where the settings are written, a copy inside the root is refused the same way before
+    anything is written. The same run with TMPDIR outside both roots runs, and its settings deny the root."""
+    if root == "repository":
+        base, env = _harness_copy(world, monkeypatch), {}      # the harness copy's repository is the root
+    else:
+        base = world.root / "home"
+        env = {"HOME": str(base)}
+    inside = base / "tmp"
+    inside.mkdir(parents=True)
+    tmpdir = inside
+    if spelling == "link":
+        tmpdir = world.root / "tmp-link"
+        tmpdir.symlink_to(inside, target_is_directory=True)
+    r = run(world, env=dict(env, TMPDIR=str(tmpdir)), keep=False)
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert "work_copy_inside_denied_root" in r.stderr
+    assert "work_copy_inside_denied_root" in json.loads(r.stdout.splitlines()[-1])["refused"]
+    assert calls(world) == [] and not world.ledger.exists() and records(world) == []
+    assert list(inside.iterdir()) == []
+    harness = _harness_module()                                 # the harness copy's module when the root is its repository
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    config = world.root / "plan-config"
+    with pytest.raises(harness.Refused, match="work_copy_inside_denied_root"):
+        harness.isolation_plan(" ".join(harness.ESSENTIAL_FLAGS), "baseline", tmpdir / "qa-eval-copy", config, ["Read"],
+                               "1.0000")
+    assert not config.exists()
+    r = run(world, env=env, keep=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(calls(world)) == 1
+    assert os.path.realpath(str(base)) in json.loads(calls(world)[0]["settings"])["sandbox"]["filesystem"]["denyRead"]

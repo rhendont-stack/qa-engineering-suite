@@ -700,7 +700,7 @@ def test_service_run_records_the_pair(ws_untrusted, actor, fake):
     record = record_of(ws_untrusted, result)
     assert record["container"]["network_mode"] == "none"
     assert record["container"]["service"] == {"image": SERVICE, "image_id": SERVICE_IMAGE_ID, "network_mode": "none",
-                                              "running_at_end": True, "exit_code": None}
+                                              "running_at_end": True, "exit_code": None, "container_id": SVC_ID, "removed": True}
     stored = loads(ws_untrusted.path("evidence", result["execution"], "command.json").read_bytes())
     assert (stored["service"], stored["service_run"], stored["service_user"], stored["inputs"]) == (SERVICE, SERVE, "1000:1000", [])
     assert "--user=1000:1000" in calls_like(fake, is_service)[0]
@@ -756,7 +756,8 @@ def test_a_service_the_engine_lacks_blocks_and_records_the_request(ws_untrusted,
     assert (result["status"], result["reason"]) == ("blocked", "dependency_unavailable")
     assert any("container_image_missing" in text for text in result["limitations"])
     assert record_of(ws_untrusted, result)["container"]["service"] == {
-        "image": SERVICE, "image_id": None, "network_mode": None, "running_at_end": False, "exit_code": None}
+        "image": SERVICE, "image_id": None, "network_mode": None, "running_at_end": False, "exit_code": None, "container_id": None,
+        "removed": True}
 
 
 def test_a_service_gone_before_the_tests_start_is_blocked(ws_untrusted, actor, fake):

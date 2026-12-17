@@ -17,6 +17,7 @@ Every kernel call is written out in full, from the project root:
 |---|---|
 | `init`, `config show` | The workspace: the declared environments (a `ci` environment and its standing authorization), the grants, the trust |
 | `run --container IMAGE@DIGEST [--activity static-analysis] --category pipeline --timeout N [--input .qa/work/release/FILE] [--report sarif:{evidence}/FILE] --shell -- 'SHELL'` | One tool run in a container. The project is copied to `/work` (`.qa/` stays out) and the command starts there; an `--input` file is at `/work/.qa-input/release/<name>`; `{evidence}` is `/qa-evidence` inside. Without a `--report`, the run's stdout is what is kept (`.qa/evidence/<EXE>/stdout.log`). A container run on `local` needs no trust and no grant. Exit codes: 0 passed, 1 failed, 3 blocked, 4 inconclusive, 5 not_run |
+| `script run workflow_scan.py -- ARGS`, `script run release_check.py -- ARGS` | One run of the skill's own script on this machine, recorded as `static-analysis`: the kernel checks the script's bytes against the suite's pinned hash, refuses a path outside the project or an output outside `.qa/work/`, and runs it with no shell. What it printed is `stdout.log` in the reply's `evidence` directory |
 | `ingest sarif .qa/work/release/<file>.sarif --from <EXE> --category pipeline` | Attach a converted SARIF report to the run that produced it |
 | `finding add --json .qa/work/release/<name>.json`, `finding update FND --json FILE`, `finding state FND duplicate --reason R --duplicate-of KEEP` | One finding, a change to one, one record of a problem marked as a duplicate of another (`references/triage.md`) |
 | `gate evaluate --profile release` | The release gate's verdict and each criterion's outcome (`references/release-criteria.md`) |
@@ -27,12 +28,13 @@ Every kernel call is written out in full, from the project root:
 Never call `authorize`, `config set`, `config accept` or `gate policy accept`: a grant, a trust change, a configuration change
 and an accepted override are the user's own decisions, made with their own words, never by this skill.
 
-The skill's scripts read files and write only under `.qa/work/release/`; they run directly, from the project root:
+The skill's scripts read files and write only under `.qa/work/release/`. `workflow_scan.py` and `release_check.py` run
+through `script run`, and `actionlint_to_sarif.py` directly, from the project root:
 
-- `python3 <skill-dir>/scripts/workflow_scan.py --root . --out .qa/work/release/workflow-scan.sarif`: the
-  GitHub workflows (below). `--copy-to-work` copies the script to `.qa/work/release/workflow_scan.py` for its container leg.
-- `python3 <skill-dir>/scripts/release_check.py --root . --out .qa/work/release/release-check.sarif`: rollback
-  documentation, base images, other CI systems (below). `--copy-to-work` copies it to `.qa/work/release/release_check.py`.
+- `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release script run workflow_scan.py -- --root . --out .qa/work/release/workflow-scan.sarif`:
+  the GitHub workflows (below). `-- --copy-to-work` copies the script and its two modules (`_workflow_rules.py`, `_workflow_yaml.py`) to `.qa/work/release/` for its container leg.
+- `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release script run release_check.py -- --root . --out .qa/work/release/release-check.sarif`:
+  rollback documentation, base images, other CI systems (below). `-- --copy-to-work` copies it to `.qa/work/release/release_check.py`.
 - `python3 <skill-dir>/scripts/actionlint_to_sarif.py --input .qa/evidence/<EXE>/stdout.log --out
   .qa/work/release/actionlint.sarif`: turns a stored actionlint JSON report into SARIF of category `pipeline`.
 
@@ -60,8 +62,8 @@ deploy tool, a registry client or a GitHub client is used, and none is added: th
    an alias, a merge key, a tab, a value continued on another line, a nested flow collection ...) is listed `unreadable` with
    its line number and reason, and nothing under it is read: name it, never guess what it holds. A composite action's own
    file, a called workflow in another repository and the repository's settings are not read.
-4. Dependencies: Python 3.9 or newer, standard library only. In the container leg, the Python image above and the copy that
-   `--copy-to-work` writes.
+4. Dependencies: Python 3.9 or newer, standard library only. In the container leg, the Python image above and the three files
+   that `--copy-to-work` writes.
 5. Alternatives: zizmor and actionlint (below), which read the same files with full YAML parsers; a person's reading.
 6. License, costs, restrictions: part of this skill (Apache-2.0); no network. Files over 1 MiB, links, files that are not
    regular or not UTF-8 are listed `unreadable`, and nothing is reported from them. A line over 4096 characters is listed
@@ -69,7 +71,7 @@ deploy tool, a registry client or a GitHub client is used, and none is added: th
 7. Reason selected: it runs everywhere with no install and no engine, and cites the file and line.
 
 ```qa-leg workflow-scan grant=none report=sarif
-python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release run --container python@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 --category pipeline --timeout 300 --input .qa/work/release/workflow_scan.py --report 'sarif:{evidence}/workflow-scan.sarif' --shell -- 'cd /work && python3 -I -B /work/.qa-input/release/workflow_scan.py --root . --out /qa-evidence/workflow-scan.sarif'
+python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release run --container python@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 --category pipeline --timeout 300 --input .qa/work/release/workflow_scan.py --input .qa/work/release/_workflow_rules.py --input .qa/work/release/_workflow_yaml.py --report 'sarif:{evidence}/workflow-scan.sarif' --shell -- 'cd /work && python3 -I -B /work/.qa-input/release/workflow_scan.py --root . --out /qa-evidence/workflow-scan.sarif'
 ```
 
 ## The release check

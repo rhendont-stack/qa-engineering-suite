@@ -247,6 +247,14 @@ def test_a_redirected_workspace_directory_is_refused_on_entry(ws, tmp_path, name
     with pytest.raises(QaError) as e:
         workspace.init_workspace(ws.root)
     assert e.value.code == "invalid_workspace"
+    with pytest.raises(QaError) as e:  # what `qa init` reads first, to refuse a CI-pinned workspace
+        workspace.existing_workspace(ws.root)
+    assert e.value.code == "invalid_workspace"
+
+
+def test_existing_workspace_finds_one_and_creates_nothing(ws, tmp_path):
+    assert workspace.existing_workspace(ws.root) == ws
+    assert workspace.existing_workspace(tmp_path / "none" / "here") is None and not (tmp_path / "none").exists()
 
 
 def test_a_missing_subdirectory_is_not_a_redirect(ws):
