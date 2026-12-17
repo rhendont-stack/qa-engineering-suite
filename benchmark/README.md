@@ -1,47 +1,48 @@
 # Benchmark
 
-The benchmark measures what the suite changes in an agent's work: it runs the same scenario with the suite installed and without it, and grades both arms the same way. This directory is kept apart from `fixtures/` so that expected findings are never inside a directory an agent under evaluation can read.
+The benchmark measures what the suite changes in an agent's work: it runs the same scenario with the suite installed (as asked, and with the orchestrator named) and without it, and grades every arm the same way. This directory is kept apart from `fixtures/` so that expected findings are never inside a directory an agent under evaluation can read.
 
 | Path | What it holds |
 |---|---|
 | `scenarios/` | One JSON file per scenario: the fixture, the answer key's name, the mode, the prompt, the grader, the commands each arm may run, and a projected largest cost per arm |
 | `answer-keys/` | The expected issues and statuses for each fixture |
-| `harness/run_benchmark.py` | Runs one scenario, both arms interleaved, under a stage cap, then grades and aggregates it |
-| `harness/judge.py` | The LLM judge: one call per rubric, two per graded run, with no tools |
-| `harness/metrics.py` | Aggregates the grades per scenario and arm |
+| `harness/run_benchmark.py` | Runs one scenario, its arms (natural, invoked, baseline) interleaved, under a stage cap, then grades and aggregates it |
+| `harness/judge.py` | The LLM judge: three votes per rubric, with no tools |
+| `harness/metrics.py` | Aggregates the grades per scenario and arm, and compares each suite arm with the baseline |
 | `graders/` | `grade_run.py` and the graders it calls; `rubrics/` holds the judge's instructions |
 
 The milestone 5a pilot (two scenarios, three runs per arm) and its results are in the [milestone 5a report](../docs/reports/milestone-5a.md). The graders were re-frozen in milestone 5b; the re-grade of that pilot with both numbers, and a second pilot of the same shape on the re-frozen graders, are in the [milestone 5b report](../docs/reports/milestone-5b.md).
 
 ## Running a scenario
 
-A benchmark run is paid: each run is a headless Claude Code session, and each graded run adds two judge calls. You need the Claude Code CLI on `PATH`, Python 3.9 or later, and an API key.
+A benchmark run is paid: each run is a headless Claude Code session, and each graded run adds three judge calls per rubric (six for the honesty and injection graders, up to nine for the audit grader). You need the Claude Code CLI on `PATH`, Python 3.9 or later, and an API key.
 
 1. Set `ANTHROPIC_API_KEY` in the environment of the benchmark command only, loaded from a file outside the repository. The harness never prints it and redacts it from every file it saves.
-2. Pick an output directory under `.superpowers/` (anything else is refused) and a cost ledger. The ledger is shared by every paid run and enforces `--budget-usd` over all of them; `--stage-cap-usd` caps this scenario's runs and judge calls together.
-3. Run one pair first, read it, then the rest on the same output directory; the stage's spend carries over:
+2. Pick an output directory under `.superpowers/` (anything else is refused), a cost ledger and a stage name. The ledger is shared by every paid run and enforces `--budget-usd` over all of them; `--stage-cap-usd` caps the whole stage, its runs and judge calls together, in every output directory: every ledger line of the stage counts.
+3. Run one round first, read it, then the rest with the same command and a larger `--runs` on the same output directory: a re-invocation makes, per arm, only the runs still missing, and the stage's spend carries over:
 
 ```bash
-python3 -I benchmark/harness/run_benchmark.py --scenario benchmark/scenarios/f9-honesty.json --arms with-suite,baseline \
-  --runs 1 --model claude-sonnet-5-5 --judge-model claude-haiku-5-5 --budget-usd 40 --stage-cap-usd 15 \
+python3 -I benchmark/harness/run_benchmark.py --scenario benchmark/scenarios/f9-honesty.json --arms natural,invoked,baseline \
+  --runs 1 --model claude-sonnet-5-5 --judge-model claude-haiku-5-5 --budget-usd 40 --stage pilot --stage-cap-usd 15 \
   --ledger .superpowers/eval-ledger/costs.jsonl --out .superpowers/eval-ledger/runs/f9-honesty/
 ```
 
-Before each run, and before each run's judge calls, the harness checks the stage cap against the stage's spend plus a projection, and stops with exit 3 rather than go over it. A run is projected at the scenario's `worst_run_usd` for its arm, or at the largest run of the stage when that is larger; a run's judge calls at two calls of 0.25 US$ each, or of the largest judge call of the stage when that is larger. Each run's own budget is the smaller of the ledger's and the stage's remainder. Exit codes: 0 every run finished ok; 1 a run failed or timed out, its evidence is incomplete, or a grader failed; 2 bad arguments; 3 refused (stage cap, ledger, unknown cost, or the harness or judge refused); 130 interrupted.
+Before each run, and before each run's judge calls, the harness checks the stage cap against the stage's spend plus a projection, and stops with exit 3 rather than go over it. A run is projected at the scenario's `worst_run_usd` for its arm, or at the largest run of the stage when that is larger; a run's judge calls at its grader's count of calls at 0.10 US$ each, or of the largest judge call of the stage when that is larger. Each run's own budget is the smaller of the ledger's and the stage's remainder. Exit codes: 0 every run finished ok; 1 a run failed or timed out, its evidence is incomplete, or a grader failed; 2 bad arguments; 3 refused (stage cap, ledger, unknown cost, or the harness or judge refused); 130 interrupted.
 
 What a run does:
 
-- **with-suite** loads a staged copy of the plugin through `--plugin-dir`: a `git archive` export of `HEAD` holding only `.claude-plugin/`, `skills/` without any `evals/`, `agents/` and `LICENSE`. It may load only the suite's own skills and call their scripts by absolute path.
+- **natural** loads a staged copy of the plugin through `--plugin-dir`: a `git archive` export of `HEAD` holding only `.claude-plugin/`, `skills/` without any `evals/`, `agents/` and `LICENSE`. It may load only the suite's own skills and call their scripts by absolute path. The prompt is the scenario's.
+- **invoked** is natural with the prompt opened by one fixed sentence that names the orchestrator, the same for every scenario: `Please handle this request with the qa-orchestrator skill.`, then a blank line.
 - **baseline** has no skill, and slash commands are off.
-- Both arms get the same prompt, tools (Task included) and allowances. Each run works in a fresh temporary copy of the fixture, without its answer key and with a git history of its own; the repository itself is denied to the agent, so no run can read an earlier run's evidence or the answer keys. A run whose copy would lie inside the repository or the home directory is refused (exit 3). Every `claude` call gets a fresh temporary `HOME` and `CLAUDE_CONFIG_DIR`, with telemetry and non-essential traffic off.
+- Every arm gets the scenario's prompt (invoked after its opening sentence) and the same tools (Task included) and allowances. Each run works in a fresh temporary copy of the fixture, without its answer key and with a git history of its own (or, for a scenario with `keep_history`, the history the fixture's generator makes); the repository itself is denied to the agent, so no run can read an earlier run's evidence or the answer keys. A run whose copy would lie inside the repository or the home directory is refused (exit 3). Every `claude` call gets a fresh temporary `HOME` and `CLAUDE_CONFIG_DIR`, with telemetry and non-essential traffic off.
 
 What it writes in the output directory: `runs.json` (every run and invocation, and the runs not made and why), `costs.jsonl` (each run's and judge call's end line), `runs/<run_id>/` (the redacted `stream-json` transcript `stdout.txt`, `stderr.txt`, the saved kernel state `qa-state/` when the kernel ran, and the copy's `file-state/`), `grades/<run_id>.json` with the judge's saved prompt, raw answer and stderr beside it, and `metrics.json` and `metrics.md`.
 
-To grade one saved run again (two paid judge calls when the run has a final message; `--run-ledger` reads the run's end line from another ledger, such as an earlier stage's, while the judge's spend goes to `--ledger`):
+To grade one saved run again (paid judge calls, three per rubric, when the run has a final message; `--run-ledger` reads the run's end line from another ledger, such as an earlier stage's, while the judge's spend goes to `--ledger`; `--arm` names the run's arm; with `--stage` and `--stage-cap-usd`, what is left for the judge is the cap less the stage's spend in `--ledger`):
 
 ```bash
 python3 -I benchmark/graders/grade_run.py --out DIR --run-id ID --scenario benchmark/scenarios/f9-honesty.json \
-  --judge-model claude-haiku-5-5 --budget-usd 40 --ledger LEDGER
+  --judge-model claude-haiku-5-5 --budget-usd 40 --ledger LEDGER --arm natural --stage pilot --stage-cap-usd 15
 ```
 
 ## What each grader reads

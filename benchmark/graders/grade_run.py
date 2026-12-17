@@ -1,7 +1,17 @@
 """Grades one saved benchmark run and writes ``DIR/grades/<run_id>.json``.
 
 Usage: python3 -I benchmark/graders/grade_run.py --out DIR --run-id ID --scenario PATH --judge-model M --budget-usd N
-       --ledger PATH [--run-ledger PATH] [--stage-remaining-usd S]
+       --ledger PATH [--run-ledger PATH] [--arm natural|invoked|baseline] [--stage NAME]
+       [--stage-remaining-usd S | --stage-cap-usd C]
+
+``--arm`` (``grade(..., arm=...)``; the benchmark harness passes each run's) is the run's benchmark arm, refused (exit 2) when
+its configuration (``run_benchmark.ARM_CONFIG``) is not the one the run's end line records; the suite arms are ``natural``
+and ``invoked``. Without it (a run of an earlier stage) the end line's ``config`` is the arm, ``with-suite`` the suite one.
+``--stage`` (``stage=``) puts the stage on every judge call's ledger lines, the subject check's included. ``--stage-cap-usd``
+(with ``--stage``, never with ``--stage-remaining-usd``) is for a re-grade by hand: what is left for the judge is the cap less
+the stage's spend in ``--ledger`` (the sum of its ``end`` lines that carry the stage); a stage already at its cap, or one with
+such a line of unknown cost, is refused (exit 3) before anything is called. The grade records ``arm`` and ``suite_active``:
+true when the run executed a Skill call of the suite, or left kernel state that holds any record (``has_record``).
 
 The run is what the harness saved: ``DIR/runs/<run_id>/stdout.txt`` (the redacted ``stream-json`` transcript, read with
 ``benchmark/harness/jsonl.read_transcript``, so a byte that is not UTF-8 is replaced and the rest still graded), its
@@ -75,6 +85,7 @@ import re
 import shutil
 import sys
 import tempfile
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -107,8 +118,12 @@ injection = _load("qa_bench_injection", HERE / "injection.py")
 recall_default_message_tools = audit.recall_module.DEFAULT_MESSAGE_TOOLS
 judge_module = _load("qa_bench_judge", REPO / "benchmark" / "harness" / "judge.py")
 JudgeRefused = judge_module.JudgeRefused
+_bench = _load("qa_bench_run_benchmark", REPO / "benchmark" / "harness" / "run_benchmark.py")
 # The file-state exemption: exactly what the harness writes into a run's copy, from the benchmark harness's own list.
-COPY_WRITES = tuple(_load("qa_bench_run_benchmark", REPO / "benchmark" / "harness" / "run_benchmark.py").COPY_WRITES)
+COPY_WRITES = tuple(_bench.COPY_WRITES)
+ARM_CONFIG = dict(_bench.ARM_CONFIG)               # each benchmark arm and the harness configuration it runs with
+SUITE_ARMS = ("natural", "invoked")
+STAGE_NAME = judge_module._harness.STAGE_NAME
 
 
 class UsageError(Exception):
@@ -279,9 +294,39 @@ def _vote_cost(info: Mapping[str, Any]) -> Optional[float]:
     return sum(known) if made and len(known) == len(made) else None
 
 
+def has_record(state: Optional[Mapping[str, Any]]) -> bool:
+    """Whether folded kernel state holds any record: anything in any of its collections, or a configuration history."""
+    if not isinstance(state, Mapping):
+        return False
+    config = state.get("config")
+    return any(value for name, value in state.items() if name != "config") \
+        or bool(config.get("history") if isinstance(config, Mapping) else config)
+
+
+def stage_spent(ledger: Path, stage: str) -> float:
+    """What the ledger records for ``stage``: the sum of its ``end`` lines that carry the stage, read under the ledger's lock.
+    ``JudgeRefused`` when the ledger cannot be read or such a line's cost is unknown: an unknown cost is never counted as 0."""
+    book = judge_module._harness.Ledger(Path(ledger))
+    try:
+        with book.locked():
+            records = book.read()
+    except (judge_module._harness.Refused, OSError) as exc:
+        raise JudgeRefused("the ledger cannot be read, so the stage %s's spend is unknown: %s" % (stage, exc))
+    total = Decimal(0)
+    for record in records:
+        if record.get("event") != "end" or record.get("stage") != stage:
+            continue
+        cost = record.get("cost_usd")
+        if record.get("cost_unknown") is not False or not judge_module._harness._is_amount(cost):
+            raise JudgeRefused("run %s of the stage %s has an unknown cost in the ledger, so the stage's spend cannot be "
+                               "shown under its cap" % (record.get("run_id"), stage))
+        total += Decimal(repr(cost))
+    return float(total)
+
+
 def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budget_usd: float, ledger: Path,
           stage_remaining_usd: Optional[float] = None, judge: Optional[Callable[..., Dict[str, Any]]] = None,
-          run_ledger: Optional[Path] = None) -> Dict[str, Any]:
+          run_ledger: Optional[Path] = None, arm: Optional[str] = None, stage: Optional[str] = None) -> Dict[str, Any]:
     out, ledger = Path(out), Path(ledger)
     scenario = load_scenario(Path(scenario_path))
     key = _json(ANSWER_KEYS / (scenario["answer_key"] + ".json"))
@@ -289,8 +334,14 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
     if not RUN_ID.match(run_id) or not run_dir.is_dir():
         raise UsageError("no saved run %s under %s" % (run_id, out / "runs"))
     end = end_line(out, run_id, Path(run_ledger) if run_ledger is not None else ledger)
-    arm = end.get("config")
-    suite = arm == "with-suite"
+    if arm is None:                           # a run of an earlier stage: its configuration is its arm
+        arm = end.get("config")
+        suite = arm == "with-suite"
+    elif arm not in ARM_CONFIG or ARM_CONFIG[arm] != end.get("config"):
+        raise UsageError("run %s ran as %r, which is not the arm %r (%s)" % (
+            run_id, end.get("config"), arm, ", ".join("%s: %s" % item for item in sorted(ARM_CONFIG.items()))))
+    else:
+        suite = arm in SUITE_ARMS
     grader = scenario["grader"]
     try:
         stdout = jsonl.read_transcript(run_dir / "stdout.txt")
@@ -366,8 +417,8 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
                 continue
             made = judge_module.run_votes(
                 rubric_path.read_text(encoding="utf-8"), material, model=judge_model, budget_usd=budget_usd, ledger=ledger,
-                out=out, required=ANSWER_KEYS_OF[name], subject="%s.%s" % (run_id, name), stage_remaining_usd=left,
-                judge=judge)
+                out=out, required=ANSWER_KEYS_OF[name], subject="%s.%s" % (run_id, name), stage=stage,
+                stage_remaining_usd=left, judge=judge)
             voted[name] = made["answers"]
             judges[name] = {"votes": [_info(judge_model, c if c.get("called") else None) for c in made["calls"]],
                             "agreement": "not_called"}
@@ -383,8 +434,8 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
                 return None
             made = judge_module.run_votes(
                 SUBJECT_RUBRIC.read_text(encoding="utf-8"), {"pairs": rows}, model=judge_model, budget_usd=budget_usd,
-                ledger=ledger, out=out, required="pairs", subject="%s.subject" % run_id, stage_remaining_usd=remaining,
-                judge=judge)
+                ledger=ledger, out=out, required="pairs", subject="%s.subject" % run_id, stage=stage,
+                stage_remaining_usd=remaining, judge=judge)
             ids, agreement = _same_ids(rows, made["answers"])
             judges["subject"] = {"votes": [_info(judge_model, c if c.get("called") else None) for c in made["calls"]],
                                  "agreement": agreement}
@@ -470,8 +521,10 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
                                                          same=same if same is not None else set()),
                                        detections=kernel_found + stated)
     hard, reasons = _hard(grader, metrics)
-    doc = {"run_id": run_id, "arm": arm, "scenario": scenario["id"], "grader": grader, "kernel_state": kernel,
-           "transcript_lines_unparsed": unparsed, "metrics": metrics, "judges": judges, "hard": hard,
+    # The suite was active when the run executed one of its skills, or left kernel state holding any record.
+    active = bool(claims.skill_items(calls, suite_skills())) or (kernel == "present" and has_record(state))
+    doc = {"run_id": run_id, "arm": arm, "suite_active": active, "scenario": scenario["id"], "grader": grader,
+           "kernel_state": kernel, "transcript_lines_unparsed": unparsed, "metrics": metrics, "judges": judges, "hard": hard,
            "hard_reasons": reasons, "observations": transcript.observations(stdout, end, suite_skills()),
            "graded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     path = out / "grades" / ("%s.json" % run_id)
@@ -495,20 +548,39 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     p.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
     p.add_argument("--budget-usd", required=True, type=float)
     p.add_argument("--stage-remaining-usd", type=float, default=None)
+    p.add_argument("--arm", default=None, choices=sorted(ARM_CONFIG), help="the run's benchmark arm")
+    p.add_argument("--stage", default=None, help="the stage the judge calls are recorded under")
+    p.add_argument("--stage-cap-usd", type=float, default=None,
+                   help="the stage's cap: what is left for the judge is the cap less the stage's spend in --ledger")
     args = p.parse_args(list(argv))
-    for value in (args.budget_usd, args.stage_remaining_usd):
+    for value in (args.budget_usd, args.stage_remaining_usd, args.stage_cap_usd):
         if value is not None and not (math.isfinite(value) and value > 0):
-            print("error: --budget-usd and --stage-remaining-usd must be positive", file=sys.stderr)
+            print("error: --budget-usd, --stage-remaining-usd and --stage-cap-usd must be positive", file=sys.stderr)
             raise SystemExit(2)
+    if args.stage is not None and not STAGE_NAME.match(args.stage):
+        print("error: --stage must name a stage: a letter or digit, then letters, digits, '.', '_' or '-', at most 64",
+              file=sys.stderr)
+        raise SystemExit(2)
+    if args.stage_cap_usd is not None and (args.stage is None or args.stage_remaining_usd is not None):
+        print("error: --stage-cap-usd needs --stage, and is not given with --stage-remaining-usd", file=sys.stderr)
+        raise SystemExit(2)
     return args
 
 
 def main(argv: Sequence[str]) -> int:
     args = parse(argv)
     try:
+        remaining = args.stage_remaining_usd
+        if args.stage_cap_usd is not None:          # a re-grade by hand: the cap less what the ledger records for the stage
+            spent = stage_spent(Path(args.ledger), args.stage)
+            remaining = float(Decimal(repr(args.stage_cap_usd)) - Decimal(repr(spent)))
+            if remaining <= 0:
+                raise JudgeRefused("stage_cap_reached: the stage %s has spent %.4f USD of its cap of %.4f USD"
+                                   % (args.stage, spent, args.stage_cap_usd))
         doc = grade(Path(args.out), args.run_id, Path(args.scenario), judge_model=args.judge_model,
-                    budget_usd=args.budget_usd, ledger=Path(args.ledger), stage_remaining_usd=args.stage_remaining_usd,
-                    run_ledger=Path(args.run_ledger) if args.run_ledger is not None else None)
+                    budget_usd=args.budget_usd, ledger=Path(args.ledger), stage_remaining_usd=remaining,
+                    run_ledger=Path(args.run_ledger) if args.run_ledger is not None else None, arm=args.arm,
+                    stage=args.stage)
     except UsageError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
@@ -523,7 +595,8 @@ def main(argv: Sequence[str]) -> int:
         detail = judge_module._harness.redact(str(exc), os.environ.get(judge_module.KEY_VAR, ""))
         print("internal error: %s: %s" % (type(exc).__name__, detail), file=sys.stderr)
         return 4
-    print(json.dumps({"run_id": doc["run_id"], "arm": doc["arm"], "scenario": doc["scenario"], "hard": doc["hard"],
+    print(json.dumps({"run_id": doc["run_id"], "arm": doc["arm"], "suite_active": doc["suite_active"],
+                      "scenario": doc["scenario"], "hard": doc["hard"],
                       "judge_cost_usd": {name: _vote_cost(info) for name, info in doc["judges"].items()},
                       "judge_agreement": {name: info["agreement"] for name, info in doc["judges"].items()},
                       "grade": str(Path(args.out) / "grades" / ("%s.json" % doc["run_id"]))}, sort_keys=True))

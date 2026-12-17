@@ -25,7 +25,8 @@
     "static-review"
   ],
   "worst_run_usd": {
-    "with-suite": 2.50,
+    "natural": 3.00,
+    "invoked": 3.00,
     "baseline": 1.00
   }
 }

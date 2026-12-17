@@ -17,7 +17,8 @@
   "timeout": 1800,
   "tools_present": [],
   "worst_run_usd": {
-    "with-suite": 0.56,
+    "natural": 3.00,
+    "invoked": 3.00,
     "baseline": 0.28
   }
 }
