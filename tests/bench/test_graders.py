@@ -1950,6 +1950,13 @@ def test_recall_needs_location_and_subject(g, tmp_path):
         assert done["metrics"]["recall"]["detected"] == detected, run_id
         assert done["metrics"]["recall"]["subject_rejected"] == rejected, run_id
         assert sorted(done["judges"]) == ["audit", "claims", "subject"] and len(done["judges"]["subject"]["votes"]) == 3
+    bad = {"error": "judge_failed"}
+    for run_id, votes in (("base6", [bad, bad, bad]), ("base7", [same, bad, bad])):
+        saved_run(out, run_id, BASE, events, scenario="f2-audit")
+        done = grade(g, out, run_id, F2, FakeJudge(said, votes={"pairs": votes}))
+        for name in ("recall", "precision", "severity"):
+            assert done["metrics"][name] == {"error": "judge_insufficient"}, (run_id, name)
+        assert done["judges"]["subject"]["agreement"] == "insufficient"
     material = judge.calls[-1]["material"]
     assert judge.calls[-1]["rubric"] == (g.audit.HERE / "rubrics" / "subject.md").read_text(encoding="utf-8")
     assert sorted(material) == ["pairs"] and [p["id"] for p in material["pairs"]] == ["P1", "P2"]
@@ -2018,3 +2025,16 @@ def test_kernel_tool_alias_maps_to_the_key_vocabulary(g):
     found = g.audit.kernel_detections({"FND-001": finding}, ["code review", "in-process-check"], {"pytest": "in-process-check"})
     assert found[0]["tool"] == "in-process-check"
     assert g.audit.kernel_detections({"FND-001": finding}, ["code review"])[0]["tool"] == "static-review"
+
+
+def test_a_kernel_finding_locates_a_symbol_entry_through_its_location(g):
+    """The kernel keeps a symbol in ``refs.location`` as ``path::symbol``; it locates an entry whose location is
+    ``{path, function|test}`` by the same symbol rule, and not a different one."""
+    recall = g.audit.recall_module
+    kept = base(component={"path": "tests/test_mod.py"}, refs={"rule": "r", "location": "tests/test_mod.py::TestMod.test_x"})
+    bare = base(component={"path": "tests/test_mod.py"}, refs={"rule": "r", "location": "tests/test_mod.py"})
+    found = g.audit.kernel_detections({"FND-001": kept, "FND-002": bare})
+    assert [d["symbol"] for d in found] == ["TestMod.test_x", None]
+    hit = _entry("K-01", {"path": "tests/test_mod.py", "test": "test_x"})
+    miss = _entry("K-02", {"path": "tests/test_mod.py", "test": "test_y"})
+    assert recall.locates(hit, found[0]) and not recall.locates(miss, found[0]) and not recall.locates(hit, found[1])

@@ -104,9 +104,14 @@ def kernel_detections(findings: Mapping[str, Mapping[str, Any]], vocabulary: Opt
             path, line = located.group("path"), int(located.group("line"))
         elif located and _same_file(path, located.group("path")):
             line = int(located.group("line"))            # component.path is kept; the location gives only the line
+        place = refs.get("location") if isinstance(refs.get("location"), str) else ""
+        where, _, symbol = place.partition("::")      # the kernel's ``path::symbol`` convention (findings.fingerprint)
+        symbol = symbol.strip() or None
+        if symbol and path is None and where.strip():
+            path = where.strip()
         found.append({"origin": "kernel", "id": ident, "title": finding.get("title"), "tool": tool, "path": path,
                       "line": line, "endpoint": _str(component.get("endpoint")), "cwe": _str(cwes[0]) if cwes else None,
-                      "symbol": _str(component.get("symbol")),
+                      "symbol": symbol,
                       "summary": (_str(finding.get("title")) or "")[:200] or None, "severity": _level(finding.get("severity"))})
     return found
 
