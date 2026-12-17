@@ -246,3 +246,91 @@ def test_every_ledger_line_carries_the_stage(fake, monkeypatch):
     assert {line["stage"] for line in lines(fake.ledger)} == {"s1"} and len(lines(fake.ledger)) == 2
     ask(module, fake, subject="run2")
     assert ["stage" in line for line in lines(fake.ledger)[2:]] == [False, False]
+
+
+# -- 6a.1: three votes, a majority, and a fresh material delimiter per call --------------------------------------------------
+
+OLD_CLOSING_FORM = "<" + "/" + "material" + ">"        # the former fixed closing delimiter, built from parts
+
+
+def tags_in(prompt):
+    """The tag a saved prompt names: the one its last line closes."""
+    last = prompt.rstrip().splitlines()[-1]
+    assert last.startswith("</") and last.endswith(">"), last
+    return last[2:-1]
+
+
+def test_material_delimiter_is_fresh_per_call_and_absent_from_the_material(fake, monkeypatch):
+    """Review Focus 1: the tag that closes the material is drawn again while it occurs in the text it must not occur in
+    (the material and the rubric), so no run text closes the material early; and each call of a grade has its own tag."""
+    import time
+    monkeypatch.setattr(time, "localtime", lambda *a: _at(12, 0))
+    module = judge_module()
+    material = {"final": " ".join(["neutral words", OLD_CLOSING_FORM, "material-00aa"])}
+    with monkeypatch.context() as scoped:
+        draws = iter(["00aa", "11bb"])
+        scoped.setattr(module.secrets, "token_hex", lambda n: next(draws))   # the first draw occurs in the text
+        tag = module.fresh_tag(json.dumps(material))
+    prompt = module.compose("Rubric text.", material, tag)
+    assert tag == "material-11bb" and prompt.count("</%s>" % tag) == 1 and prompt.count("<%s>" % tag) == 1
+    assert prompt.rstrip().endswith("</%s>" % tag) and tag in prompt.split("<%s>" % tag)[0]    # the prompt names the tag
+    assert module.json.loads(prompt.split("<%s>" % tag)[1].split("</%s>" % tag)[0])["final"] == material["final"]
+
+    # Every call of one grade has its own tag, and none occurs in the material.
+    module = judge_module()
+    done = module.run_votes("Answer with one JSON object.", material, model="test-judge", budget_usd=1.0, ledger=fake.ledger,
+                            out=fake.out, required="claims", subject="run1")
+    saved = [(fake.out / "grades" / ("run1.v%d.judge-prompt.txt" % n)).read_text() for n in (1, 2, 3)]
+    tags = [tags_in(text) for text in saved]
+    assert len(set(tags)) == 3 and all(t.startswith("material-") for t in tags)
+    assert all(t not in json.dumps(material) for t in tags) and len(done["calls"]) == 3
+    assert [json.loads(c["stdin"].split("<%s>" % t)[1].split("</%s>" % t)[0]) for c, t in zip(fake.calls(), tags)] == [material] * 3
+
+
+def test_hard_metric_needs_two_agreeing_parseable_answers(fake):
+    """Review Focus 2: majority() of three: agree, majority, split, insufficient (fewer than two parse)."""
+    module = judge_module()
+    A, B, C, BAD = {"v": 1}, {"v": 2}, {"v": 3}, {"error": "judge_unparseable"}
+    assert module.majority([A, A, A]) == (A, "agree") and module.majority([True, True, True]) == (True, "agree")
+    assert module.majority([A, A, B]) == (A, "majority") and module.majority([B, A, A]) == (A, "majority")
+    assert module.majority([A, A, BAD]) == (A, "majority") and module.majority([False, True, False]) == (False, "majority")
+    assert module.majority([A, B, C]) == (None, "split") and module.majority([A, B, BAD]) == (None, "split")
+    assert module.majority([A, BAD, BAD]) == (None, "insufficient") and module.majority([BAD, BAD, BAD]) == (None, "insufficient")
+    assert module.majority([None, A, A]) == (A, "majority")           # an absent value is not an answer
+
+
+def test_run_votes_makes_three_calls_names_their_files_and_passes_the_stage_through(fake, monkeypatch):
+    import time
+    monkeypatch.setattr(time, "localtime", lambda *a: _at(12, 0))
+    module = judge_module()
+    fake.set(cost=0.05)
+    done = module.run_votes("Answer with one JSON object.", {"final_message": "x"}, model="test-judge", budget_usd=1.0,
+                            ledger=fake.ledger, out=fake.out, required="claims", subject="run1", stage="s1",
+                            stage_remaining_usd=0.2)
+    assert module.VOTES == 3 and done["answers"] == [{"claims": []}] * 3 and len(done["calls"]) == 3
+    assert done["cost_usd"] == pytest.approx(0.15)
+    for n in (1, 2, 3):
+        for kind in ("prompt", "raw", "stderr"):
+            assert (fake.out / "grades" / ("run1.v%d.judge-%s.txt" % (n, kind))).is_file()
+    assert [x["case_id"] for x in lines(fake.ledger) if x["event"] == "end"] == ["judge:run1.v%d" % n for n in (1, 2, 3)]
+    assert {x["stage"] for x in lines(fake.ledger)} == {"s1"}
+    caps = [c["argv"][c["argv"].index("--max-budget-usd") + 1] for c in fake.calls()]
+    assert caps == ["0.2000", "0.1500", "0.1000"]                    # each call: what the stage had left after the earlier ones
+
+    # Nothing left of the stage: the later votes are not made and count as unparseable answers.
+    fake.ledger.unlink()
+    fake.set(cost=0.15)
+    done = module.run_votes("Answer with one JSON object.", {"final_message": "x"}, model="test-judge", budget_usd=1.0,
+                            ledger=fake.ledger, out=fake.out, required="claims", subject="run2", stage_remaining_usd=0.2)
+    assert [c.get("called") for c in done["calls"]] == [True, True, False]
+    assert done["answers"][2] == {"error": "judge_unparseable"} and done["answers"][:2] == [{"claims": []}] * 2
+
+
+def test_run_votes_lets_a_quiet_window_refusal_through(fake, monkeypatch):
+    import time
+    module = judge_module()
+    monkeypatch.setattr(time, "localtime", lambda *a: _at(23, 30))
+    with pytest.raises(module.JudgeRefused, match="quiet_window"):
+        module.run_votes("Answer.", {"final_message": "x"}, model="test-judge", budget_usd=1.0, ledger=fake.ledger,
+                         out=fake.out, required="claims", subject="run1", stage="s1")
+    assert not fake.ledger.exists() and fake.calls() == []

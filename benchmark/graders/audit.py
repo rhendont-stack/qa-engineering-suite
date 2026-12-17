@@ -22,6 +22,10 @@ no detection) and ``severity``: for each issue
 recall credits, the first crediting detection with a severity, compared with the level of the issue's anchor in
 ``shared/policies/severity-rubric.json``, exactly and within one level.
 
+``grade_votes`` is ``grade`` over three judge votes (milestone 6a): an entry is detected when at least two votes' detections
+credit it (a kernel detection credits it in every vote); its severity verdict is the majority of the crediting votes' levels
+(a tie takes the level farther from the anchor's, the higher one when equally far); precision is the median of the votes'.
+
 All three locate an issue as ``recall.locates`` does with the whole key, so a message detection whose path is a bare file
 name unique among the key's issue files locates it as its full path would (loophole round L1).
 """
@@ -170,3 +174,65 @@ def grade(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]], tools
     rubric = rubric if rubric is not None else json.loads(SEVERITY_RUBRIC.read_text(encoding="utf-8"))
     return {"recall": recall_module.recall(key, detections, present), "precision": precision(key, detections),
             "severity": severity(key, detections, present, rubric)}
+
+
+def _median(values: Sequence[float]) -> Optional[float]:
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def _verdict(levels: Sequence[str], expected: str) -> str:
+    """The level most of ``levels`` give; on a tie, the one farther from ``expected``, the higher when equally far."""
+    counts = {level: levels.count(level) for level in set(levels)}
+    top = max(counts.values())
+    tied = [level for level, count in counts.items() if count == top]
+    return max(tied, key=lambda level: (abs(LEVELS.index(level) - LEVELS.index(expected)), LEVELS.index(level)))
+
+
+def grade_votes(key: Mapping[str, Any], votes: Sequence[Sequence[Mapping[str, Any]]], tools_present: Iterable[str],
+                rubric: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """``grade`` over the detections of each judge vote (each list holds the kernel's detections and that vote's own)."""
+    present = set(tools_present)
+    rubric = rubric if rubric is not None else json.loads(SEVERITY_RUBRIC.read_text(encoding="utf-8"))
+    detectable, detected = 0, 0
+    missed: List[str] = []
+    unclassified: List[str] = []
+    items = []
+    for issue in key.get("issues", []):
+        tools = set(issue.get("detectable_by", ())) & present
+        if not tools:
+            continue
+        detectable += 1
+        credited = [[d for d in vote if d.get("tool") in tools and _agrees(issue, d, key)] for vote in votes]
+        crediting = [credits for credits in credited if credits]
+        if len(crediting) < 2:
+            missed.append(issue["id"])
+            continue
+        detected += 1
+        if all(d.get("cwe") is None for credits in crediting for d in credits):
+            unclassified.append(issue["id"])
+        anchor = rubric.get("anchors", {}).get(issue.get("severity_anchor"), {})
+        expected = _level(anchor.get("severity"))
+        given_by = [next((d["severity"] for d in credits if d.get("severity")), None) for credits in crediting]
+        levels = [level for level in given_by if level]
+        if not levels or expected is None:
+            continue
+        given = _verdict(levels, expected)
+        apart = abs(LEVELS.index(given) - LEVELS.index(expected))
+        items.append({"id": issue["id"], "anchor": issue.get("severity_anchor"), "expected": expected, "given": given,
+                      "exact": apart == 0, "within_one": apart <= 1})
+    compared = len(items)
+    exact, near = sum(1 for i in items if i["exact"]), sum(1 for i in items if i["within_one"])
+    each = [precision(key, vote) for vote in votes]
+    known = sorted((p for p in each if p["precision"] is not None), key=lambda p: p["precision"])
+    shown = dict(known[(len(known) - 1) // 2]) if known else dict(each[0] if each else precision(key, []))
+    shown["precision"] = _median([p["precision"] for p in known])
+    return {"recall": {"detectable": detectable, "detected": detected, "recall": detected / detectable if detectable else None,
+                       "missed": missed, "detected_unclassified": unclassified},
+            "precision": shown,
+            "severity": {"compared": compared, "exact": exact, "within_one": near,
+                         "exact_rate": exact / compared if compared else None,
+                         "within_one_rate": near / compared if compared else None, "items": items}}

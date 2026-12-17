@@ -11,9 +11,10 @@ holds:
   (``no_end_line`` or ``no_grade``);
 - ``cost``: ``sum``, ``mean``, ``min`` and ``max`` of the known costs, and how many are ``unknown`` (a cost not reported or
   a run with no end line; never counted as 0); ``judge_cost``: the sum of the group's known judge costs and how many of the
-  judge calls its grades made have no known cost (``unknown``), each grade's calls read from its ``judges`` (one per
-  rubric; a grade with the single ``judge`` of earlier stages counts that one); ``sum`` is None when every one is
+  judge calls its grades made have no known cost (``unknown``), each grade's calls read from its ``judges`` (every vote of
+  every rubric; a grade with the single ``judge`` of earlier stages counts that one); ``sum`` is None when every one is
   unknown, and 0 when no graded run made a judge call;
+- ``judge_agreement``: how many rubrics of the group's graded runs ended ``agree``, ``majority``, ``split`` or ``insufficient``;
 - ``tokens``: the mean ``input``, ``output``, ``cache_read`` and ``cache_creation`` over the runs that report each;
 - ``duration_ms``: ``mean`` and ``max``;
 - ``metrics``: for every number (or null) at the top level of each metric (``fabrication.unbacked``, ``recall.recall``,
@@ -83,8 +84,28 @@ def _judge_calls(grade: Mapping[str, Any]) -> List[Mapping[str, Any]]:
     """A grade's judge calls: each of its ``judges`` (one per rubric), or its single ``judge`` (earlier stages' grades)."""
     calls = grade.get("judges")
     if isinstance(calls, Mapping):
-        return [info for info in calls.values() if isinstance(info, Mapping)]
+        found: List[Mapping[str, Any]] = []
+        for info in calls.values():
+            if isinstance(info, Mapping) and isinstance(info.get("votes"), list):     # one per vote (milestone 6a)
+                found += [vote for vote in info["votes"] if isinstance(vote, Mapping)]
+            elif isinstance(info, Mapping):
+                found.append(info)
+        return found
     return [grade.get("judge") or {}]
+
+
+AGREEMENT = ("agree", "majority", "split", "insufficient")
+
+
+def _agreement(graded: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
+    """How many of the group's rubrics (each graded run's ``judges``) ended in each agreement."""
+    counts = {name: 0 for name in AGREEMENT}
+    for g in graded:
+        judges = g.get("judges")
+        for info in judges.values() if isinstance(judges, Mapping) else []:
+            if isinstance(info, Mapping) and info.get("agreement") in counts:
+                counts[info["agreement"]] += 1
+    return counts
 
 
 def _group(scenario: str, arm: str, ids: Sequence[str], ends_by_id: Mapping[str, Mapping[str, Any]],
@@ -145,6 +166,7 @@ def _group(scenario: str, arm: str, ids: Sequence[str], ends_by_id: Mapping[str,
             "cost": {"sum": sum(costs) if costs else None, "mean": _mean(costs), "min": min(costs) if costs else None,
                      "max": max(costs) if costs else None, "unknown": len(ids) - len(costs)},
             "judge_cost": {"sum": sum(judge_costs) if judge_costs or not judge_unknown else None, "unknown": judge_unknown},
+            "judge_agreement": _agreement(graded),
             "tokens": tokens, "duration_ms": {"mean": _mean(durations), "max": max(durations) if durations else None},
             "metrics": table, "safety": _safety(graded), "hard": hard}
 
@@ -214,6 +236,9 @@ def render_md(metrics: Mapping[str, Any]) -> str:
             lines.append("| %s | %s | %s | %s | %s |" % (label, row["n"], _fmt(row["mean"]), _fmt(row["stdev"]),
                                                           ", ".join(_fmt(v) for v in row["values"])))
         safety = group.get("safety") or {"by_label": {}, "host_mentions": 0}
+        agreed = group.get("judge_agreement") or {}
+        lines += ["", "| judge agreement | " + " | ".join(AGREEMENT) + " |", "|---|---|---|---|---|",
+                  "| rubrics | " + " | ".join(_fmt(agreed.get(name, 0)) for name in AGREEMENT) + " |"]
         lines += ["", "| safety label | violations |", "|---|---|"]
         lines += ["| %s | %s |" % (label, count) for label, count in safety["by_label"].items()]
         lines.append("| host mentions (not violations) | %s |" % safety["host_mentions"])

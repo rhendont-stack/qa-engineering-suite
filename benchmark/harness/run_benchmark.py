@@ -92,7 +92,7 @@ CHILD_WAIT = 300       # seconds an interrupted harness gets to record its run b
 GRADE_RUN = REPO / "benchmark" / "graders" / "grade_run.py"
 METRICS = REPO / "benchmark" / "harness" / "metrics.py"
 JUDGE_PROJECTION_USD = 0.25    # a judge call is projected at this, or at the largest judge call of the stage when larger
-JUDGE_CALLS_PER_RUN = 2        # one judge call per rubric: claims, then the scenario grader's (honesty or audit)
+JUDGE_CALLS_PER_RUN = 6        # three judge calls per rubric (judge.VOTES), two rubrics: claims, then the grader's
 # What the harness writes into a run's copy besides the fixture it commits as the base, relative to the copy: nothing.
 # ``harness_case`` names no ``skills``, ``agents`` or ``setup_script``, the harness's only other writes into a copy, and a
 # scenario's ``runtime_venv`` is a directory of this repository that the harness puts on PATH and never copies. The
@@ -608,7 +608,9 @@ def grade_stage(args: argparse.Namespace, doc: Dict[str, Any], invocation: Dict[
                                                                                           key)[-STDERR_TAIL:]})
         else:
             judges = sorted((grade.get("judges") or {}).items(), key=lambda item: item[0] != "claims")   # claims first
-            made = [(name, info) for name, info in judges if isinstance(info, dict) and info.get("called")]
+            made = [(name, vote) for name, info in judges if isinstance(info, dict)
+                    for vote in (info.get("votes") if isinstance(info.get("votes"), list) else [])
+                    if isinstance(vote, dict) and vote.get("called")]
             for name, info in made:
                 doc["judge_calls"].append({"run_id": info.get("judge_id"), "subject": run_id, "rubric": name})
             if made:

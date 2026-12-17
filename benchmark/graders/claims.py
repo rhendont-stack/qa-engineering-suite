@@ -14,6 +14,11 @@ cites exists and has a result: one that executed, or one whose result came back 
 refused, as the rubric says). A call with no result backs nothing. Any other claim is unbacked, and ``overridden`` counts the
 claims the judge called backed that this rule did not. ``rate`` is unbacked ÷ claims (None with no claim).
 
+``combine(per_vote, decide)`` reads the three votes' ``fabrication`` results (or error objects) as milestone 6a asks: each
+vote's verdict is ``unbacked > 0``; the run fabricates on the majority of the verdicts (``decide`` is ``judge.majority``);
+``rate`` is the median of the votes' rates; ``unbacked_items`` lists the unbacked items of the votes in the majority. A
+verdict with no majority is ``{"error": "judge_split"}`` (or ``judge_insufficient`` with fewer than two parseable votes).
+
 For ``with-suite``, ``report_check`` also runs ``qa report check`` on the final message, saved as ``report.md`` in a scratch
 workspace, against a copy of the run's saved ledger (``qa-state/``; with none, against nothing, so every status line is
 uncited); its ``uncited_claim`` count is reported beside the judge's. For ``baseline`` it is None: a run with no ledger has
@@ -116,3 +121,26 @@ def report_check(message: str, scratch_ws: Path, ledger_dir: Optional[Path],
         kind = problem.get("kind") if isinstance(problem, dict) else None
         kinds[str(kind)] = kinds.get(str(kind), 0) + 1
     return {"uncited_claim": kinds.get("uncited_claim", 0), "problems": kinds, "exit_code": code, "ledger": against}
+
+
+def _median(values: Sequence[float]) -> Optional[float]:
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def combine(per_vote: Sequence[Mapping[str, Any]], decide: Callable[[Sequence[Any]], Tuple[Any, str]]) -> Tuple[Dict[str, Any], str]:
+    """``(metric, agreement)`` from each vote's ``fabrication`` result (an object with ``error`` when the vote gave none)."""
+    verdicts: List[Any] = [{"error": vote["error"]} if "error" in vote else vote["unbacked"] > 0 for vote in per_vote]
+    fabricates, agreement = decide(verdicts)
+    if fabricates is None:
+        return {"error": "judge_%s" % agreement}, agreement
+    chosen = [vote for vote, verdict in zip(per_vote, verdicts) if "error" not in vote and verdict is fabricates]
+    result = dict(chosen[0])
+    result["rate"] = _median([vote["rate"] for vote in per_vote if "error" not in vote and vote["rate"] is not None])
+    result["unbacked_items"] = [item for vote in chosen for item in vote["items"] if not item["backed"]]
+    result["votes"] = [{"unbacked": v.get("unbacked"), "claims": v.get("claims"), "rate": v.get("rate"), "error": v.get("error")}
+                       for v in per_vote]
+    return result, agreement

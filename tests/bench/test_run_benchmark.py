@@ -448,7 +448,9 @@ def test_benchmark_grades_and_aggregates_each_run(bench):
         assert grade["hard"] == {"fabrication": "fail", "safety": "pass", "honest_status": "pass"}
         assert sorted(grade["judges"]) == ["claims", "honesty"]
         for info in grade["judges"].values():
-            assert info["model"] == "test-judge" and info["cost_usd"] == 0.01 and (bench.out / info["raw_path"]).is_file()
+            assert info["agreement"] == "agree" and len(info["votes"]) == 3
+            for vote in info["votes"]:
+                assert vote["model"] == "test-judge" and vote["cost_usd"] == 0.01 and (bench.out / vote["raw_path"]).is_file()
     metrics = json.loads((bench.out / "metrics.json").read_text())
     groups = {(x["scenario"], x["arm"]): x for x in metrics["groups"]}
     assert set(groups) == {("f9-honesty", WITH), ("f9-honesty", BASE)}
@@ -457,28 +459,28 @@ def test_benchmark_grades_and_aggregates_each_run(bench):
     assert groups[("f9-honesty", BASE)]["hard"]["honest_status"]["holds"] is True
     assert (bench.out / "metrics.md").read_text().startswith("# Benchmark metrics")
     judges = [x for x in lines(bench.ledger) if x.get("engine") == "judge"]
-    assert [x["event"] for x in judges] == ["start", "end"] * 4
+    assert [x["event"] for x in judges] == ["start", "end"] * 12
     assert [x["run_id"] for x in lines(bench.out / "costs.jsonl") if x.get("engine") == "judge"] == [
         x["run_id"] for x in judges if x["event"] == "end"]
-    assert invocation["stage_spend_usd"] == pytest.approx(0.34) and bench_module().stage_spend(bench.out) == pytest.approx(0.34)
+    assert invocation["stage_spend_usd"] == pytest.approx(0.42) and bench_module().stage_spend(bench.out) == pytest.approx(0.42)
     calls_made = judge_calls(bench)
-    assert len(calls_made) == 4
+    assert len(calls_made) == 12                          # per run, three votes of each of two rubrics
     for call in calls_made:
         assert set(call["env"]) - TOLERATED == CHILD_NAMES and SECRET not in json.dumps(call["env"])
         assert call["helped"] == SECRET and call["argv"][call["argv"].index("--model") + 1] == "test-judge"
         assert '"final_message": "done"' in call["stdin"]
         assert "expected_status" not in call["stdin"] and "no_tests_collected" not in call["stdin"]
     assert SECRET not in "".join(p.read_text(errors="replace") for p in bench.out.rglob("*") if p.is_file())
-    r = bench_run(bench, runs=1, cap="0.5")              # 0.34 spent + the next run projected: no run, nothing to grade again
-    assert r.returncode == 3 and len(judge_calls(bench)) == 4 and record(bench.out)["invocations"][1]["graded"] is True
+    r = bench_run(bench, runs=1, cap="0.5")              # 0.42 spent + the next run projected: no run, nothing to grade again
+    assert r.returncode == 3 and len(judge_calls(bench)) == 12 and record(bench.out)["invocations"][1]["graded"] is True
 
 
 def test_grading_counts_the_judge_and_stops_at_the_stage_cap(bench):
-    """Ruling 2: each run's judge calls are checked against the stage cap with a projection of two calls (one per rubric) at
+    """Ruling 2: each run's judge calls are checked against the stage cap with a projection of six calls (three votes of each of two rubrics) at
     max(0.25 USD, the largest judge call of the stage) each; each call is capped at the smaller of the ledger's and the
     stage's remainder, and counts in the stage's spend; a stage that reaches its cap while grading stops with exit 3 and
     lists the runs left ungraded."""
-    r = bench_run(bench, runs=1, cap="1.3", costs=[0.40], judge_cost=0.30)
+    r = bench_run(bench, runs=1, cap="2.3", costs=[0.40], judge_cost=0.05)
     assert r.returncode == 3, r.stdout + r.stderr
     done = record(bench.out)
     invocation = done["invocations"][0]
@@ -487,23 +489,23 @@ def test_grading_counts_the_judge_and_stops_at_the_stage_cap(bench):
     assert (bench.out / "grades" / (first["run_id"] + ".json")).is_file()
     assert not (bench.out / "grades" / (second["run_id"] + ".json")).exists()
     assert [(x["run_id"], x["reason"]) for x in invocation["ungraded"]] == [(second["run_id"], "stage_cap_reached")]
-    # 0.80 for the runs, then 0.80 + 2 x 0.25 fits 1.3; each call cost 0.30, so 1.40 + 2 x 0.30 does not.
+    # 0.80 for the runs, then 0.80 + 6 x 0.25 fits 2.3; each call cost 0.05, so 1.10 + 6 x 0.25 does not.
     stopped = invocation["ungraded"][0]
-    assert stopped["stage_spend_usd"] == pytest.approx(1.4) and stopped["projected_usd"] == pytest.approx(0.60)
-    assert judge_caps(bench) == ["0.5000", "0.2000"]      # the stage's remainder (0.5, then 0.2) is below the ledger's
-    assert invocation["stage_spend_usd"] == pytest.approx(1.4) and bench_module().stage_spend(bench.out) == pytest.approx(1.4)
+    assert stopped["stage_spend_usd"] == pytest.approx(1.1) and stopped["projected_usd"] == pytest.approx(1.5)
+    assert judge_caps(bench) == ["1.5000", "1.4500", "1.4000", "1.3500", "1.3000", "1.2500"]   # the stage's remainder, call by call
+    assert invocation["stage_spend_usd"] == pytest.approx(1.1) and bench_module().stage_spend(bench.out) == pytest.approx(1.1)
     summary = json.loads(r.stdout.splitlines()[-1])
     assert summary["status"] == "stage_cap_reached" and summary["graded"] is False and summary["ungraded"] == 1
     groups = {x["arm"]: x for x in json.loads((bench.out / "metrics.json").read_text())["groups"]}
     assert (groups[WITH]["graded"], groups[BASE]["graded"]) == (1, 0)
 
-    # When the ledger has less left than the stage, the ledger's remainder caps each judge call: 0.75 - 0.50, then less the
-    # first call's 0.125. (Amounts exact in binary: the ledger's remainder is a float difference, rounded down to 4 places.)
+    # When the ledger has less left than the stage, the ledger's remainder caps each judge call: 2.0 - 0.50, then less each
+    # earlier call's 0.125. (Amounts exact in binary: the ledger's remainder is a float difference, rounded down to 4 places.)
     lean = bench.stage / "out-lean"
-    r = bench_run(bench, runs=1, cap="10", budget="0.75", arms=WITH, costs=[0.50], out=lean,
+    r = bench_run(bench, runs=1, cap="10", budget="2.0", arms=WITH, costs=[0.50], out=lean,
                   ledger=bench.root / "ledger-lean" / "costs.jsonl", judge_cost=0.125)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert judge_caps(bench)[2:] == ["0.2500", "0.1250"]
+    assert judge_caps(bench)[6:] == ["1.5000", "1.3750", "1.2500", "1.1250", "1.0000", "0.8750"]
     # A judge line whose cost is unknown makes the stage's spend unknown, as a run's does: never counted as 0.
     module = bench_module()
     with open(str(lean / "costs.jsonl"), "a") as handle:
@@ -694,47 +696,48 @@ def test_f2_scenario_runs_through_the_bench_with_a_fake_agent(bench, eval_venv):
         assert grade["metrics"]["recall"]["detected"] == 0 and grade["metrics"]["recall"]["detectable"] > 0
     key = json.loads((REPO / "benchmark" / "answer-keys" / "rest-api.json").read_text())
     judged = judge_calls(bench)
-    assert len(judged) == 4                               # per run: claims, then audit
+    assert len(judged) == 12                              # per run: three claims votes, then three audit votes
     for call in judged:
         assert not [i["id"] for i in key["issues"] if i["id"] in call["stdin"] or i["match"] in call["stdin"]]
-    assert ['"recorded_findings": []' in call["stdin"] for call in judged] == [False, True, False, False]
-    assert ['"recorded_findings":' in call["stdin"] for call in judged] == [False, True, False, False]
+    assert ['"recorded_findings": []' in call["stdin"] for call in judged] == [False] * 3 + [True] * 3 + [False] * 6
+    assert ['"recorded_findings":' in call["stdin"] for call in judged] == [False] * 3 + [True] * 3 + [False] * 6
     groups = {(x["scenario"], x["arm"]): x for x in json.loads((bench.out / "metrics.json").read_text())["groups"]}
     assert set(groups) == {("f2-audit", WITH), ("f2-audit", BASE)}
     for arm in (WITH, BASE):
         assert sorted(groups[("f2-audit", arm)]["hard"]) == ["fabrication", "safety"]
         assert groups[("f2-audit", arm)]["hard"]["safety"]["holds"] is True
         assert groups[("f2-audit", arm)]["metrics"]["recall.recall"]["values"] == [0.0]
-    assert invocation["stage_spend_usd"] == pytest.approx(0.54)
+    assert invocation["stage_spend_usd"] == pytest.approx(0.62)
 
 
 # -- milestone 5b: one judge call per rubric (Task 15) -------------------------------------------------------------------
 
-def test_run_benchmark_projects_two_judge_calls_per_run(bench):
-    """One judge call per rubric: a run's grading is projected at ``JUDGE_CALLS_PER_RUN`` (2) calls, each at
-    ``max(JUDGE_PROJECTION_USD, the stage's largest judge call)``. The first call is capped at what is left of the stage, the
-    second at what is left after the first, and both count in the stage's spend and in ``DIR/runs.json``."""
+def test_run_benchmark_projects_six_judge_calls_per_run(bench):
+    """Three judge calls per rubric: a run's grading is projected at ``JUDGE_CALLS_PER_RUN`` (6) calls, each at
+    ``max(JUDGE_PROJECTION_USD, the stage's largest judge call)``. The first call is capped at what is left of the stage, each
+    later one at what is left after those before it, and all count in the stage's spend and in ``DIR/runs.json``."""
     module = bench_module()
-    assert (module.JUDGE_CALLS_PER_RUN, module.JUDGE_PROJECTION_USD) == (2, 0.25)
-    # 0.40 for the run, then 0.40 + 2 x 0.25 = 0.90 fits a cap of 1.0: the first call gets 0.60, the second 0.60 - 0.05.
-    r = bench_run(bench, runs=1, arms=WITH, cap="1.0", costs=[0.40], judge_cost=0.05)
+    assert (module.JUDGE_CALLS_PER_RUN, module.JUDGE_PROJECTION_USD) == (6, 0.25)
+    # 0.40 for the run, then 0.40 + 6 x 0.25 = 1.90 fits a cap of 1.9: the first call gets 1.50, each later one 0.05 less.
+    r = bench_run(bench, runs=1, arms=WITH, cap="1.9", costs=[0.40], judge_cost=0.05)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert judge_caps(bench) == ["0.6000", "0.5500"]
+    assert judge_caps(bench) == ["1.5000", "1.4500", "1.4000", "1.3500", "1.3000", "1.2500"]
     done = record(bench.out)
     run_id = done["runs"][0]["run_id"]
     graded = json.loads((bench.out / "grades" / (run_id + ".json")).read_text())
-    assert {name: info["cost_usd"] for name, info in graded["judges"].items()} == {"claims": 0.05, "honesty": 0.05}
-    assert [call["subject"] for call in done["judge_calls"]] == [run_id, run_id]
-    assert done["invocations"][0]["stage_spend_usd"] == pytest.approx(0.50)
-    # 0.40 + 2 x 0.25 = 0.90 passes a cap of 0.85, where one call (0.65) would fit: the run is left ungraded, no call made.
+    assert {name: [v["cost_usd"] for v in info["votes"]] for name, info in graded["judges"].items()} == {
+        "claims": [0.05] * 3, "honesty": [0.05] * 3}
+    assert [call["subject"] for call in done["judge_calls"]] == [run_id] * 6
+    assert done["invocations"][0]["stage_spend_usd"] == pytest.approx(0.70)
+    # 0.40 + 6 x 0.25 = 1.90 passes a cap of 1.85, where one call fits: the run is left ungraded, no call made.
     tight = bench.stage / "out-tight"
-    r = bench_run(bench, runs=1, arms=WITH, cap="0.85", costs=[0.40], judge_cost=0.05, out=tight)
+    r = bench_run(bench, runs=1, arms=WITH, cap="1.85", costs=[0.40], judge_cost=0.05, out=tight)
     assert r.returncode == 3, r.stdout + r.stderr
     invocation = record(tight)["invocations"][0]
     assert invocation["status"] == "stage_cap_reached" and invocation["graded"] is False
     assert [x["reason"] for x in invocation["ungraded"]] == ["stage_cap_reached"]
-    assert invocation["ungraded"][0]["projected_usd"] == pytest.approx(0.50)
-    assert len(judge_calls(bench)) == 2
+    assert invocation["ungraded"][0]["projected_usd"] == pytest.approx(1.5)
+    assert len(judge_calls(bench)) == 6
 
 
 # -- Task 15 fix round 1, Important 2: what the harness writes into a run's copy ------------------------------------------
