@@ -28,7 +28,10 @@ RUNNER = textwrap.dedent('''\
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.HELPER_KEY_SOURCE = sys.argv[2]
-    import os
+    import os, time
+    _real_localtime = time.localtime                           # the clock is pinned: midday unless a test sets QA_TEST_NOW=H:M
+    _h, _m = (int(x) for x in os.environ.get("QA_TEST_NOW", "12:00").split(":"))
+    time.localtime = lambda *a: _real_localtime(*a) if a else time.struct_time((2026, 1, 1, _h, _m, 0, 3, 1, 0))
     if os.environ.get("QA_TEST_BLIND"):                       # test hooks, set by a test and absent in life
         module.process_table = lambda: {}
     if os.environ.get("QA_TEST_FILE_STATE_LIMIT"):
@@ -2414,3 +2417,38 @@ def test_run_refuses_a_work_copy_inside_the_repository_or_home(world, monkeypatc
     assert r.returncode == 0, r.stdout + r.stderr
     assert len(calls(world)) == 1
     assert os.path.realpath(str(base)) in json.loads(calls(world)[0]["settings"])["sandbox"]["filesystem"]["denyRead"]
+
+
+def _at(hour, minute):
+    import time
+    return time.struct_time((2026, 1, 1, hour, minute, 0, 3, 1, 0))
+
+
+def _harness_module():
+    spec = importlib.util.spec_from_file_location("run_skill_eval_for_clock", str(HARNESS))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_no_paid_call_starts_in_the_quiet_window(world):
+    """6a.3: 23:20 (included) to 00:00 (excluded) local time is quiet; a run refuses there (exit 3, quiet_window) and
+    writes no ledger line, one minute either side it goes on."""
+    module = _harness_module()
+    assert module.QUIET_WINDOW == (1400, 1440)
+    assert [module.in_quiet_window(_at(h, m)) for h, m in ((23, 19), (23, 20), (23, 59), (0, 0))] == [False, True, True, False]
+    r = run(world, env={"QA_TEST_NOW": "23:30"})
+    assert r.returncode == 3 and json.loads(r.stdout)["reason"] == "quiet_window", r.stdout + r.stderr
+    assert not world.ledger.exists() and calls(world) == [] and records(world) == []
+    assert run(world, env={"QA_TEST_NOW": "23:19"}).returncode == 0 and len(records(world)) == 1
+
+
+def test_every_ledger_line_carries_the_stage(world):
+    """6a.3: --stage puts the stage on the run's start and end lines; without it the lines carry no stage key."""
+    assert run(world, "--stage", "s1").returncode == 0
+    lines = [json.loads(line) for line in world.ledger.read_text().splitlines()]
+    assert [line["event"] for line in lines] == ["start", "end"] and {line["stage"] for line in lines} == {"s1"}
+    assert run(world).returncode == 0
+    assert "stage" not in [json.loads(line) for line in world.ledger.read_text().splitlines()][-1]
+    r = run(world, "--stage", "bad stage")
+    assert r.returncode == 2 and len(world.ledger.read_text().splitlines()) == 4

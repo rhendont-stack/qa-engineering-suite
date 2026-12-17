@@ -1,12 +1,14 @@
 """The benchmark's judge: one ``claude -p --output-format json`` call, with no tools, that grades a run's saved material
 against one rubric.
 
-``run_judge(rubric, material, *, model, budget_usd, ledger, out, required, subject="", stage_remaining_usd=None,
+``run_judge(rubric, material, *, model, budget_usd, ledger, out, required, subject="", stage_remaining_usd=None, stage=None,
 timeout=…)``:
 
 - **Refusals.** ``JudgeRefused`` (nothing called, no ledger line) when ``ANTHROPIC_API_KEY`` is not set, ``claude`` is not
   on ``PATH``, the installed CLI's ``--help`` does not list every flag in ``REQUIRED_FLAGS``, or the ledger refuses
   (``check_budget``: a run in flight, an unknown cost, the budget spent; ``run_cap``: too little left).
+- **Quiet window.** Inside ``run_skill_eval.QUIET_WINDOW`` (23:20 to 00:00 local) the call is refused (``JudgeRefused``,
+  ``quiet_window``) before anything else: no ledger line. ``stage``, when given, is carried by the ``start`` and ``end`` lines.
 - **Isolation**, the same as the harness's agent: the environment is ``child_env`` (``PATH``, a ``HOME`` and a
   ``CLAUDE_CONFIG_DIR`` made for this call, ``DISABLE_TELEMETRY=1``, ``CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1``; nothing
   inherited, so no key); the key reaches the CLI only through an ``apiKeyHelper`` (``write_key_helper``) named in a
@@ -140,7 +142,9 @@ def _result_event(stdout: str) -> Dict[str, Any]:
 
 def run_judge(rubric: str, material: Mapping[str, Any], *, model: str, budget_usd: float, ledger: Any, out: Path,
               required: str, subject: str = "", stage_remaining_usd: Optional[float] = None, timeout: int = DEFAULT_TIMEOUT,
-              exe: Optional[str] = None) -> Dict[str, Any]:
+              exe: Optional[str] = None, stage: Optional[str] = None) -> Dict[str, Any]:
+    if _harness.in_quiet_window():
+        raise JudgeRefused("quiet_window: no paid call starts between 23:20 and 00:00 local time")
     key = os.environ.get(KEY_VAR, "")
     if not key:
         raise JudgeRefused("%s is not set; the judge is paid with an API key from that variable and never asks for one"
@@ -168,6 +172,8 @@ def run_judge(rubric: str, material: Mapping[str, Any], *, model: str, budget_us
         try:
             settings.write_text(json.dumps({"apiKeyHelper": _harness.write_key_helper(key, helper_dir)}), encoding="utf-8")
             with book.locked():
+                if _harness.in_quiet_window():
+                    raise JudgeRefused("quiet_window: no paid call starts between 23:20 and 00:00 local time")
                 remaining = min(_harness.check_budget(book.read(), budget_usd), budget_usd)
                 if stage_remaining_usd is not None:
                     remaining = min(remaining, stage_remaining_usd)
@@ -176,8 +182,11 @@ def run_judge(rubric: str, material: Mapping[str, Any], *, model: str, budget_us
                         "--disable-slash-commands", "--setting-sources", "project", "--strict-mcp-config", "--mcp-config",
                         str(mcp), "--settings", str(settings), "--no-session-persistence", "--system-prompt", SYSTEM_PROMPT,
                         "--max-budget-usd", cap]
-                book.append({"event": "start", "run_id": judge_id, "timestamp": _harness.now_utc(),
-                             "case_id": "judge:%s" % subject, "config": "judge", "model": model, "engine": "judge"})
+                begin = {"event": "start", "run_id": judge_id, "timestamp": _harness.now_utc(),
+                         "case_id": "judge:%s" % subject, "config": "judge", "model": model, "engine": "judge"}
+                if stage is not None:
+                    begin["stage"] = stage
+                book.append(begin)
         except _harness.Refused as exc:
             raise JudgeRefused(str(exc))
         outcome = _harness.execute(argv, prompt, home, timeout, _harness.child_env(home, config))
@@ -203,6 +212,8 @@ def run_judge(rubric: str, material: Mapping[str, Any], *, model: str, budget_us
            "cost_usd": cost, "cost_unknown": cost is None, "duration_ms": metrics["duration_ms"],
            "wall_ms": outcome.get("wall_ms"), "tokens": metrics["tokens"], "max_budget_usd": cap,
            "stage_remaining_usd": stage_remaining_usd}
+    if stage is not None:
+        end["stage"] = stage
     try:                                      # first the ledger line, before anything that can fail
         book.append(end)
     except OSError:

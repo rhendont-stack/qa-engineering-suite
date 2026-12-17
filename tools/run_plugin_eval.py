@@ -39,10 +39,13 @@ The budget authority is the ledger (``--ledger``), shared with ``tools/run_skill
 lock: a ``start`` line before the run and an ``end`` line the moment it finishes, before any evidence is written. A
 ``start`` with no ``end``, or an ``end`` with an unknown cost, refuses every later run. Under the same lock, before the
 ``start`` line, the stage cap is checked: what the stage has spent (``stage_spend``: the cost of every ``end`` line
-whose ``stage`` is ``--stage``) plus the run's ``projection`` (each selected case's worst cost by kind,
-``CASE_WORST_USD``, times ``--runs``) must not pass ``--stage-cap-usd``. Otherwise, and when the stage's spend or a
-case's worst cost is unknown, the run is refused (exit 3, ``stage_cap_reached``). The run's cap (``--max-cost-usd``) is
-the smaller of the budget left over the whole ledger and the stage cap less the stage's spend. The cost is the result's
+whose ``stage`` is ``--stage``) plus the run's ``projection`` must not pass ``--stage-cap-usd``. Otherwise, and when the stage's spend or a
+case's kind has no projection, the run is refused (exit 3, ``stage_cap_reached``). The run's cap (``--max-cost-usd``) is
+the smaller of the budget left over the whole ledger and the stage cap less the stage's spend. The projection is an estimate, not
+a bound: per case, ``--runs`` times the larger of ``CASE_PROJECTION_USD`` for its kind and the stage's measured unit for that
+kind (``stage_units``: the largest ``cost_usd`` per case and run among the stage's ``end`` lines whose cases are all of the
+kind). The bound is ``--max-cost-usd``, which the wrapper enforces on each invocation. No invocation starts in the quiet window
+(``run_skill_eval.QUIET_WINDOW``): it is refused (exit 3, ``quiet_window``) before any ledger line. The cost is the result's
 ``costUsd`` (judge calls included); a missing or unreadable ``costUsd``, a missing result and an interrupted run are
 recorded as unknown, never as 0. The ``end`` line carries ``stage``.
 
@@ -119,6 +122,7 @@ redact = _harness.redact
 key_forms = _harness.key_forms
 now_utc = _harness.now_utc
 MARKER = _harness.MARKER
+in_quiet_window = _harness.in_quiet_window
 
 REPO = Path(__file__).resolve().parent.parent
 PLUGIN_NAME = "qa-engineering-suite"
@@ -130,7 +134,7 @@ FORBIDDEN_TOOLS = frozenset({"Bash", "Write", "Edit", "NotebookEdit", "WebFetch"
 # The flags without which a run could publish, overspend or wait on a prompt: the CLI's help must list each.
 ESSENTIAL_FLAGS = ("--no-publish", "--max-cost-usd", "--trust-plugin", "--eval-dir", "--output-dir", "--json")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
-STAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+STAGE_NAME = _harness.STAGE_NAME
 TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
 GRANT_LINE = re.compile(r"^(\s*)allowed_tools\s*:\s*(.*?)\s*$")
 # A line names the grant key when, once YAML's ``\x``, ``\u`` and ``\U`` escapes are decoded and the line is
@@ -145,9 +149,9 @@ ESCAPED_BREAK = re.compile(r"\\(?:\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029])[ 
 OTHER_LINE_BREAKS = "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 # The run error the CLI reports when a run stops at its case's own ``max_turns``: the run is still graded as usual.
 TURN_LIMIT = re.compile(r"\A(?:exit \d+: )?Reached maximum number of turns \(\d+\)\Z")
-# The most one run of a case can cost, in USD, by the case's kind (its folder name up to the first ``-``): milestone
-# 5a's largest measured run of each kind, rounded up. ``projection`` sums them over the cases and runs asked for.
-CASE_WORST_USD = {"trigger": 0.10, "near": 0.10, "boundary": 0.20}
+# A floor for what one run of a case costs, in USD, by the case's kind (its folder name up to the first ``-``): an estimate
+# from milestone 5a, not a bound (13 single cases cost more). ``projection`` takes the larger of it and the stage's measured unit.
+CASE_PROJECTION_USD = {"trigger": 0.10, "near": 0.10, "boundary": 0.20}
 # Where a procfs-class filesystem sits when a host has one (Linux; FreeBSD's Linux compatibility layer).
 PROC_ROOTS = ("/proc", "/compat/linux/proc")
 # How deep ``redact_value`` copies a value: a list or object below this depth is replaced by ``DEEPER``.
@@ -191,6 +195,9 @@ def emit(text: str, key: str = "", stream: Any = None) -> None:
 def usage_error(message: str) -> "SystemExit":
     emit("error: " + message, "", sys.stderr)       # the caller's own arguments and paths, never text from the CLI
     return SystemExit(2)
+
+
+QUIET_MESSAGE = "quiet_window: no paid call starts between 23:20 and 00:00 local time"
 
 
 def refuse(message: str, kind: Optional[str] = None, key: str = "") -> int:
@@ -369,18 +376,44 @@ def set_runs(case_dir: Path, runs: int) -> None:
 
 # -- the stage cap ----------------------------------------------------------------------------------------------------
 
-def projection(cases: Sequence[Path], runs: int) -> float:
-    """The most the run can cost: ``runs`` times ``CASE_WORST_USD`` of each case's kind, its folder name up to the first
-    ``-``. Raises ``Refusal`` (``stage_cap_reached``) for a case of a kind with no worst cost, whose run cannot be shown
-    to fit the stage cap."""
+def _kind(case: Path) -> str:
+    return Path(case).name.split("-", 1)[0]
+
+
+def stage_units(lines: Sequence[Dict[str, Any]], stage: str) -> Dict[str, float]:
+    """Per case kind, the largest ``cost_usd / (len(cases) * runs)`` among the ``end`` lines of ``stage`` whose cases are all
+    of that kind (a case's kind is its name up to the first ``-``). Lines with an unknown or unreadable cost, no cases or no
+    runs are skipped."""
+    units: Dict[str, Decimal] = {}
+    for line in lines:
+        if line.get("event") != "end" or line.get("stage") != stage:
+            continue
+        names, runs = line.get("cases"), line.get("runs")
+        cost = None if line.get("cost_unknown") else _amount(line.get("cost_usd"))
+        if (cost is None or not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names)
+                or isinstance(runs, bool) or not isinstance(runs, int) or runs <= 0):
+            continue
+        kinds = {n.split("-", 1)[0] for n in names}
+        if len(kinds) != 1:
+            continue
+        unit = Decimal(repr(cost)) / (len(names) * runs)
+        kind = kinds.pop()
+        if kind not in units or unit > units[kind]:
+            units[kind] = unit
+    return {kind: float(unit) for kind, unit in units.items()}
+
+
+def projection(cases: Sequence[Path], runs: int, units: Mapping[str, float]) -> float:
+    """What the run is projected to cost: per case, ``runs`` times the larger of ``CASE_PROJECTION_USD`` for its kind and
+    ``units`` (the stage's measured unit, ``stage_units``) for it. An estimate, not a bound. Raises ``Refusal``
+    (``stage_cap_reached``) for a case of a kind with no projection, which cannot be shown to fit the stage cap."""
     total = Decimal(0)
     for case in cases:
-        name = Path(case).name
-        kind = name.split("-", 1)[0]
-        if kind not in CASE_WORST_USD:
-            raise Refusal("stage_cap_reached", "stage_cap_reached: %s is a case of kind %r, which has no worst cost in "
-                          "CASE_WORST_USD, so the run's projection cannot be made" % (name, kind))
-        total += runs * Decimal(repr(CASE_WORST_USD[kind]))
+        kind = _kind(case)
+        if kind not in CASE_PROJECTION_USD:
+            raise Refusal("stage_cap_reached", "stage_cap_reached: %s is a case of kind %r, which has no projection in "
+                          "CASE_PROJECTION_USD, so the run's projection cannot be made" % (Path(case).name, kind))
+        total += runs * max(Decimal(repr(CASE_PROJECTION_USD[kind])), Decimal(repr(units.get(kind, 0))))
     return float(total)
 
 
@@ -775,6 +808,8 @@ def _main(argv: Sequence[str], exposed: Callable[[], bool]) -> int:
     if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:   # a hang-up set to be ignored (nohup) stays ignored
         signal.signal(signal.SIGHUP, _on_signal)
     args = parse(argv)
+    if in_quiet_window():
+        return refuse(QUIET_MESSAGE, "quiet_window")
     if exposed():
         return refuse("key_reachable_by_read_tools: this host can show a process's environment as a file (a "
                       "procfs-class filesystem), and claude plugin eval gives its runs the key through the "
@@ -805,7 +840,7 @@ def _main(argv: Sequence[str], exposed: Callable[[], bool]) -> int:
             selected = check_cases(staged["cases"], args.case)
             if not selected:
                 raise usage_error("no case of %s matches --case %s" % (args.skill, args.case))
-            projected = projection(selected, args.runs)
+            projection(selected, args.runs, {})       # a kind with no projection refuses before anything is spent
         except Refused as exc:
             return refuse(str(exc), getattr(exc, "kind", None), key)
         for case in check_cases(staged["cases"], None):
@@ -814,24 +849,27 @@ def _main(argv: Sequence[str], exposed: Callable[[], bool]) -> int:
         if missing:
             return refuse("the installed claude CLI's plugin eval does not list %s; refusing to run without them"
                           % ", ".join(missing), None, key)
-        return _run(args, key, exe, tmp, export_root, sha, staged, [c.name for c in selected], out, projected)
+        return _run(args, key, exe, tmp, export_root, sha, staged, [c.name for c in selected], out, selected)
     finally:
         shutil.rmtree(str(tmp), ignore_errors=True)
 
 
 def _run(args: argparse.Namespace, key: str, exe: str, tmp: Path, export_root: Path, sha: str, staged: Dict[str, Any],
-         cases: List[str], out: Path, projected: float) -> int:
+         cases: List[str], out: Path, selected: Sequence[Path]) -> int:
     ledger = Ledger(Path(args.ledger))
     run_id = uuid.uuid4().hex[:12]
     case_id = "plugin-eval:" + args.skill
     try:
         with ledger.locked():
+            if in_quiet_window():
+                return refuse(QUIET_MESSAGE, "quiet_window")
             records = ledger.read()
+            projected = projection(selected, args.runs, stage_units(records, args.stage))
             stage_left = check_stage(records, args.stage, projected, args.stage_cap_usd)
             cap = run_cap(min(check_budget(records, args.budget_usd), stage_left))
             command = build_command(exe, export_root, args.skill, args, cap)
             start = {"event": "start", "run_id": run_id, "timestamp": now_utc(), "case_id": case_id,
-                     "config": "plugin-eval", "model": args.model}
+                     "config": "plugin-eval", "model": args.model, "stage": args.stage}
             append_bytes(ledger.path, json_bytes(start, key))
     except Refused as exc:
         return refuse(str(exc), getattr(exc, "kind", None), key)

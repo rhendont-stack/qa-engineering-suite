@@ -218,3 +218,31 @@ def test_judge_answer_must_be_exactly_one_object_with_its_key(fake):
     assert (done["status"], done["cost_usd"]) == ("ok", 0.03)
     fake.set(result='{"claims": [], "scenarios": []}')
     assert ask(module, fake, "both", required="scenarios")["answer"] == {"claims": [], "scenarios": []}
+
+
+def _at(hour, minute):
+    import time
+    return time.struct_time((2026, 1, 1, hour, minute, 0, 3, 1, 0))
+
+
+def test_no_paid_call_starts_in_the_quiet_window(fake, monkeypatch):
+    """6a.3: inside 23:20-00:00 local time the judge is refused (quiet_window) and writes no ledger line; the CLI is not called."""
+    import time
+    module = judge_module()
+    monkeypatch.setattr(time, "localtime", lambda *a: _at(23, 30))
+    with pytest.raises(module.JudgeRefused, match="quiet_window"):
+        ask(module, fake)
+    assert not fake.ledger.exists() and fake.calls() == []
+    monkeypatch.setattr(time, "localtime", lambda *a: _at(23, 19))
+    assert ask(module, fake)["status"] == "ok" and len(lines(fake.ledger)) == 2
+
+
+def test_every_ledger_line_carries_the_stage(fake, monkeypatch):
+    """6a.3: stage= puts the stage on the judge call's start and end lines; without it neither carries one."""
+    import time
+    monkeypatch.setattr(time, "localtime", lambda *a: _at(12, 0))
+    module = judge_module()
+    ask(module, fake, stage="s1")
+    assert {line["stage"] for line in lines(fake.ledger)} == {"s1"} and len(lines(fake.ledger)) == 2
+    ask(module, fake, subject="run2")
+    assert ["stage" in line for line in lines(fake.ledger)[2:]] == [False, False]

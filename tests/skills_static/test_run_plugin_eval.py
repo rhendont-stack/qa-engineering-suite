@@ -160,8 +160,11 @@ FAKE = textwrap.dedent('''\
 # The tests' own launcher: the wrapper's internal entry point with a host check that answers False (see the docstring).
 DRIVER = textwrap.dedent('''\
     import importlib.util
-    import sys
+    import os, sys, time
 
+    _real_localtime = time.localtime                           # the clock is pinned: midday unless a test sets QA_TEST_NOW=H:M
+    _h, _m = (int(x) for x in os.environ.get("QA_TEST_NOW", "12:00").split(":"))
+    time.localtime = lambda *a: _real_localtime(*a) if a else time.struct_time((2026, 1, 1, _h, _m, 0, 3, 1, 0))
     spec = importlib.util.spec_from_file_location("run_plugin_eval_under_test", sys.argv[1])
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -461,7 +464,8 @@ def test_plugin_eval_passes_no_publish_and_the_remaining_budget(suite):
     assert not [a for a in argv if a.startswith(FORBIDDEN_FLAGS)]
     start_line, end = ledger(suite)[2:]
     assert start_line == {"event": "start", "run_id": end["run_id"], "timestamp": start_line["timestamp"],
-                          "case_id": "plugin-eval:qa-demo", "config": "plugin-eval", "model": "test-model"}
+                          "case_id": "plugin-eval:qa-demo", "config": "plugin-eval", "model": "test-model",
+                              "stage": "test-stage"}
     assert end["engine"] == "claude plugin eval" and end["skill"] == "qa-demo" and end["case_id"] == "plugin-eval:qa-demo"
     assert end["cases"] == ["trigger-en-01", "trigger-en-02"] and end["runs"] == 2 and end["exit_code"] == 0
     assert end["partial"] is False and end["cost_usd"] == 0.42 and end["cost_unknown"] is False
@@ -825,14 +829,14 @@ def test_plugin_eval_sighup_writes_the_end_line_and_scans(suite):
 
 
 def test_plugin_eval_stage_cap_refuses_a_projection_over_the_cap(suite):
-    """m4: what the stage has spent (its end lines in the ledger) plus the run's projection (each selected case's worst
+    """m4: what the stage has spent (its end lines in the ledger) plus the run's projection (each selected case's projected
     cost by kind, times --runs) must not pass --stage-cap-usd, and the CLI's --max-cost-usd is the smaller of the
     ledger's remainder and the stage's. A case of a kind with no worst cost cannot be projected, which refuses the run
     too."""
     module = load_wrapper()
-    assert module.CASE_WORST_USD == {"trigger": 0.10, "near": 0.10, "boundary": 0.20}
+    assert module.CASE_PROJECTION_USD == {"trigger": 0.10, "near": 0.10, "boundary": 0.20}
     cases = [pathlib.Path("plugin-evals/x/trigger-en-01"), pathlib.Path("near-es-02"), pathlib.Path("boundary-host")]
-    assert module.projection(cases, 3) == 1.2 and module.projection(cases[:1], 1) == 0.1
+    assert module.projection(cases, 3, {}) == 1.2 and module.projection(cases[:1], 1, {}) == 0.1
 
     r = run(suite, stage="s1", stage_cap="0.19", COST="0.15")          # two trigger cases, one run each: 0.20
     assert r.returncode == 3 and json.loads(r.stdout)["status"] == "stage_cap_reached", r.stdout + r.stderr
@@ -900,3 +904,44 @@ def test_plugin_eval_refuses_where_process_environments_are_files(suite):
     assert "key_reachable_by_read_tools" in r.stderr
     assert calls(suite) == [] and not suite.ledger.exists() and not suite.out.exists()
     assert list(suite.tmp.iterdir()) == []
+
+
+def test_no_paid_call_starts_in_the_quiet_window(suite):
+    """6a.3: no invocation starts from 23:20 (included) to 00:00 (excluded) local time: exit 3, quiet_window, no ledger
+    line and no CLI call; just before the window it runs."""
+    module = load_wrapper()
+    at = lambda h, m: time.struct_time((2026, 1, 1, h, m, 0, 3, 1, 0))
+    assert [module.in_quiet_window(at(h, m)) for h, m in ((23, 19), (23, 20), (23, 59), (0, 0))] == [False, True, True, False]
+    r = run(suite, env={"QA_TEST_NOW": "23:30"})
+    assert r.returncode == 3 and json.loads(r.stdout)["status"] == "quiet_window", r.stdout + r.stderr
+    assert "quiet_window" in r.stderr and ledger(suite) == [] and eval_calls(suite) == []
+    assert run(suite, env={"QA_TEST_NOW": "23:19"}).returncode == 0 and len(ledger(suite)) == 2
+
+
+def test_every_ledger_line_carries_the_stage(suite):
+    """6a.3: the start line carries the stage, as the end line does."""
+    assert run(suite, stage="s1").returncode == 0
+    assert [(line["event"], line["stage"]) for line in ledger(suite)] == [("start", "s1"), ("end", "s1")]
+
+
+def test_case_projection_takes_the_stage_measured_unit_when_larger(suite):
+    """6a.3: the projection is the larger of the kind's floor and the stage's measured unit (largest end-line cost per case
+    and run among the stage's lines whose cases are all of one kind); the unit changes what the stage cap sees."""
+    module = load_wrapper()
+    trig_a, trig_b = pathlib.Path("trigger-en-01"), pathlib.Path("trigger-en-02")
+    near = pathlib.Path("near-en-01")
+    end = {"event": "end", "stage": "t", "cases": ["trigger-en-01", "trigger-en-02"], "runs": 3, "cost_usd": 1.08,
+           "cost_unknown": False}
+    mixed = dict(end, cases=["trigger-en-01", "near-en-01"], cost_usd=9.0)
+    other = dict(end, stage="u", cost_usd=9.0)
+    unknown = dict(end, cost_usd=None, cost_unknown=True)
+    assert module.stage_units([end, mixed, other, unknown, {"event": "start", "stage": "t"}], "t") == {"trigger": 0.18}
+    assert module.stage_units([end, dict(end, cost_usd=0.6)], "t") == {"trigger": 0.18}
+    assert module.projection([trig_a, trig_b], 3, {"trigger": 0.18}) == pytest.approx(1.08)
+    assert module.projection([trig_a, trig_b], 3, {"trigger": 0.05}) == pytest.approx(0.60)
+    assert module.projection([near], 3, {}) == pytest.approx(0.30)
+    # in a run: stage s1 measured 0.30 per case (0.60 for two cases, one run); the next run's projection is 0.60, not 0.20
+    assert run(suite, stage="s1", stage_cap="5", COST="0.60").returncode == 0
+    r = run(suite, stage="s1", stage_cap="1.1")                # 0.60 spent and 0.60 projected pass 1.1; the floor's 0.20 would not
+    assert r.returncode == 3 and json.loads(r.stdout)["status"] == "stage_cap_reached" and len(eval_calls(suite)) == 1
+    assert run(suite, stage="s1", stage_cap="1.2").returncode == 0
