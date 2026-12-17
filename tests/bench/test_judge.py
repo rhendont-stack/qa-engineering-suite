@@ -334,3 +334,22 @@ def test_run_votes_lets_a_quiet_window_refusal_through(fake, monkeypatch):
         module.run_votes("Answer.", {"final_message": "x"}, model="test-judge", budget_usd=1.0, ledger=fake.ledger,
                          out=fake.out, required="claims", subject="run1", stage="s1")
     assert not fake.ledger.exists() and fake.calls() == []
+
+
+def test_run_votes_never_reports_a_partial_cost_as_complete(tmp_path):
+    """A vote made with an unknown cost makes the votes' cost unknown (None), however many others are known: an unreported
+    cost is never 0 and never left out of a sum that looks complete."""
+    module = judge_module()
+
+    def calls_costing(*costs):
+        queue = list(costs)
+
+        def fake_judge(rubric, material, **given):
+            cost = queue.pop(0)
+            return {"answer": {"claims": []}, "model": given["model"], "cost_usd": cost, "cost_unknown": cost is None,
+                    "raw_path": None, "judge_id": "j", "status": "ok"}
+        return fake_judge
+    for costs, want in (((0.1, 0.2, 0.3), 0.6), ((0.1, None, 0.3), None), ((None, None, None), None)):
+        done = module.run_votes("R", {"final_message": "x"}, model="m", budget_usd=1.0, ledger=tmp_path / "l.jsonl",
+                                out=tmp_path, required="claims", subject="run1", judge=calls_costing(*costs))
+        assert done["cost_usd"] == pytest.approx(want) if want is not None else done["cost_usd"] is None, costs

@@ -287,8 +287,8 @@ def run_votes(rubric: str, material: Mapping[str, Any], *, model: str, budget_us
     """``VOTES`` judge calls on one rubric and one material, each its own ``run_judge`` (its own material tag, its own
     ``--max-budget-usd``: the stage's remainder less what the earlier calls cost, the ledger's less what it records), saved
     as ``grades/<subject>.v<n>.judge-{prompt,raw,stderr}.txt``. Returns ``{"answers", "calls", "cost_usd"}``: each call's
-    parsed answer or error object, its record (``called`` is false for a vote not made), and the sum of the known costs
-    (None when every call made has an unknown cost). A vote is not made, and its answer is ``judge_unparseable``, when
+    parsed answer or error object, its record (``called`` is false for a vote not made), and the sum of their costs
+    (None when any call made has an unknown cost). A vote is not made, and its answer is ``judge_unparseable``, when
     nothing is left of the stage (a cap below the CLI flag's smallest). ``JudgeRefused`` is not caught: a refusal on any call
     ends the votes, and the earlier calls keep their ledger lines. ``judge`` replaces ``run_judge`` (tests)."""
     call_judge = judge or run_judge
@@ -309,10 +309,11 @@ def run_votes(rubric: str, material: Mapping[str, Any], *, model: str, budget_us
         answers.append(ran["answer"] if isinstance(ran.get("answer"), dict) else dict(UNPARSEABLE))
         calls.append(dict(ran, called=True))
         left = left_after(left, ran)
-    known = [c["cost_usd"] for c in calls if c.get("called") and c.get("cost_unknown") is False
-             and isinstance(c.get("cost_usd"), (int, float)) and not isinstance(c.get("cost_usd"), bool)]
     made = [c for c in calls if c.get("called")]
-    return {"answers": answers, "calls": calls, "cost_usd": sum(known) if known or not made else None}
+    known = [c["cost_usd"] for c in made if c.get("cost_unknown") is False
+             and isinstance(c.get("cost_usd"), (int, float)) and not isinstance(c.get("cost_usd"), bool)]
+    total = sum(known) if len(known) == len(made) else None      # a made vote of unknown cost leaves the sum unknown
+    return {"answers": answers, "calls": calls, "cost_usd": total}
 
 
 def _parses(value: Any) -> bool:

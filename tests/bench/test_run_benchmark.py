@@ -740,6 +740,19 @@ def test_run_benchmark_projects_six_judge_calls_per_run(bench):
     assert len(judge_calls(bench)) == 6
 
 
+def test_projection_uses_the_largest_judge_call_when_it_passes_a_quarter_dollar(bench):
+    """A judge call is projected at max(0.25, the stage's largest judge call). Two runs cost 0.80; 0.80 + 6 x 0.25 fits a cap
+    of 2.6, and the first run's six calls (0.30 each) leave 1.8 of it spent, so the second run's projection, 6 x 0.30, does not
+    fit: it is left ungraded."""
+    r = bench_run(bench, runs=1, cap="2.6", costs=[0.40], judge_cost=0.30)
+    assert r.returncode == 3, r.stdout + r.stderr
+    invocation = record(bench.out)["invocations"][0]
+    assert invocation["status"] == "stage_cap_reached" and invocation["graded"] is False
+    assert judge_caps(bench) == ["1.8000", "1.5000", "1.2000", "0.9000", "0.6000", "0.3000"]
+    stopped = invocation["ungraded"][0]
+    assert stopped["stage_spend_usd"] == pytest.approx(2.6) and stopped["projected_usd"] == pytest.approx(1.8)
+
+
 # -- Task 15 fix round 1, Important 2: what the harness writes into a run's copy ------------------------------------------
 
 def test_the_harness_writes_nothing_into_a_benchmark_copy_beyond_the_committed_fixture():

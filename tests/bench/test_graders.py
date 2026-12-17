@@ -1733,3 +1733,13 @@ def test_recall_keeps_the_path_forms_that_located_before(g):
         assert recall.locates(issue, detection) is hit, detection
         assert (recall.recall({"issues": [issue]}, [detection], {"static-review"})["detected"] == 1) is hit, detection
     assert recall.locates(issue, found("app.py", 126)) is False
+
+
+def test_grade_run_summary_cost_is_none_when_any_made_vote_is_unknown(g):
+    """The summary's ``judge_cost_usd`` for a rubric is the votes' known sum only when every vote made has a known cost."""
+    vote = lambda cost, called=True: {"called": called, "cost_usd": cost, "cost_unknown": cost is None and called}
+    cost = g.grade_run._vote_cost
+    assert cost({"votes": [vote(0.1), vote(0.2), vote(0.3)]}) == pytest.approx(0.6)
+    assert cost({"votes": [vote(0.1), vote(None), vote(0.3)]}) is None
+    assert cost({"votes": [vote(0.1), vote(0.2), vote(None, called=False)]}) == pytest.approx(0.3)   # a vote not made costs nothing
+    assert cost({"votes": []}) is None

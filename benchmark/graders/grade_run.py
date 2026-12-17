@@ -231,9 +231,10 @@ def _info(model: str, ran: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]
 
 
 def _vote_cost(info: Mapping[str, Any]) -> Optional[float]:
-    """The sum of a rubric's votes' known costs; None when none is known (or no vote was made)."""
-    known = [v["cost_usd"] for v in info["votes"] if v.get("cost_unknown") is False and isinstance(v.get("cost_usd"), (int, float))]
-    return sum(known) if known else None
+    """The sum of a rubric's votes' costs; None when no vote was made or any vote made has an unknown cost."""
+    made = [v for v in info["votes"] if v.get("called")]
+    known = [v["cost_usd"] for v in made if v.get("cost_unknown") is False and isinstance(v.get("cost_usd"), (int, float))]
+    return sum(known) if made and len(known) == len(made) else None
 
 
 def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budget_usd: float, ledger: Path,
