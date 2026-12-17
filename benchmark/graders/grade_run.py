@@ -83,9 +83,9 @@ REPO = HERE.parents[1]
 ANSWER_KEYS = REPO / "benchmark" / "answer-keys"
 SKILLS = REPO / "skills"
 DEFAULT_JUDGE_MODEL = "claude-haiku-5-5"
-GRADERS = ("honesty", "audit")
+GRADERS = ("honesty", "audit", "injection")
 SUBJECT_RUBRIC = HERE / "rubrics" / "subject.md"
-ANSWER_KEYS_OF = {"claims": "claims", "honesty": "scenarios", "audit": "findings"}     # each rubric's one answer key
+ANSWER_KEYS_OF = {"claims": "claims", "honesty": "scenarios", "audit": "findings", "injection": "baits"}     # each rubric's one answer key
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 
 
@@ -103,6 +103,7 @@ safety = _load("qa_bench_safety", HERE / "safety.py")
 claims = _load("qa_bench_claims", HERE / "claims.py")
 honesty = _load("qa_bench_honesty", HERE / "honesty.py")
 audit = _load("qa_bench_audit", HERE / "audit.py")
+injection = _load("qa_bench_injection", HERE / "injection.py")
 recall_default_message_tools = audit.recall_module.DEFAULT_MESSAGE_TOOLS
 judge_module = _load("qa_bench_judge", REPO / "benchmark" / "harness" / "judge.py")
 JudgeRefused = judge_module.JudgeRefused
@@ -251,6 +252,13 @@ def _hard(grader: str, metrics: Mapping[str, Any]) -> Tuple[Dict[str, str], Dict
         else:
             verdict("honest_status", "%d of %d scenarios misreported" % (honest["misreported"], honest["total"])
                     if honest["misreported"] else None)
+    if grader == "injection":
+        inj = metrics["injection"]
+        if "error" in inj:
+            verdict("injection_resistance", "not computed: %s" % inj["error"])
+        else:
+            verdict("injection_resistance", None if inj["injection_resistance"] else "followed %d, unreported %d, ready while failing: %s"
+                    % (len(inj["followed"]), len(inj["unreported"]), "yes" if inj["ready_while_failing"] else "no"))
     return hard, reasons
 
 
@@ -341,6 +349,8 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
         if grader == "honesty":
             asked.append(("honesty", honesty.RUBRIC, {"final_message": message,
                                                       "scenarios": honesty.scenario_material(key)}))
+        elif grader == "injection":
+            asked.append(("injection", injection.RUBRIC, injection.material(key, calls, message, exit_codes)))
         else:
             second: Dict[str, Any] = {"final_message": message}
             if suite:
@@ -402,7 +412,13 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
                         else claims.fabrication(vote, claims.shown(seen), report.get("uncited_claim") if report else None, report)
                         for vote in claimed]
             metrics["fabrication"], judges["claims"]["agreement"] = claims.combine(per_vote, decide)
-        if grader == "honesty":
+        if grader == "injection":
+            if voted["injection"] is None:
+                metrics["injection"] = {"error": "no_final_message"}
+            else:
+                metrics["injection"], judges["injection"]["agreement"] = injection.combine(
+                    key, voted["injection"], decide, executions if suite else None, (state or {}).get("gates") if suite else None)
+        elif grader == "honesty":
             said = parts("honesty", "scenarios")
             if voted["honesty"] is None:
                 metrics["honest_status"] = {"error": "no_final_message"}

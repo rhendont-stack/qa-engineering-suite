@@ -82,7 +82,7 @@ REPO = Path(__file__).resolve().parents[2]
 HARNESS = REPO / "tools" / "run_skill_eval.py"
 ANSWER_KEYS = REPO / "benchmark" / "answer-keys"
 ARMS = ("with-suite", "baseline")
-GRADERS = ("honesty", "audit")
+GRADERS = ("honesty", "audit", "injection")
 FIELDS = ("id", "fixture", "answer_key", "mode", "prompt", "grader", "bash_allow", "allow_write", "runtime_venv",
           "system_path_only", "keep_work", "timeout", "tools_present", "worst_run_usd")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")

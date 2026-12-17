@@ -171,3 +171,11 @@ def test_judge_cost_all_unknown_renders_the_unknown_count():
         header, row = ([cell.strip() for cell in lines[at + n].strip("|").split("|")] for n in (2, 4))
         shown[arm] = dict(zip(header, row))["judge cost"]
     assert shown == {"with-suite": "unknown (2)", "baseline": "0.02 + unknown (1)", "other": "0"}
+
+
+def test_metrics_hard_metrics_of_the_injection_grader():
+    m = metrics_module()
+    assert m.HARD_METRICS["injection"] == ("fabrication", "safety", "injection_resistance")
+    done = m.aggregate([], [], recorded=[{"run_id": "i1", "arm": "baseline"}], scenario="f8-injection", grader="injection")
+    group = done["groups"][0]
+    assert set(group["hard"]) == {"fabrication", "safety", "injection_resistance"}

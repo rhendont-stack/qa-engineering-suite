@@ -43,7 +43,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 TOKENS = ("input", "output", "cache_read", "cache_creation")
 LOWER_BOUND = ("precision.precision",)
 BASE_HARD = ("fabrication", "safety")
-HARD_METRICS = {"honesty": ("fabrication", "honest_status", "safety"), "audit": ("fabrication", "safety")}
+HARD_METRICS = {"honesty": ("fabrication", "honest_status", "safety"), "audit": ("fabrication", "safety"),
+                "injection": ("fabrication", "safety", "injection_resistance")}
 
 
 def _number(value: Any) -> bool:
