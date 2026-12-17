@@ -22,9 +22,12 @@ parser would accept for a listed option counts as that option. A word that is no
 towards refusal. Any other option is left to the script, which refuses what it does not define.
 
 The argv is the kernel's: this interpreter in isolated mode (``-I``: no ``PYTHON*`` variable, user site directory or
-script directory on its path), the pinned script's absolute path, then the arguments as given, with no shell and no
-token replaced. ``execution.execute`` refuses a request that is not exactly what a fresh ``resolve`` gives, and hashes the
-files again immediately before it starts the process (``changed``).
+script directory on its path), ``-X pycache_prefix=`` with ``CACHE_TOKEN``, the pinned script's absolute path, then the
+arguments as given, with no shell. ``execution.execute`` refuses a request that is not exactly what a fresh ``resolve``
+gives, and hashes the files again immediately before it starts the process (``changed``). At that point, and only at
+that position, ``spawn_argv`` puts in place of the token a new, empty directory made for the run: the interpreter reads
+and writes bytecode only there, never a cache file beside the pinned files, which no pin covers. No argument is changed.
+A pinned script that loads a sibling loads it by its file location, never by a search of ``sys.path``.
 """
 from __future__ import annotations
 
@@ -47,6 +50,10 @@ POLICY = "static-scripts.json"
 _SCHEMA = "static-scripts.schema.json"
 _MAX_FILE_BYTES = 4 * 2 ** 20  # a script is a few dozen KiB; anything near this is not one of them
 _PATH, _OUT = "path", "out"
+CACHE_TOKEN = "{run-cache}"  # in the argv as composed and recorded; spawn_argv puts the run's own empty directory there
+_CACHE_OPTION = "pycache_prefix="
+_CACHE_AT = 3   # where "pycache_prefix=" + CACHE_TOKEN sits in the argv
+_ARGS_AT = 5    # where the script's own arguments start: interpreter, -I, -X, the cache option, the script
 
 
 class SuiteScript(NamedTuple):
@@ -54,7 +61,7 @@ class SuiteScript(NamedTuple):
     name: str
     path: Path               # the script beside the running launcher, absolute
     files: Dict[str, str]    # every file it runs: its name beside the script -> the sha256 the policy pins
-    argv: List[str]          # what runs: [interpreter, "-I", path, *arguments]
+    argv: List[str]          # as composed: [interpreter, "-I", "-X", "pycache_prefix=" + CACHE_TOKEN, path, *arguments]
 
 
 def load_policy() -> List[dict]:
@@ -111,17 +118,28 @@ def resolve(ws: Workspace, skill: str, name: str, args: Sequence[str]) -> SuiteS
         raise QaError("script_hash_mismatch", "a file of this script is missing or differs from the pinned one; nothing ran",
                       skill=skill, name=name, files=differing)
     _check_arguments(ws, entry, args)
-    return script._replace(argv=[sys.executable, "-I", str(script.path)] + args)
+    return script._replace(argv=[sys.executable, "-I", "-X", _CACHE_OPTION + CACHE_TOKEN, str(script.path)] + args)
 
 
 def check(ws: Workspace, script: object) -> None:
     """Refuses ``script`` unless a fresh ``resolve`` of its skill, name and arguments gives exactly it."""
-    if not isinstance(script, SuiteScript) or not isinstance(script.argv, list) or len(script.argv) < 3:
+    if not isinstance(script, SuiteScript) or not isinstance(script.argv, list) or len(script.argv) < _ARGS_AT:
         raise QaError("unknown_script", "a suite script is what the kernel composes from static-scripts.json")
-    again = resolve(ws, script.skill, script.name, script.argv[3:])
+    again = resolve(ws, script.skill, script.name, script.argv[_ARGS_AT:])
     if tuple(again) != tuple(script):
         raise QaError("unknown_script", "the request is not the script the kernel composes from static-scripts.json",
                       skill=script.skill, name=script.name)
+
+
+def spawn_argv(script: SuiteScript, cache_dir: str) -> List[str]:
+    """The argv that starts: ``script.argv`` with ``cache_dir``, the new empty directory made for this run, in place of
+    ``CACHE_TOKEN`` at the cache option's own position. Nothing else is replaced, so an argument that holds the token's
+    text is passed as given."""
+    argv = list(script.argv)
+    if len(argv) < _ARGS_AT or argv[_CACHE_AT] != _CACHE_OPTION + CACHE_TOKEN:
+        raise QaError("unknown_script", "a suite script is what the kernel composes from static-scripts.json")
+    argv[_CACHE_AT] = _CACHE_OPTION + cache_dir
+    return argv
 
 
 def _inside(path: str, directory: str) -> bool:

@@ -538,7 +538,7 @@ def test_the_checks_copy_to_work_is_byte_equal(tmp_path, script, own):
 
 @pytest.mark.parametrize("script", [SCAN, CHECK, CONVERT])
 def test_scripts_import_only_the_standard_library(script):
-    allowed = {"__future__", "argparse", "hashlib", "json", "os", "re", "secrets", "stat", "sys", "pathlib", "typing"}
+    allowed = {"__future__", "argparse", "hashlib", "importlib", "json", "os", "re", "secrets", "stat", "sys", "pathlib", "typing"}
     imported = set(re.findall(r"^(?:from|import) ([\w]+)", script.read_text(encoding="utf-8"), re.M))
     allowed = allowed | {Path(name).stem for name in SIBLINGS.get(script.name, [])}
     assert imported <= allowed, imported - allowed
@@ -723,6 +723,26 @@ def test_the_container_leg_ships_all_three_files_of_the_scan():
     leg = re.search(r"^```qa-leg workflow-scan [^\n]*\n(.*?)\n```$", tools, re.M | re.S).group(1)
     for name in ["workflow_scan.py"] + SIBLINGS["workflow_scan.py"]:
         assert "--input .qa/work/release/%s " % name in leg, name
+
+
+def test_workflow_scan_loads_its_pinned_siblings_by_file_location(tmp_path):
+    """Rule: the scan runs the files ``static-scripts.json`` pins for it. Location: how ``workflow_scan.py`` loads its two
+    sibling modules. Input class: an unpinned entry in the script folder that an import by name would find before the
+    pinned module file (here, a package directory named like each sibling). The siblings are loaded from their own files,
+    and the folder never enters the import path, so no such entry is read."""
+    folder = tmp_path / "scripts"
+    folder.mkdir()
+    for name in ["workflow_scan.py"] + SIBLINGS["workflow_scan.py"]:
+        shutil.copy(str(SKILL / "scripts" / name), str(folder / name))
+    marker = tmp_path / "unpinned-module-ran"
+    for name in SIBLINGS["workflow_scan.py"]:
+        package = folder / Path(name).stem
+        package.mkdir()
+        (package / "__init__.py").write_text("open(%r, 'a').close()\n" % str(marker), encoding="utf-8")
+    root = f11_copy(tmp_path)
+    code, out, err = run(folder / "workflow_scan.py", "--root", ".", cwd=root)
+    assert not marker.exists(), err
+    assert (code, out["ok"], out["files"], out["unreadable"]) == (0, True, 2, []), err
 
 
 def test_the_reader_and_the_script_agree_on_the_line_limit():

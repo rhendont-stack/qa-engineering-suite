@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -60,9 +61,22 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # the script's own folder, also under python3 -I
-from _workflow_rules import RULES, scan_workflow  # noqa: E402
-from _workflow_yaml import Reader  # noqa: E402
+
+def _sibling(name: str) -> Any:
+    """The module ``name`` from its own file beside this script, loaded by that file's location: no search of the import
+    path is made, so no other entry of this folder and no module elsewhere stands in for the file the policy pins. It is
+    registered under its name, so ``_workflow_rules`` finds ``_workflow_yaml`` already loaded."""
+    where = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + ".py")
+    spec = importlib.util.spec_from_file_location(name, where)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_YAML = _sibling("_workflow_yaml")  # first: _workflow_rules imports it by name
+_RULES = _sibling("_workflow_rules")
+RULES, scan_workflow, Reader = _RULES.RULES, _RULES.scan_workflow, _YAML.Reader
 
 VERSION = "0.1.0"
 DRIVER = "qa-release-workflow-scan"

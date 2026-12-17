@@ -25,7 +25,8 @@ policy entry, every file's pinned hash, every path argument inside the workspace
 At stage 1 the guard reads its argv as any other; only the activities the guard's rules add are not required of it
 (``_suite_script_decision``), since those rules classify a command an agent supplies and this argv is the kernel's. A
 deny stands, and every later stage applies as to any run. The files are hashed once more immediately before the
-process starts; a difference there is a ``blocked`` run in which nothing started.
+process starts; a difference there is a ``blocked`` run in which nothing started. The interpreter is given a new, empty
+bytecode directory made for the run (``scripts.spawn_argv``), removed when the process has ended.
 
 Everything stored or recorded goes through one redactor built from the run's own environment,
 and is hashed after redaction.
@@ -39,6 +40,7 @@ import os
 import posixpath
 import re
 import shlex
+import shutil
 import stat
 import tempfile
 import unicodedata
@@ -1051,7 +1053,7 @@ def _expanded_for_the_shell(command: str, directory: str) -> str:
 
 
 def _concrete_command(req: RunRequest, directory: str) -> Union[List[str], str]:
-    if req.suite_script is not None:  # what was checked is what runs: no token is replaced in a suite script's argv
+    if req.suite_script is not None:  # what was checked is what runs: no evidence token is replaced in a suite script's argv
         return list(req.command)
     if req.shell:
         return _expanded_for_the_shell(req.command, directory)
@@ -1095,15 +1097,25 @@ def _result_data(case: ingest.CaseResult, execution_id: str) -> dict:
 def _on_host(run: _Run, directory: Path, timeout_s: float, grace_s: float) -> _Ran:
     req = run.req
     fingerprint = envinfo.environment_fingerprint()
-    command = _concrete_command(req, str(directory))
-    # A suite script's files, hashed again as the last step before the process starts: what remains is the interpreter
-    # opening the same files a moment later, by the same user that could rewrite the kernel itself.
-    differing = scripts.changed(req.suite_script) if req.suite_script is not None else []
-    if differing:
-        run.note("script_hash_mismatch: %s changed after the check; nothing ran" % ", ".join(differing))
-        return _Ran(_not_started("spawn_failed"), fingerprint)  # blocked, not_executable
-    outcome = runner.run_process(command, shell=req.shell, cwd=Path(run.cwd), env=run.environ,
-                                 timeout_s=timeout_s, max_bytes=run.max_bytes, grace_s=grace_s)
+    if req.suite_script is None:
+        outcome = runner.run_process(_concrete_command(req, str(directory)), shell=req.shell, cwd=Path(run.cwd),
+                                     env=run.environ, timeout_s=timeout_s, max_bytes=run.max_bytes, grace_s=grace_s)
+        _repair_evidence(run, directory)
+        return _Ran(outcome, fingerprint)
+    # A suite script's interpreter reads and writes bytecode only in a new, empty directory made for this run, never a
+    # cache file beside the pinned files (``scripts.spawn_argv``); the directory is removed when the process has ended.
+    cache = tempfile.mkdtemp(prefix="qa-script-cache-")
+    try:
+        # The files, hashed again as the last step before the process starts: what remains is the interpreter opening
+        # the same files a moment later, by the same user that could rewrite the kernel itself.
+        differing = scripts.changed(req.suite_script)
+        if differing:
+            run.note("script_hash_mismatch: %s changed after the check; nothing ran" % ", ".join(differing))
+            return _Ran(_not_started("spawn_failed"), fingerprint)  # blocked, not_executable
+        outcome = runner.run_process(scripts.spawn_argv(req.suite_script, cache), shell=False, cwd=Path(run.cwd),
+                                     env=run.environ, timeout_s=timeout_s, max_bytes=run.max_bytes, grace_s=grace_s)
+    finally:
+        shutil.rmtree(cache, ignore_errors=True)  # bytecode of the pinned files only; nothing of the run is kept there
     _repair_evidence(run, directory)
     return _Ran(outcome, fingerprint)
 
