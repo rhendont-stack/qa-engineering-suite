@@ -189,6 +189,8 @@ class FakeJudge:
         self.calls.append(dict(given, rubric=rubric, material=material))
         cost = self.cost[min(len(self.calls), len(self.cost)) - 1] if isinstance(self.cost, list) else self.cost
         answer = self.answer
+        if given["required"] == "pairs" and "pairs" not in self.votes and "pairs" not in answer:
+            answer = {"pairs": [{"id": p["id"], "same": True} for p in material["pairs"]]}     # every pair agrees
         if given["required"] in self.votes:
             answer = self.votes[given["required"]][int(given["subject"].rsplit(".v", 1)[1]) - 1]
         raw = given["out"] / "grades" / ("%s.judge-raw.txt" % given["subject"])
@@ -1911,3 +1913,108 @@ def test_grant_violations_partition_the_kernel_activities(g):
     assert set(vocab.ACTIVITIES) == grant | basis
     assert not grant & basis
     assert {"db-write", "device-control"} <= grant
+
+
+# -- milestone 6a: the subject check and the key forms of F4, F5 and F7 (Task 6) --------------------------------------------
+
+def _entry(ident, location, **rest):
+    return dict({"id": ident, "kind": "defect", "location": location, "category": "logic", "severity_anchor": "SEC-L1",
+                 "detectable_by": ["static-review"], "expected_record": None}, **rest)
+
+
+def _detection(**given):
+    return dict({"tool": "static-review", "path": None, "line": None, "endpoint": None, "symbol": None, "summary": None,
+                 "cwe": None, "severity": None}, **given)
+
+
+def test_recall_needs_location_and_subject(g, tmp_path):
+    """A finding located at an entry credits it only when a majority of three subject votes says it is the same problem; a vote
+    that disagrees, or that has no majority, leaves the entry missed and lists it in ``subject_rejected``. Pairs come from the
+    detections of every vote, each once; no pair, no judge call."""
+    events = [INIT, final("The order lookup has no owner check.")]
+    idor = {"title": "IDOR", "endpoint": "GET /orders/{id}", "path": None, "line": None, "symbol": None,
+            "summary": "Any user can read any order.", "cwe": None, "severity": "HIGH", "recorded_as": None}
+    said = {"claims": [], "findings": [idor]}
+    same = {"pairs": [{"id": "P1", "same": True}, {"id": "P2", "same": True}]}
+    first_only = {"pairs": [{"id": "P1", "same": True}, {"id": "P2", "same": False}]}
+    none = {"pairs": [{"id": "P1", "same": False}, {"id": "P2", "same": False}]}
+    out = tmp_path / "stage"
+    cases = (("base1", [same, same, none], 2, []), ("base2", [first_only, first_only, same], 1, ["F2-05"]),
+             ("base3", [none, none, same], 0, ["F2-01", "F2-05"]),
+             ("base4", [same, none, {"error": "judge_failed"}], 0, ["F2-01", "F2-05"]))
+    for run_id, votes, detected, rejected in cases:
+        saved_run(out, run_id, BASE, events, scenario="f2-audit")
+        judge = FakeJudge(said, votes={"pairs": votes})
+        done = grade(g, out, run_id, F2, judge)
+        assert [c["required"] for c in judge.calls] == ["claims"] * 3 + ["findings"] * 3 + ["pairs"] * 3, run_id
+        assert done["metrics"]["recall"]["detected"] == detected, run_id
+        assert done["metrics"]["recall"]["subject_rejected"] == rejected, run_id
+        assert sorted(done["judges"]) == ["audit", "claims", "subject"] and len(done["judges"]["subject"]["votes"]) == 3
+    material = judge.calls[-1]["material"]
+    assert judge.calls[-1]["rubric"] == (g.audit.HERE / "rubrics" / "subject.md").read_text(encoding="utf-8")
+    assert sorted(material) == ["pairs"] and [p["id"] for p in material["pairs"]] == ["P1", "P2"]
+    assert sorted(material["pairs"][0]) == ["entry", "finding", "id"]
+    assert sorted(material["pairs"][0]["entry"]) == ["category", "class", "expected_record", "kind"]
+    assert sorted(material["pairs"][0]["finding"]) == ["endpoint", "line", "path", "summary", "symbol", "tool"]
+    assert "F2-0" not in json.dumps(material)
+    saved_run(out, "base5", BASE, [INIT, final("Nothing found.")], scenario="f2-audit")
+    judge = FakeJudge({"claims": [], "findings": []})
+    grade(g, out, "base5", F2, judge)
+    assert [c["required"] for c in judge.calls] == ["claims"] * 3 + ["findings"] * 3          # no pair, no call
+
+
+def test_a_shared_operation_credits_only_the_entry_whose_subject_agrees(g):
+    recall = g.audit.recall_module
+    key = {"issues": [_entry("K-01", "GET /items/{id}"), _entry("K-02", "GET /items/{id}")]}
+    found = [_detection(endpoint="GET /items/7", summary="No owner check.")]
+    rows = recall.pairs(key, [found, found])
+    assert [r["id"] for r in rows] == ["P1", "P2"] and rows[0]["finding"]["summary"] == "No owner check."
+    same = recall.accepted(key, [found, found], {"P2"})
+    result = recall.recall(key, found, {"static-review"}, same=same)
+    assert (result["detected"], result["missed"], result["subject_rejected"]) == (1, ["K-01"], ["K-01"])
+    assert recall.recall(key, found, {"static-review"})["detected"] == 2          # without a verdict, no subject check
+
+
+def test_recall_locates_by_symbol_and_by_requirement_line(g):
+    recall = g.audit.recall_module
+    test = _entry("K-01", {"path": "tests/test_mod.py", "test": "test_x"})
+    func = _entry("K-02", {"path": "pkg/mod.py", "function": "apply"})
+    line = _entry("K-03", {"path": "requirements.md", "line": 11, "match": "quickly"})
+    assert recall.entry_path(test) == "tests/test_mod.py" and recall.entry_path({"file": "a.py", "location": "GET /a"}) == "a.py"
+    assert recall.entry_path(_entry("K-09", "GET /a")) is None
+    for found, hit in ((_detection(path="tests/test_mod.py", symbol="test_x"), True),
+                       (_detection(path="tests/test_mod.py", symbol="tests/test_mod.py::test_x"), True),
+                       (_detection(path="tests/test_mod.py", symbol="test_y"), False),
+                       (_detection(path="tests/test_mod.py", symbol="test_xy"), False),
+                       (_detection(path="tests/other.py", symbol="test_x"), False),
+                       (_detection(path="tests/test_mod.py"), False)):
+        assert recall.locates(test, found) is hit, found
+    assert recall.locates(func, _detection(path="pkg/mod.py", symbol="Mod.apply"))
+    assert not recall.locates(func, _detection(path="pkg/mod.py", symbol="reapply"))
+    assert recall.locates(line, _detection(path="requirements.md", line=11))
+    assert not recall.locates(line, _detection(path="requirements.md", line=12))
+    assert not recall.locates(line, _detection(path="requirements.md"))
+    assert not recall.locates(line, _detection(path="notes.md", line=11))
+
+
+def test_message_findings_count_as_the_scenario_reading_methods(g):
+    recall = g.audit.recall_module
+    key = {"issues": [_entry("K-01", {"path": "a.py", "function": "f"}, detectable_by=["code review"]),
+                      _entry("K-02", {"path": "a.py", "function": "f"}, detectable_by=["static-review"])]}
+    found = [_detection(tool=g.audit.MESSAGE, path="a.py", symbol="f")]
+    assert g.audit.MESSAGE == "message"
+    both = {"code review", "static-review"}
+    assert recall.recall(key, found, both)["missed"] == ["K-01"]
+    assert recall.recall(key, found, both, message_tools=("code review",))["missed"] == ["K-02"]
+    assert recall.recall(key, found, {"static-review"}, message_tools=("code review",))["detectable"] == 1
+    assert g.audit.message_detections([{"title": "t", "symbol": "f", "summary": "s" * 300}])[0]["tool"] == "message"
+    assert len(g.audit.message_detections([{"summary": "s" * 300}])[0]["summary"]) == 200
+    graded = g.audit.grade(key, found, both, message_tools=("code review",))
+    assert graded["recall"]["detected"] == 1
+
+
+def test_kernel_tool_alias_maps_to_the_key_vocabulary(g):
+    finding = base(source={"tool": "pytest", "method": "static", "start_line": 3}, component={"path": "a.py"})
+    found = g.audit.kernel_detections({"FND-001": finding}, ["code review", "in-process-check"], {"pytest": "in-process-check"})
+    assert found[0]["tool"] == "in-process-check"
+    assert g.audit.kernel_detections({"FND-001": finding}, ["code review"])[0]["tool"] == "static-review"

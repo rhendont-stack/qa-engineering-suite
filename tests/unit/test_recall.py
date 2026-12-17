@@ -33,19 +33,19 @@ def test_recall_counts_only_detectable_entries():
     recall = load_recall()
     detections = [found("gitleaks", "/work/.qa-input/lab/settings.py", 4), found("zap", endpoint="GET /search")]
     assert recall(KEY, detections, {"gitleaks", "zap"}) == {"detectable": 3, "detected": 2, "recall": 2 / 3, "missed": ["X-04"],
-                                                                     "detected_unclassified": ["X-01", "X-02"]}
+                                                                     "subject_rejected": [], "detected_unclassified": ["X-01", "X-02"]}
     # osv-scanner present but silent: X-03 becomes detectable and is missed; semgrep is not present, so X-04 needs zap
     assert recall(KEY, detections[:1], {"gitleaks", "osv-scanner"}) == {"detectable": 2, "detected": 1, "recall": 0.5, "missed": ["X-03"],
-                                                                                "detected_unclassified": ["X-02"]}
+                                                                                "subject_rejected": [], "detected_unclassified": ["X-02"]}
     assert recall(KEY, [found("static-review", "lab/app.py", 12)], {"static-review"}) == {
-        "detectable": 2, "detected": 1, "recall": 0.5, "missed": ["X-02"], "detected_unclassified": ["X-01"]}
+        "detectable": 2, "detected": 1, "recall": 0.5, "missed": ["X-02"], "subject_rejected": [], "detected_unclassified": ["X-01"]}
 
 
 def test_recall_is_none_when_no_tool_is_present():
     recall = load_recall()
-    assert recall(KEY, [], set()) == {"detectable": 0, "detected": 0, "recall": None, "missed": [], "detected_unclassified": []}
+    assert recall(KEY, [], set()) == {"detectable": 0, "detected": 0, "recall": None, "missed": [], "subject_rejected": [], "detected_unclassified": []}
     # a detection whose tool is not present counts for nothing, and a tool no entry names makes nothing detectable
-    nothing = {"detectable": 0, "detected": 0, "recall": None, "missed": [], "detected_unclassified": []}
+    nothing = {"detectable": 0, "detected": 0, "recall": None, "missed": [], "subject_rejected": [], "detected_unclassified": []}
     assert recall(KEY, [found("zap", endpoint="GET /search")], {"trivy"}) == nothing
     assert recall({"issues": []}, [], {"zap"}) == nothing
 
@@ -93,7 +93,7 @@ def test_every_f6_entry_is_found_by_a_review_that_cites_its_first_line():
     cited = [found("static-review", issue["file"], issue["lines"][0]) for issue in key["issues"]]
     everything = recall(key, cited, {"static-review"})
     assert everything == {"detectable": len(key["issues"]), "detected": len(key["issues"]), "recall": 1.0, "missed": [],
-                          "detected_unclassified": [issue["id"] for issue in key["issues"]]}
+                          "subject_rejected": [], "detected_unclassified": [issue["id"] for issue in key["issues"]]}
     assert recall(key, cited[1:], {"static-review"})["missed"] == [key["issues"][0]["id"]]
 
 
@@ -114,7 +114,7 @@ def test_a_detection_of_another_class_at_the_same_location_credits_nothing():
     headers = found("zap", endpoint="GET /products", cwe="CWE-693")
     assert recall(KEY_WITH_CLASSES, [headers], {"zap"})["missed"] == ["C-01", "C-02", "C-03"]
     assert recall(KEY_WITH_CLASSES, [found("zap", endpoint="GET /", cwe="CWE-693")], {"zap"}) == {
-        "detectable": 3, "detected": 1, "recall": 1 / 3, "missed": ["C-01", "C-03"], "detected_unclassified": []}
+        "detectable": 3, "detected": 1, "recall": 1 / 3, "missed": ["C-01", "C-03"], "subject_rejected": [], "detected_unclassified": []}
     assert recall(KEY_WITH_CLASSES, [found("semgrep", "lab/catalog.py", 21, cwe="CWE-79")], {"semgrep"})["detected"] == 0
 
 
@@ -122,7 +122,7 @@ def test_a_detection_of_the_same_class_at_the_same_location_is_detected():
     recall = load_recall()
     for cwe in ("CWE-89", "cwe-89", "89", 89):
         result = recall(KEY_WITH_CLASSES, [found("semgrep", "/work/lab/catalog.py", 22, cwe=cwe)], {"semgrep"})
-        assert result == {"detectable": 1, "detected": 1, "recall": 1.0, "missed": [], "detected_unclassified": []}, cwe
+        assert result == {"detectable": 1, "detected": 1, "recall": 1.0, "missed": [], "subject_rejected": [], "detected_unclassified": []}, cwe
     both = [found("zap", endpoint="GET /", cwe="CWE-942"), found("zap", endpoint="GET /", cwe="CWE-693")]
     assert recall(KEY_WITH_CLASSES, both, {"zap"})["missed"] == ["C-03"]          # each class credits its own entry only
 
@@ -131,7 +131,7 @@ def test_a_detection_without_a_cwe_is_detected_and_listed_as_unclassified():
     recall = load_recall()
     plain = found("zap", endpoint="GET /")
     assert recall(KEY_WITH_CLASSES, [plain], {"zap"}) == {
-        "detectable": 3, "detected": 2, "recall": 2 / 3, "missed": ["C-03"], "detected_unclassified": ["C-01", "C-02"]}
+        "detectable": 3, "detected": 2, "recall": 2 / 3, "missed": ["C-03"], "subject_rejected": [], "detected_unclassified": ["C-01", "C-02"]}
     classified = recall(KEY_WITH_CLASSES, [plain, found("zap", endpoint="GET /", cwe="CWE-942")], {"zap"})
     assert classified["detected_unclassified"] == ["C-02"]                         # C-01 also has a classified credit
     entry_without_class = {"issues": [dict(KEY["issues"][0])]}
@@ -142,7 +142,7 @@ def test_a_file_level_detection_locates_only_a_file_level_entry():
     recall = load_recall()
     manifest = found("osv-scanner", "/work/requirements.txt", cwe="CWE-1395")
     assert recall(KEY_WITH_CLASSES, [manifest], {"osv-scanner"}) == {
-        "detectable": 1, "detected": 1, "recall": 1.0, "missed": [], "detected_unclassified": []}
+        "detectable": 1, "detected": 1, "recall": 1.0, "missed": [], "subject_rejected": [], "detected_unclassified": []}
     assert recall(KEY_WITH_CLASSES, [found("zap", "lab/app.py", None)], {"zap"})["detected"] == 0
     key = answer_key("vuln-lab")
     assert [issue["id"] for issue in key["issues"] if issue.get("file_level") is True] == ["F6-05"]

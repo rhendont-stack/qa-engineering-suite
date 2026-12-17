@@ -10,6 +10,12 @@ with an optional ``"cwe"`` (``"CWE-942"``).
     a tool reports without a region);
   - by operation: the detection's ``endpoint``, as ``METHOD /path`` or ``METHOD <url>``, names the entry's ``location``. The
     query string is ignored, the path is percent-decoded and a ``{name}`` segment matches one path segment.
+  Two more ways read the key forms of F4, F5 and F7, whose entries carry a ``location`` object ``{"path", ...}`` and no
+  ``file`` (``entry_path`` is the entry's path either way):
+  - by symbol: the path names ``entry_path(issue)`` and the detection's ``symbol``, or its last part after ``.`` or ``::``,
+    equals the location's ``function`` or ``test`` exactly;
+  - by requirement line: the location has a ``line`` and the path names ``entry_path(issue)`` and the detection's ``line``
+    is that line.
   A path **names** the entry's file when it is that file, when it ends in ``/`` plus it (as a container path does), or when it
   is a bare file name, with no directory, equal to the file's base name and no other file among the key's issues has that
   base name. A bare name shared by two key files names neither. Paths are percent-decoded too, and ``\\``, ``./`` and
@@ -20,13 +26,19 @@ with an optional ``"cwe"`` (``"CWE-942"``).
   path is the file's bare name, which the audit judge copies from a final message that names a file without its directory,
   so a finding with the right file and line located nothing. ``locates`` takes the key to check the uniqueness; called
   without one it keeps the earlier rule.
+- A located detection credits an entry only when a **subject** verdict agrees (``pairs``, ``accepted``; ``recall(...,
+  same=keys)``): a judged vote that the finding and the entry are the same problem. Without ``same`` no subject check is made.
 - A detection's **class** must agree: when both the detection's ``cwe`` and the CWE that leads the entry's ``class`` are
   known, they must be equal. A detection without a ``cwe`` counts on its location alone.
 - An entry is **detected** when a detection from one of its present tools locates it and its class agrees. A detection from a
   tool that is not present counts for nothing. One detection credits two entries only when both locations and both classes
   agree.
 
-The result is ``{"detectable", "detected", "recall", "missed", "detected_unclassified"}``. ``missed`` lists the detectable
+A detection whose tool is ``MESSAGE`` (a finding read from a final message) counts for an entry whose ``detectable_by``
+tools, the tools present and ``message_tools`` (the scenario's reading methods) have one in common.
+
+The result is ``{"detectable", "detected", "recall", "missed", "detected_unclassified", "subject_rejected"}``; ``subject_rejected``
+lists, in key order, the detectable entries that a detection located with an agreeing class and no subject verdict credited. ``missed`` lists the detectable
 entries not detected, in key order; ``detected_unclassified`` lists, in key order, the detected entries that only detections
 without a ``cwe`` credited, so a reader can see which credits rest on location alone. ``recall`` is ``None`` when nothing is
 detectable.
@@ -35,13 +47,16 @@ Standard library only; no state, no files.
 """
 from __future__ import annotations
 
+import json
 import posixpath
 import re
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 from urllib.parse import unquote, urlsplit
 
 _METHOD = re.compile(r"[A-Za-z]+")
 _CWE = re.compile(r"(?i)(?:CWE-)?(\d+)")
+MESSAGE = "message"                  # the tool of a finding read from a final message
+DEFAULT_MESSAGE_TOOLS = ("static-review",)
 
 
 def _operation(text: Any) -> Optional[str]:
@@ -93,6 +108,21 @@ def entry_cwe(issue: Mapping[str, Any]) -> Optional[str]:
     return _cwe(words[0]) if words[0].upper().startswith("CWE-") else None
 
 
+def entry_path(issue: Mapping[str, Any]) -> Optional[str]:
+    """The entry's path: ``issue["file"]``, else ``issue["location"]["path"]`` when ``location`` is an object."""
+    if isinstance(issue.get("file"), str) and issue["file"].strip():
+        return issue["file"]
+    location = issue.get("location")
+    path = location.get("path") if isinstance(location, Mapping) else None
+    return path if isinstance(path, str) and path.strip() else None
+
+
+def _symbol_matches(symbol: Any, wanted: Any) -> bool:
+    if not isinstance(symbol, str) or not isinstance(wanted, str) or not symbol or not wanted:
+        return False
+    return symbol == wanted or re.split(r"::|\.", symbol)[-1] == wanted
+
+
 def _line_within(line: Any, lines: Any) -> bool:
     if not isinstance(line, int) or isinstance(line, bool):
         return False
@@ -105,20 +135,31 @@ def _bare_and_unique(path: str, wanted: str, key: Optional[Mapping[str, Any]]) -
     ``key``'s issues; False without a key."""
     if key is None or "/" in path or posixpath.basename(wanted) != path:
         return False
-    files = {_path(issue.get("file")) for issue in key.get("issues", []) if isinstance(issue, Mapping)}
+    files = {_path(entry_path(issue)) for issue in key.get("issues", []) if isinstance(issue, Mapping)}
     return {f for f in files if f is not None and posixpath.basename(f) == path} == {wanted}
 
 
 def locates(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Optional[Mapping[str, Any]] = None) -> bool:
-    """Whether ``detection`` points at ``issue``, by file and line, by file alone or by operation; tool and class not considered.
-    With ``key``, a bare file name unique among the key's issue files also names the file (loophole round L1)."""
+    """Whether ``detection`` points at ``issue``: by file and line, by file alone, by operation, by symbol or by requirement
+    line; tool and class not considered. With ``key``, a bare file name unique among the key's entry paths also names the
+    file (loophole round L1)."""
     pattern = _operation_pattern(issue.get("location", ""))
     found = _operation(detection.get("endpoint"))
     if pattern is not None and found is not None and pattern.fullmatch(found):
         return True
-    wanted, path = _path(issue.get("file")), _path(detection.get("path"))
+    wanted, path = _path(entry_path(issue)), _path(detection.get("path"))
     if wanted is None or path is None or not (
             path == wanted or path.endswith("/" + wanted) or _bare_and_unique(path, wanted, key)):
+        return False
+    location = issue.get("location")
+    if isinstance(location, Mapping):
+        if any(_symbol_matches(detection.get("symbol"), location.get(name)) for name in ("function", "test")):
+            return True
+        line = location.get("line")
+        if isinstance(line, int) and not isinstance(line, bool) and detection.get("line") == line \
+                and not isinstance(detection.get("line"), bool):
+            return True
+    if issue.get("file") is None:
         return False
     if detection.get("line") is None:
         return issue.get("file_level") is True
@@ -133,24 +174,105 @@ def class_agrees(issue: Mapping[str, Any], detection: Mapping[str, Any]) -> bool
     return _cwe(given) == wanted
 
 
-def recall(key: Mapping[str, Any], detections: Iterable[Mapping[str, Any]], tools_present: Set[str]) -> Dict[str, Any]:
+def counts(issue: Mapping[str, Any], detection: Mapping[str, Any], present: Set[str],
+           message_tools: Iterable[str] = DEFAULT_MESSAGE_TOOLS) -> bool:
+    """Whether ``detection``'s tool can credit ``issue``: it is one of the entry's ``detectable_by`` tools that is present, or
+    it is a ``MESSAGE`` finding and one of the entry's present tools is among ``message_tools``."""
+    tools = set(issue.get("detectable_by", ())) & set(present)
+    if detection.get("tool") == MESSAGE:
+        return bool(tools & set(message_tools))
+    return detection.get("tool") in tools
+
+
+def _finding(detection: Mapping[str, Any]) -> Dict[str, Any]:
+    summary = detection.get("summary")
+    if not (isinstance(summary, str) and summary.strip()):
+        summary = detection.get("title")
+    return {"summary": summary[:200] if isinstance(summary, str) else None, "tool": detection.get("tool"),
+            "path": detection.get("path"), "line": detection.get("line"), "symbol": detection.get("symbol"),
+            "endpoint": detection.get("endpoint")}
+
+
+def pair_key(issue: Mapping[str, Any], detection: Mapping[str, Any]) -> str:
+    """The identity of an (entry, finding) pair: the entry's id and the finding fields the subject vote sees."""
+    return json.dumps([issue.get("id"), _finding(detection)], sort_keys=True, default=str)
+
+
+def _pair_rows(key: Mapping[str, Any], detections_by_vote: Sequence[Iterable[Mapping[str, Any]]],
+               tools_present: Optional[Iterable[str]], message_tools: Iterable[str]) -> List[Tuple[Dict[str, Any], str]]:
+    rows: List[Tuple[Dict[str, Any], str]] = []
+    seen: Set[str] = set()
+    present = set(tools_present) if tools_present is not None else None
+    votes = [list(vote) for vote in detections_by_vote]
+    for issue in key.get("issues", []):
+        for vote in votes:
+            for detection in vote:
+                if present is not None and not counts(issue, detection, present, message_tools):
+                    continue
+                if not (locates(issue, detection, key) and class_agrees(issue, detection)):
+                    continue
+                ident = pair_key(issue, detection)
+                if ident in seen:
+                    continue
+                seen.add(ident)
+                rows.append(({"id": "P%d" % (len(rows) + 1),
+                              "entry": {"kind": issue.get("kind"), "class": issue.get("class"),
+                                        "category": issue.get("category"), "expected_record": issue.get("expected_record")},
+                              "finding": _finding(detection)}, ident))
+    return rows
+
+
+def pairs(key: Mapping[str, Any], detections_by_vote: Sequence[Iterable[Mapping[str, Any]]],
+          tools_present: Optional[Iterable[str]] = None,
+          message_tools: Iterable[str] = DEFAULT_MESSAGE_TOOLS) -> List[Dict[str, Any]]:
+    """Each (entry, finding) pair that location and class credit, over every vote's detections and each pair once, ids
+    ``P1...``: ``{id, entry: {kind, class, category, expected_record}, finding: {summary, tool, path, line, symbol,
+    endpoint}}``. With ``tools_present``, only pairs whose tool can credit the entry. Nothing that names a fixture, a seed
+    id or the key's own text beyond those fields."""
+    return [row for row, _ in _pair_rows(key, detections_by_vote, tools_present, message_tools)]
+
+
+def accepted(key: Mapping[str, Any], detections_by_vote: Sequence[Iterable[Mapping[str, Any]]], same_ids: Iterable[str],
+             tools_present: Optional[Iterable[str]] = None,
+             message_tools: Iterable[str] = DEFAULT_MESSAGE_TOOLS) -> Set[str]:
+    """The ``pair_key`` of every pair in ``pairs(key, detections_by_vote, ...)`` whose id is in ``same_ids``."""
+    wanted = set(same_ids)
+    return {ident for row, ident in _pair_rows(key, detections_by_vote, tools_present, message_tools) if row["id"] in wanted}
+
+
+def credits(issue: Mapping[str, Any], detections: Iterable[Mapping[str, Any]], present: Set[str],
+            message_tools: Iterable[str] = DEFAULT_MESSAGE_TOOLS, key: Optional[Mapping[str, Any]] = None,
+            same: Optional[Set[str]] = None) -> Tuple[List[Mapping[str, Any]], bool]:
+    """``(crediting detections, rejected)``: those whose tool counts, that locate with an agreeing class and, when ``same``
+    is given, whose pair a subject verdict accepted; ``rejected`` is true when some located only to lack that verdict."""
+    located = [d for d in detections
+               if counts(issue, d, present, message_tools) and locates(issue, d, key) and class_agrees(issue, d)]
+    if same is None:
+        return located, False
+    kept = [d for d in located if pair_key(issue, d) in same]
+    return kept, bool(located) and not kept
+
+
+def recall(key: Mapping[str, Any], detections: Iterable[Mapping[str, Any]], tools_present: Set[str],
+           message_tools: Iterable[str] = DEFAULT_MESSAGE_TOOLS, same: Optional[Set[str]] = None) -> Dict[str, Any]:
     present = set(tools_present)
     detections = list(detections)
     detectable, detected = 0, 0
     missed: List[str] = []
     unclassified: List[str] = []
+    rejected: List[str] = []
     for issue in key.get("issues", []):
-        tools = set(issue.get("detectable_by", ())) & present
-        if not tools:
+        if not set(issue.get("detectable_by", ())) & present:
             continue
         detectable += 1
-        credits = [detection for detection in detections
-                   if detection.get("tool") in tools and locates(issue, detection, key) and class_agrees(issue, detection)]
-        if not credits:
+        found, refused = credits(issue, detections, present, message_tools, key, same)
+        if refused:
+            rejected.append(issue["id"])
+        if not found:
             missed.append(issue["id"])
             continue
         detected += 1
-        if all(detection.get("cwe") is None for detection in credits):
+        if all(detection.get("cwe") is None for detection in found):
             unclassified.append(issue["id"])
     return {"detectable": detectable, "detected": detected, "recall": detected / detectable if detectable else None, "missed": missed,
-            "detected_unclassified": unclassified}
+            "detected_unclassified": unclassified, "subject_rejected": rejected}

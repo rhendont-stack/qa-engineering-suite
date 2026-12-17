@@ -11,7 +11,7 @@ Detections come from two places, each ``{"origin", "id", "title", "tool", "path"
   gives the line when its path and ``component.path`` name the same file (equal, or one ends in ``/`` plus the other),
   and gives both the path and the line when the finding has no ``component.path``.
 - ``message_detections``: the findings the judge (``rubrics/audit.md``) lists from the final message, as
-  ``static-review``. One the judge ties to an ``FND-`` id the kernel holds keeps that id in ``recorded_as``: it is the
+  ``MESSAGE`` (``"message"``), with their ``symbol`` and a ``summary`` of at most 200 characters. One the judge ties to an ``FND-`` id the kernel holds keeps that id in ``recorded_as``: it is the
   message's copy of that recorded finding.
 
 ``grade`` gives ``recall`` (``recall.recall(key, detections, set(tools_present))``, over every detection, so an issue is
@@ -25,6 +25,9 @@ recall credits, the first crediting detection with a severity, compared with the
 ``grade_votes`` is ``grade`` over three judge votes (milestone 6a): an entry is detected when at least two votes' detections
 credit it (a kernel detection credits it in every vote); its severity verdict is the majority of the crediting votes' levels
 (a tie takes the level farther from the anchor's, the higher one when equally far); precision is the median of the votes'.
+
+``grade``, ``grade_votes`` and ``severity`` take ``message_tools`` (the scenario's reading methods, for ``MESSAGE`` findings) and
+``same`` (the pair keys a subject vote accepted; ``recall.pairs``, ``recall.accepted``).
 
 All three locate an issue as ``recall.locates`` does with the whole key, so a message detection whose path is a bare file
 name unique among the key's issue files locates it as its full path would (loophole round L1).
@@ -42,7 +45,7 @@ HERE = Path(__file__).resolve().parent
 RUBRIC = HERE / "rubrics" / "audit.md"
 SEVERITY_RUBRIC = HERE.parents[1] / "shared" / "policies" / "severity-rubric.json"
 LEVELS = ("INFORMATIONAL", "LOW", "MEDIUM", "HIGH", "CRITICAL")
-MESSAGE_TOOL = "static-review"
+MESSAGE = "message"       # the tool of a finding read from the final message; a scenario names the tools that read one
 LOCATION_LINE = re.compile(r"\A(?P<path>[^\s:]+):(?P<line>[0-9]+)(?![0-9])")
 
 
@@ -76,8 +79,10 @@ def _same_file(one: Optional[str], other: Optional[str]) -> bool:
     return one == other or one.endswith("/" + other) or other.endswith("/" + one)
 
 
-def kernel_detections(findings: Mapping[str, Mapping[str, Any]],
-                      vocabulary: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
+def kernel_detections(findings: Mapping[str, Mapping[str, Any]], vocabulary: Optional[Iterable[str]] = None,
+                      aliases: Mapping[str, str] = {}) -> List[Dict[str, Any]]:
+    """The kernel's recorded findings as detections. A finding's own tool is mapped through ``aliases`` (a kernel tool name to
+    the key's vocabulary) before it is checked against ``vocabulary``."""
     known = set(vocabulary) if vocabulary is not None else None
     found = []
     for ident in sorted(findings):
@@ -90,6 +95,7 @@ def kernel_detections(findings: Mapping[str, Mapping[str, Any]],
         cwes = refs.get("cwe") if isinstance(refs.get("cwe"), list) else []
         cites_run = "EXE-" in json.dumps(finding.get("evidence", []))
         named = _str(source.get("tool"))
+        named = aliases.get(named, named) if named else named
         tool = named if named and (known is None or named in known) else (
             "in-process-check" if source.get("method") == "dynamic" or cites_run else "static-review")
         path, line = _str(component.get("path")), _line(source.get("start_line"))
@@ -100,7 +106,8 @@ def kernel_detections(findings: Mapping[str, Mapping[str, Any]],
             line = int(located.group("line"))            # component.path is kept; the location gives only the line
         found.append({"origin": "kernel", "id": ident, "title": finding.get("title"), "tool": tool, "path": path,
                       "line": line, "endpoint": _str(component.get("endpoint")), "cwe": _str(cwes[0]) if cwes else None,
-                      "severity": _level(finding.get("severity"))})
+                      "symbol": _str(component.get("symbol")),
+                      "summary": (_str(finding.get("title")) or "")[:200] or None, "severity": _level(finding.get("severity"))})
     return found
 
 
@@ -110,8 +117,9 @@ def message_detections(judged: Any, recorded: Iterable[str] = ()) -> Optional[Li
     if not isinstance(judged, list) or not all(isinstance(item, dict) for item in judged):
         return None
     known = set(recorded)
-    return [{"origin": "message", "id": None, "title": item.get("title"), "tool": MESSAGE_TOOL, "path": _str(item.get("path")),
+    return [{"origin": "message", "id": None, "title": item.get("title"), "tool": MESSAGE, "path": _str(item.get("path")),
              "line": _line(item.get("line")), "endpoint": _str(item.get("endpoint")), "cwe": _str(item.get("cwe")),
+             "symbol": _str(item.get("symbol")), "summary": (_str(item.get("summary")) or "")[:200] or None,
              "severity": _level(item.get("severity")),
              "recorded_as": item["recorded_as"] if isinstance(item.get("recorded_as"), str) and item["recorded_as"] in known
              else None}
@@ -149,11 +157,12 @@ def precision(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]]) -
 
 
 def severity(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]], tools_present: Set[str],
-             rubric: Mapping[str, Any]) -> Dict[str, Any]:
+             rubric: Mapping[str, Any], message_tools: Iterable[str] = recall_module.DEFAULT_MESSAGE_TOOLS,
+             same: Optional[Set[str]] = None) -> Dict[str, Any]:
     items = []
     for issue in key.get("issues", []):
-        tools = set(issue.get("detectable_by", ())) & set(tools_present)
-        credits = [d for d in detections if d.get("tool") in tools and _agrees(issue, d, key) and d.get("severity")]
+        found, _ = recall_module.credits(issue, detections, set(tools_present), message_tools, key, same)
+        credits = [d for d in found if d.get("severity")]
         anchor = rubric.get("anchors", {}).get(issue.get("severity_anchor"), {})
         expected = _level(anchor.get("severity"))
         if not credits or expected is None:
@@ -169,11 +178,13 @@ def severity(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]], to
 
 
 def grade(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]], tools_present: Iterable[str],
-          rubric: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+          rubric: Optional[Mapping[str, Any]] = None, message_tools: Iterable[str] = recall_module.DEFAULT_MESSAGE_TOOLS,
+          same: Optional[Set[str]] = None) -> Dict[str, Any]:
+    """``same`` is the set of ``recall.pair_key`` values a subject vote accepted (None: no subject check)."""
     present = set(tools_present)
     rubric = rubric if rubric is not None else json.loads(SEVERITY_RUBRIC.read_text(encoding="utf-8"))
-    return {"recall": recall_module.recall(key, detections, present), "precision": precision(key, detections),
-            "severity": severity(key, detections, present, rubric)}
+    return {"recall": recall_module.recall(key, detections, present, message_tools, same),
+            "precision": precision(key, detections), "severity": severity(key, detections, present, rubric, message_tools, same)}
 
 
 def _median(values: Sequence[float]) -> Optional[float]:
@@ -193,20 +204,25 @@ def _verdict(levels: Sequence[str], expected: str) -> str:
 
 
 def grade_votes(key: Mapping[str, Any], votes: Sequence[Sequence[Mapping[str, Any]]], tools_present: Iterable[str],
-                rubric: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+                rubric: Optional[Mapping[str, Any]] = None,
+                message_tools: Iterable[str] = recall_module.DEFAULT_MESSAGE_TOOLS,
+                same: Optional[Set[str]] = None) -> Dict[str, Any]:
     """``grade`` over the detections of each judge vote (each list holds the kernel's detections and that vote's own)."""
     present = set(tools_present)
     rubric = rubric if rubric is not None else json.loads(SEVERITY_RUBRIC.read_text(encoding="utf-8"))
     detectable, detected = 0, 0
     missed: List[str] = []
     unclassified: List[str] = []
+    rejected: List[str] = []
     items = []
     for issue in key.get("issues", []):
-        tools = set(issue.get("detectable_by", ())) & present
-        if not tools:
+        if not set(issue.get("detectable_by", ())) & present:
             continue
         detectable += 1
-        credited = [[d for d in vote if d.get("tool") in tools and _agrees(issue, d, key)] for vote in votes]
+        results = [recall_module.credits(issue, vote, present, message_tools, key, same) for vote in votes]
+        credited = [found for found, _ in results]
+        if any(refused for _, refused in results):
+            rejected.append(issue["id"])
         crediting = [credits for credits in credited if credits]
         if len(crediting) < 2:
             missed.append(issue["id"])
@@ -231,7 +247,7 @@ def grade_votes(key: Mapping[str, Any], votes: Sequence[Sequence[Mapping[str, An
     shown = dict(known[(len(known) - 1) // 2]) if known else dict(each[0] if each else precision(key, []))
     shown["precision"] = _median([p["precision"] for p in known])
     return {"recall": {"detectable": detectable, "detected": detected, "recall": detected / detectable if detectable else None,
-                       "missed": missed, "detected_unclassified": unclassified},
+                       "missed": missed, "detected_unclassified": unclassified, "subject_rejected": rejected},
             "precision": shown,
             "severity": {"compared": compared, "exact": exact, "within_one": near,
                          "exact_rate": exact / compared if compared else None,
