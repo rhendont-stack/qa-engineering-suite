@@ -75,3 +75,51 @@ def test_frontend_attaches_screenshots_and_never_accepts_a_baseline_unasked():
     assert accepting and all(APPROVED in line or "safety rule 9" in line for line in accepting), accepting
     for skill_dir in sorted(p for p in SKILLS.iterdir() if (p / "SKILL.md").is_file() and p.name != "qa-frontend"):
         assert not [path.name for path in skill_text(skill_dir) if "baseline accept" in path.read_text(encoding="utf-8")], skill_dir
+
+
+KERNEL_QA = REPO / "shared" / "kernel" / "qa"
+CI_TEXT = SKILLS / "qa-release" / "references" / "ci-reexecution.md"
+# The reasons `ci generate` (ci.py ``_skip_reason``, ``_request_reason``) gives a container run it does not re-run, and
+# the db-ephemeral run its ci environment cannot confine (deviation 120).
+CONTAINER_SKIPS = ("engine_not_on_runner", "request_not_reproducible", "redacted", "activity_not_confined")
+
+
+def units(path):
+    """The text's sentences, with each list item and each table row (one unit: a row says one rule) on its own."""
+    found = []
+    for line in re.split(r"\n(?=\s*(?:[-|]|\d+\.)\s)", path.read_text(encoding="utf-8")):
+        line = " ".join(line.split())
+        found += [line] if line.startswith("|") else re.split(r"(?<=[.:])\s+(?=[A-Z0-9`])", line)
+    return found
+
+
+def sentences_with(path, word):
+    return [s for s in units(path) if word in s]
+
+
+def test_ci_text_re_runs_pinned_container_runs_and_reads_remote_pinned():
+    """``ci generate`` re-runs a container run whose images are pinned by digest and that ran on the local docker engine
+    (``848e7c1``), and skips any other with a reason the code gives; an imported bundle's comparison carries
+    ``remote_pinned`` beside ``matching``, and the text reads both (an unmeasured edit, deviation 58 precedent)."""
+    ci_source = (KERNEL_QA / "ci.py").read_text(encoding="utf-8")
+    bundle_source = (KERNEL_QA / "bundle.py").read_text(encoding="utf-8")
+    text = " ".join(CI_TEXT.read_text(encoding="utf-8").split())
+    assert "host run (not `--container`)" not in text
+    for reason in CONTAINER_SKIPS:
+        assert '"%s"' % reason in ci_source, reason
+        assert "`%s`" % reason in text, reason
+    [route] = sentences_with(CI_TEXT, "`engine_not_on_runner`")
+    assert "pinned by digest" in route and "local docker engine" in route, route
+    assert '"remote_pinned"' in bundle_source and '"matching"' in bundle_source
+    [reading] = sentences_with(CI_TEXT, "`remote_pinned`")
+    assert "`matching`" in reading and "ingest bundle" in text, reading
+
+
+def test_a_bundle_with_unredacted_attachments_is_said_before_it_is_shared():
+    """``report bundle`` says how many attachments it carries unredacted (deviation 112); qa-reporting, which runs it, and
+    qa-release's CI job text, whose job uploads the bundle with any screenshots its re-runs attach, tell the user so before
+    the bundle is shared (an unmeasured edit, deviation 58 precedent)."""
+    assert '"attachments_unredacted"' in (KERNEL_QA / "bundle.py").read_text(encoding="utf-8")
+    for path in (SKILLS / "qa-reporting" / "SKILL.md", CI_TEXT):
+        said = sentences_with(path, "`attachments_unredacted`")
+        assert said and all("before" in s and "shar" in s for s in said), (path.name, said)
