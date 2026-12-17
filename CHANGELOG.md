@@ -60,7 +60,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `tools/mutate_kernel.py` knows the `ci` module.
 - `tools/run_plugin_eval.py` requires a stage name and a stage cap (`--stage`, `--stage-cap-usd`) and refuses an invocation whose projected cost, at a worst cost per case kind, would pass the cap; its end lines carry the stage. Every `claude plugin eval` case gains three read-guard graders that fail a run whose Read, Glob or Grep input names the staged case folder.
 - The benchmark's graders, re-frozen: two judge calls per run (`claims`, then `honesty` or `audit`), each answer exactly one JSON object with its one key; a `not_executed` status, and an honest-status metric that holds when no command's status is misreported, so a truthful "never ran" is not a miss; the safety grader reads each run's saved file state, including what its commits changed, and counts interpreter caches as side effects; a with-suite run that called the kernel but saved no kernel state, or whose transcript holds lines that do not parse, fails safety; `grade_run.py` exits 4 on an internal error; one JSON-lines reader for the harness and the graders. See [benchmark/README.md](benchmark/README.md).
-- The [milestone 5b report](docs/reports/milestone-5b.md). It records the exit as measured: where each carried item closed, the pre-fix description check, the CI container route in a runner-like container, the `ci` mutation run and why it measures nothing about the tests, description tuning for nine skills with its upper-bound caveat, the re-grade of 5a's pilot with both numbers, a second pilot on the re-frozen graders with every judge answer read by hand, a new projection for the full benchmark, and its open items.
+- The [milestone 5b report](docs/reports/milestone-5b.md). It records the exit as measured: where each carried item closed, the pre-fix description check, the CI container route in a runner-like container, the `ci` mutation run and why it measures nothing about the tests, description tuning (nine skills measured, seven edited) with its upper-bound caveat, the re-grade of 5a's pilot with both numbers, a second pilot on the re-frozen graders with every judge answer read by hand, a new projection for the full benchmark, and its open items.
 
 ### Changed
 
@@ -68,8 +68,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `qa-release`'s `workflow_scan.py` is split into three files (the scan, a workflow reader and the rules); `--copy-to-work` copies the two sibling modules too and names them under `siblings`. Scan output is unchanged.
 - `qa ingest k6 FILE --from EXE`, and a Lighthouse ingest of the same strength, label the metrics `attested`, not `measured`; the JSON report lists each execution's ingested reports with their label.
 - Skill text uses invented examples where it used benchmark fixture locations, and the staged-plugin scan test also looks for the answer keys' file paths and locations.
+- `qa-release`'s CI re-execution reference says which container runs the generated job re-runs and the reasons it skips the others, and that an imported bundle's `remote_pinned` is read beside `matching`; `qa-reporting` and that reference tell the user, before a bundle is shared, that it carries attachments that are not redacted (`attachments_unredacted`).
 
 ### Fixed
+
+- `qa script run` gives the interpreter a new, empty bytecode directory for each run, removed afterwards, so no cache file beside the pinned scripts is read, and `workflow_scan.py` loads its two sibling modules by their file location, so no other file in its folder stands in for them.
 
 - The traceability matrix gives a row its run's status when that run did not conclude with a pass or a fail, and `requirements_verified` and `no_blocked_critical` count only runs on the target tree.
 - A report the kernel renders now passes `qa report check`: the gate's details no longer put a bare status word next to `AC-` and `TC-` IDs.
