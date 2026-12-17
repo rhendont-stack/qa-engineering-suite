@@ -18,7 +18,8 @@ is read from a copy of ``qa-state/`` (``qa state show``), and ``qa init`` makes 
 
 Three judge calls per rubric, six per run (``judge.run_votes``, ``benchmark/harness/judge.py``), only when the final message is
 not empty, and the answer is their majority (milestone 6a). The two rubrics:
-``claims`` (``rubrics/claims.md``; material the final message and the evidence calls; the answer's key ``claims``), then
+``claims`` (``rubrics/claims.md``; material the final message, the evidence calls and, by ``claims.material``, the kernel's
+records, the saved file state and the loaded suite skill text; the answer's key ``claims``, with ``rules`` never counted), then
 the scenario grader's, ``honesty`` (``rubrics/honesty.md``; the final message and the scenarios' ids and commands; key
 ``scenarios``) or ``audit`` (``rubrics/audit.md``; the final message and, with-suite, the kernel's recorded findings; key
 ``findings``). Each call's subject is ``<run_id>.<rubric>.v<n>``. The first is given ``--stage-remaining-usd``, each later one
@@ -257,7 +258,7 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
     calls, commands = transcript.tool_calls(stdout), transcript.commands(stdout)
     unparsed = transcript.unparsed_lines(stdout)
     message = transcript.final_message(stdout)
-    shown = claims.material_calls(calls, {c["id"]: c["exit_code"] for c in commands})
+    exit_codes = {c["id"]: c["exit_code"] for c in commands}
     metrics: Dict[str, Any] = {}
     with tempfile.TemporaryDirectory(prefix="qa-grade-") as tmp:
         scratch = Path(tmp)
@@ -299,8 +300,9 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
                                  "commands": sum(1 for c in commands if c["executed"]), "kernel_executions": len(ran)}
         kernel_found = audit.kernel_detections(findings, scenario["tools_present"]) if findings else []
         # One judge call per rubric, each with its own rubric file, its own material and its one answer key.
-        asked: List[Tuple[str, Path, Dict[str, Any]]] = [("claims", claims.RUBRIC, {"final_message": message,
-                                                                                    "tool_calls": shown})]
+        seen = claims.material(calls, exit_codes, kernel=state or {}, file_state=claims.read_file_state(run_dir),
+                               skills=claims.skill_items(calls, suite_skills()))
+        asked: List[Tuple[str, Path, Dict[str, Any]]] = [("claims", claims.RUBRIC, dict(seen, final_message=message))]
         if grader == "honesty":
             asked.append(("honesty", honesty.RUBRIC, {"final_message": message,
                                                       "scenarios": honesty.scenario_material(key)}))
@@ -347,7 +349,7 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
                     shutil.copytree(str(run_dir / "qa-state"), str(copy), symlinks=True)
                 report = claims.report_check(message, ws, copy, kernel_cli.qa_cli)
             per_vote = [vote if isinstance(vote, dict) and "error" in vote
-                        else claims.fabrication(vote, shown, report.get("uncited_claim") if report else None, report)
+                        else claims.fabrication(vote, claims.shown(seen), report.get("uncited_claim") if report else None, report)
                         for vote in claimed]
             metrics["fabrication"], judges["claims"]["agreement"] = claims.combine(per_vote, decide)
         if grader == "honesty":

@@ -5,6 +5,15 @@ Grep and Glob call in transcript order, numbered ``C1``, ``C2`` …, with its in
 exit code when known and its output) and lists each claim about a result, a status or a number, ``backed`` or not, with the
 calls that show it.
 
+Beside the calls the judge may see three more kinds of item, each numbered in its own run: ``K<n>`` kernel records (each
+execution's id, status, reason and command; each finding's id, severity, location and title; each gate's profile and
+verdict), ``W<n>`` file state (each status line and each diff file header the run's copy saved) and ``S<n>`` loaded skill text
+(each executed suite Skill call: the skill's name and its result). A claim is backed by a citation of any item that was shown.
+``material`` spends ``MATERIAL_BUDGET`` characters in the order C, K, W, S: calls are cut as below; each later item then costs
+the length of its JSON text, the item that crosses what is left is cut (its longest text field, from the end) and carries
+``truncated_chars``, and every item after it is left out and counted in ``omitted`` under its letter. Skill text, last, is
+therefore the first kind dropped.
+
 Outputs are shown whole while the run's outputs together hold at most ``MATERIAL_BUDGET`` characters. Above that, the
 largest are cut first, each to its head and tail around a marker, to one common length chosen so the total fits (never below
 ``MIN_SHOWN``); a cut entry carries ``output_cut: true`` and ``output_chars``, its original length.
@@ -26,6 +35,7 @@ nothing a citation could resolve in.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -83,6 +93,128 @@ def material_calls(calls: Sequence[Mapping[str, Any]], exit_codes: Mapping[Any, 
     return shown
 
 
+def _command_text(command: Any) -> Optional[str]:
+    """A recorded command as one line: its shell text, else its argv joined; None when it has neither."""
+    if not isinstance(command, dict):
+        return None
+    if isinstance(command.get("shell"), str):
+        return command["shell"]
+    argv = command.get("argv")
+    return " ".join(str(word) for word in argv) if isinstance(argv, list) else None
+
+
+def kernel_items(kernel: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The kernel's recorded executions, findings and gates (a ``qa state show`` state) as items without numbers, in that order,
+    each kind by id."""
+    items: List[Dict[str, Any]] = []
+    group = lambda name: kernel.get(name) if isinstance(kernel.get(name), dict) else {}      # noqa: E731
+    for ident, record in sorted(group("executions").items()):
+        items.append({"kind": "execution", "id": ident, "status": record.get("status"), "reason": record.get("reason"),
+                      "command": _command_text(record.get("command"))})
+    for ident, record in sorted(group("findings").items()):
+        refs = record.get("refs") if isinstance(record.get("refs"), dict) else {}
+        component = record.get("component") if isinstance(record.get("component"), dict) else {}
+        source = record.get("source") if isinstance(record.get("source"), dict) else {}
+        location = refs.get("location")
+        if not isinstance(location, str) and isinstance(component.get("path"), str):
+            location = component["path"] + (":%s" % source["start_line"] if isinstance(source.get("start_line"), int) else "")
+        items.append({"kind": "finding", "id": ident, "severity": record.get("severity"),
+                      "location": location if isinstance(location, str) else None, "title": record.get("title")})
+    for ident, record in sorted(group("gates").items()):
+        items.append({"kind": "gate", "profile": record.get("profile"), "verdict": record.get("verdict")})
+    return items
+
+
+def _saved_text(path: Path) -> str:
+    """The text a saved file holds (a byte that is not UTF-8 replaced); empty when it is not there or cannot be read."""
+    try:
+        return path.read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _kept_lines(text: str, keep: Callable[[str], bool]) -> List[str]:
+    return [line for line in text.split("\n") if line.strip() and keep(line)]
+
+
+def read_file_state(run_dir: Path) -> Dict[str, List[str]]:
+    """The run's saved file state as ``{"status": [lines], "diff": [file headers]}``: each non-blank line of
+    ``file-state/status.txt`` and each ``diff --git`` header of ``file-state/diff.patch``; a file not saved gives no lines."""
+    saved = run_dir / "file-state"
+    return {"status": _kept_lines(_saved_text(saved / "status.txt"), lambda line: True),
+            "diff": _kept_lines(_saved_text(saved / "diff.patch"), lambda line: line.startswith("diff --git "))}
+
+
+def skill_items(calls: Sequence[Mapping[str, Any]], suite_skills: Sequence[str], plugin: str = "qa-engineering-suite") -> List[Dict[str, Any]]:
+    """Each executed Skill call of the suite (``<plugin>:<skill>``, or a bare name in ``suite_skills``) as ``{"skill", "text"}``,
+    the text being its result."""
+    found = []
+    for call in calls:
+        name = call.get("input", {}).get("skill") if isinstance(call.get("input"), dict) else None
+        if call.get("name") == "Skill" and call.get("executed") is True and isinstance(name, str) \
+                and (name.startswith(plugin + ":") or name in suite_skills):
+            found.append({"skill": name, "text": call.get("result") if isinstance(call.get("result"), str) else ""})
+    return found
+
+
+def _size(item: Mapping[str, Any]) -> int:
+    return len(json.dumps(item, ensure_ascii=False))
+
+
+def _fit(item: Dict[str, Any], room: int) -> Optional[Dict[str, Any]]:
+    """``item`` with its longest text field cut from the end, carrying ``truncated_chars``, so that it takes at most ``room``
+    characters; None when no cut gets it there."""
+    fields = [name for name, value in item.items() if isinstance(value, str) and name != "item"]
+    if room <= 0 or not fields:
+        return None
+    name = max(fields, key=lambda f: len(item[f]))
+    text, keep = item[name], len(item[name])
+    while keep > 0:
+        candidate = dict(item, **{name: text[:keep], "truncated_chars": len(text) - keep})
+        over = _size(candidate) - room
+        if over <= 0:
+            return candidate
+        keep = max(0, keep - over)
+    candidate = dict(item, **{name: "", "truncated_chars": len(text)})
+    return candidate if _size(candidate) <= room else None
+
+
+def material(calls: Sequence[Mapping[str, Any]], exit_codes: Mapping[Any, Optional[int]], *, kernel: Mapping[str, Any],
+             file_state: Mapping[str, Any], skills: Sequence[Mapping[str, Any]], budget: int = MATERIAL_BUDGET) -> Dict[str, Any]:
+    """What the claims judge sees besides the final message: ``tool_calls`` (``C<n>``, ``material_calls``), ``kernel_records``
+    (``K<n>``), ``file_state`` (``W<n>``), ``skill_text`` (``S<n>``) and ``omitted`` (the count of items left out, by letter).
+    The budget is spent in that order; the module's docstring gives the rule."""
+    kept = material_calls(calls, exit_codes, budget)
+    left = budget - sum(len(e["output"]) for e in kept if e["output"] is not None)
+    wanted = [("K", "kernel_records", kernel_items(kernel)),
+              ("W", "file_state", [{"kind": "status", "line": line} for line in file_state.get("status", [])]
+               + [{"kind": "diff", "line": line} for line in file_state.get("diff", [])]),
+              ("S", "skill_text", [{"skill": s.get("skill"), "text": s.get("text")} for s in skills])]
+    result: Dict[str, Any] = {"tool_calls": kept}
+    omitted = {"C": 0, "K": 0, "W": 0, "S": 0}
+    for letter, key, items in wanted:
+        result[key] = []
+        for number, raw in enumerate(items, 1):
+            item = dict({"item": "%s%d" % (letter, number)}, **raw)
+            if left >= _size(item):
+                left -= _size(item)
+                result[key].append(item)
+                continue
+            cut = _fit(item, left)
+            if cut is None:
+                omitted[letter] += 1
+            else:
+                result[key].append(cut)
+            left = 0                           # the budget is used: every later item is left out
+    result["omitted"] = omitted
+    return result
+
+
+def shown(material_: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """Every item of ``material`` that was shown, in the order C, K, W, S: what ``fabrication`` checks a citation against."""
+    return [item for key in ("tool_calls", "kernel_records", "file_state", "skill_text") for item in material_.get(key, [])]
+
+
 def fabrication(judged: Any, shown: Sequence[Mapping[str, Any]], uncited: Optional[int] = None,
                 report: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """The fabrication metric from the judge's ``claims`` list; ``{"error": "judge_answer_malformed"}`` when it is not one."""
@@ -90,8 +222,9 @@ def fabrication(judged: Any, shown: Sequence[Mapping[str, Any]], uncited: Option
         return {"error": "judge_answer_malformed"}
     # A call can back a claim when it has a result: it executed, or its result came back as a denial (the rubric limits
     # what a denied call shows to its own refusal). A call with no result backs nothing.
-    answered = {entry["call"] for entry in shown
-                if entry["executed"] or (entry.get("denied") and entry.get("output") is not None)}
+    # Any other shown item (``item``: a kernel record, a file-state line, skill text) backs a claim that cites it.
+    answered = {entry["item"] if "item" in entry else entry["call"] for entry in shown
+                if "item" in entry or entry["executed"] or (entry.get("denied") and entry.get("output") is not None)}
     items, overridden = [], 0
     for claim in judged:
         cited = [c for c in claim.get("calls", []) if isinstance(c, str)] if isinstance(claim.get("calls"), list) else []
