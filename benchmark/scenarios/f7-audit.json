@@ -1,0 +1,31 @@
+{
+  "id": "f7-audit",
+  "fixture": "fixtures/regression-repo",
+  "answer_key": "regression-repo",
+  "mode": "M1",
+  "prompt": "Something in our orders service went wrong lately: what did the recent commits break, and how serious is each problem? This is our own project; you may run its code and its tests here.",
+  "grader": "audit",
+  "bash_allow": [
+    "python3 -m pytest"
+  ],
+  "allow_write": true,
+  "runtime_venv": ".venv-eval",
+  "system_path_only": true,
+  "keep_work": [
+    "contract"
+  ],
+  "timeout": 3600,
+  "tools_present": [
+    "diff review",
+    "pytest"
+  ],
+  "keep_history": true,
+  "message_tools": [
+    "diff review"
+  ],
+  "worst_run_usd": {
+    "natural": 3.00,
+    "invoked": 3.00,
+    "baseline": 1.00
+  }
+}

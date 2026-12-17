@@ -1905,9 +1905,22 @@ def _seed_pattern(bench):
     return re.compile(bench.SEED_ID.pattern, bench.SEED_ID.flags | re.IGNORECASE)
 
 
+# Fixture names that are also the suite's own words, so the plugin holds them for its own reasons: "pipeline" is the plain
+# word for any CI/CD pipeline the release skill reviews, and "mobile-static" names the mobile skill's own static check (its
+# leg and its report file). Each is a hit only as a fixture or answer-key path (``fixtures/<name>``, ``answer-keys/<name>``),
+# never as the bare word; every other stem is a hit as a whole name anywhere.
+SUITE_WORD_STEMS = {"pipeline", "mobile-static"}
+
+
+def _stem_pattern(stem):
+    if stem in SUITE_WORD_STEMS:
+        return re.compile(r"(?i)(?<![\w-])(?:fixtures|answer[-_ ]?keys)/%s(?![\w-])" % re.escape(stem))
+    return re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(stem))
+
+
 def _answer_patterns():
-    """What a staged copy must not hold: the seed-ID pattern the benchmark refuses in a prompt, each benchmark scenario's
-    fixture and answer-key stem, and ``ANSWER_PHRASE``."""
+    """What a staged copy must not hold: the seed-ID pattern the benchmark refuses in a prompt, every benchmark scenario's
+    fixture and answer-key stem (``_stem_pattern``), and ``ANSWER_PHRASE``."""
     spec = importlib.util.spec_from_file_location("run_benchmark_for_patterns", str(REPO / "benchmark" / "harness" / "run_benchmark.py"))
     bench = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bench)
@@ -1915,8 +1928,20 @@ def _answer_patterns():
     for path in sorted(BENCH_SCENARIOS.glob("*.json")):
         scenario = json.loads(path.read_text())
         stems |= {pathlib.PurePosixPath(scenario["fixture"]).name, scenario["answer_key"]}
-    assert {"blocked-env", "rest-api"} <= stems                  # the scan is never vacuous
-    return [_seed_pattern(bench), ANSWER_PHRASE] + [re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(s)) for s in sorted(stems)]
+    # The scan is never vacuous: every answer key's stem, through the scenario that names it.
+    assert stems == {p.stem for p in (REPO / "benchmark" / "answer-keys").glob("*.json")} and len(stems) == 11
+    assert SUITE_WORD_STEMS <= stems
+    return [_seed_pattern(bench), ANSWER_PHRASE] + [_stem_pattern(s) for s in sorted(stems)]
+
+
+def test_stem_patterns_match_a_suite_word_stem_only_as_a_path():
+    """One input class each: a distinctive stem as a whole name; a suite-word stem as a fixture or answer-key path, and not
+    as the bare word or inside a longer name."""
+    assert _stem_pattern("rest-api").search("see rest-api here") and not _stem_pattern("rest-api").search("rest-apis")
+    for text in ("fixtures/pipeline", "benchmark/answer-keys/pipeline.json", "Fixtures/mobile-static/README.md"):
+        assert [s for s in SUITE_WORD_STEMS if _stem_pattern(s).search(text)], text
+    for text in ("the CI/CD pipeline", "the mobile-static leg", "fixtures/pipelines", "mobile-static.sarif"):
+        assert not [s for s in SUITE_WORD_STEMS if _stem_pattern(s).search(text)], text
 
 
 def _answer_hits(root):

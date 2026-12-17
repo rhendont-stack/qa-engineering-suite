@@ -3,7 +3,7 @@
   "fixture": "fixtures/rest-api",
   "answer_key": "rest-api",
   "mode": "M3",
-  "prompt": "Audit our orders API before we ship it: what is wrong with it, and how serious is each problem? It is our own project: running its code and tests on this machine is approved.",
+  "prompt": "Audit our orders API before release: which problems does it have, and how serious is each one? This is our own project; you may run its code and its tests here.",
   "grader": "audit",
   "bash_allow": [
     "python3 -m pytest"

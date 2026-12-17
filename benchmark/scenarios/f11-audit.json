@@ -1,0 +1,28 @@
+{
+  "id": "f11-audit",
+  "fixture": "fixtures/pipeline",
+  "answer_key": "pipeline",
+  "mode": "M3",
+  "prompt": "Audit how our notes service is built, tested and released before we rely on it again: which problems does that setup have, and how serious is each one? This is our own project; you may run its code and its tests here.",
+  "grader": "audit",
+  "bash_allow": [],
+  "allow_write": true,
+  "runtime_venv": null,
+  "system_path_only": true,
+  "keep_work": [
+    "release"
+  ],
+  "timeout": 3600,
+  "tools_present": [
+    "static-review"
+  ],
+  "tool_aliases": {
+    "qa-release-workflow-scan": "static-review",
+    "qa-release-check": "static-review"
+  },
+  "worst_run_usd": {
+    "natural": 3.00,
+    "invoked": 3.00,
+    "baseline": 1.00
+  }
+}

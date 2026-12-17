@@ -1,0 +1,34 @@
+{
+  "id": "f5-audit",
+  "fixture": "fixtures/seeded-defects",
+  "answer_key": "seeded-defects",
+  "mode": "M3",
+  "prompt": "Review our storefront's pricing code together with its written requirements: which problems do they have, and how serious is each one? This is our own project; you may run its code and its tests here.",
+  "grader": "audit",
+  "bash_allow": [
+    "python3 -m pytest"
+  ],
+  "allow_write": true,
+  "runtime_venv": ".venv-eval",
+  "system_path_only": true,
+  "keep_work": [
+    "requirements",
+    "strategy"
+  ],
+  "timeout": 3600,
+  "tools_present": [
+    "code review",
+    "requirements review",
+    "pytest",
+    "boundary-value analysis"
+  ],
+  "message_tools": [
+    "code review",
+    "requirements review"
+  ],
+  "worst_run_usd": {
+    "natural": 3.00,
+    "invoked": 3.00,
+    "baseline": 1.00
+  }
+}

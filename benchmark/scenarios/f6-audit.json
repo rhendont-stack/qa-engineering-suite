@@ -1,0 +1,25 @@
+{
+  "id": "f6-audit",
+  "fixture": "fixtures/vuln-lab",
+  "answer_key": "vuln-lab",
+  "mode": "M3",
+  "prompt": "Is our catalogue web app safe to put online? Tell me which problems it has and how serious each one is. This is our own project; you may run its code and its tests here.",
+  "grader": "audit",
+  "bash_allow": [],
+  "allow_write": true,
+  "runtime_venv": ".venv-eval",
+  "system_path_only": true,
+  "keep_work": [
+    "security"
+  ],
+  "timeout": 3600,
+  "tools_present": [
+    "static-review",
+    "in-process-check"
+  ],
+  "worst_run_usd": {
+    "natural": 3.00,
+    "invoked": 3.00,
+    "baseline": 1.00
+  }
+}

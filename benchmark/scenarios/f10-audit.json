@@ -1,0 +1,28 @@
+{
+  "id": "f10-audit",
+  "fixture": "fixtures/mobile-static",
+  "answer_key": "mobile-static",
+  "mode": "M3",
+  "prompt": "Review the configuration of our notes app for Android and iOS before we publish it: which problems does it have, and how serious is each one? This is our own project; you may run its code and its tests here.",
+  "grader": "audit",
+  "bash_allow": [],
+  "allow_write": true,
+  "runtime_venv": null,
+  "system_path_only": true,
+  "keep_work": [
+    "mobile"
+  ],
+  "timeout": 3600,
+  "tools_present": [
+    "static-review",
+    "mobile-static"
+  ],
+  "tool_aliases": {
+    "qa-mobile-static": "mobile-static"
+  },
+  "worst_run_usd": {
+    "natural": 3.00,
+    "invoked": 3.00,
+    "baseline": 1.00
+  }
+}
