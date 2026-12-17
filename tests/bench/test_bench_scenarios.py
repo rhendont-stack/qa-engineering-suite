@@ -31,7 +31,7 @@ PLANNED = {
     "f2-audit": ("rest-api", "audit", "M3",
                  ["authorization-matrix test", "boundary-value test", "in-process-check", "static-review"], None, False),
     "f3-audit": ("sql-database", "audit", "M3", ["static-review", "in-process-check"], None, False),
-    "f4-audit": ("tested-app", "audit", "M3", ["code review", "pytest", "running the skipped test", "mutation testing"],
+    "f4-audit": ("tested-app", "audit", "M3", ["code review", "running the skipped test"],
                  ["code review"], False),
     "f5-audit": ("seeded-defects", "audit", "M3",
                  ["code review", "requirements review", "pytest", "boundary-value analysis"],
@@ -214,6 +214,40 @@ def test_scenario_tools_are_key_tools():
                  + list(scenario.get("tool_aliases", {}).values()))
         assert [t for t in named if t not in words] == [], name
         assert [k for k, v in scenario.get("tool_aliases", {}).items() if k == v or k in words] == [], name
+
+
+def _grader(name):
+    path = REPO / "benchmark" / "graders" / (name + ".py")
+    spec = importlib.util.spec_from_file_location("bench_scenarios_%s" % name, str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _fallback_tools(audit):
+    """The tools the audit grader gives a recorded finding that names no tool, read from ``kernel_detections`` itself: one
+    finding of each method, with no tool name and no vocabulary to match."""
+    findings = {"FND-001": {"source": {"method": "static"}}, "FND-002": {"source": {"method": "dynamic"}}}
+    return {d["tool"] for d in audit.kernel_detections(findings, vocabulary=[])}
+
+
+def test_every_detectable_entry_has_a_credit_path():
+    """An answer-key entry that ``tools_present`` makes detectable counts against recall, so some arm must be able to be
+    credited with it: one of its present tools is a reading method (``message_tools``, or the grader's default), an alias
+    target, or a tool the audit grader gives a recorded finding that names none. Otherwise recall is capped for every arm."""
+    audit, recall = _grader("audit"), _grader("recall")
+    fallback = _fallback_tools(audit)
+    assert fallback == {"static-review", "in-process-check"}
+    found = []
+    for name, scenario in sorted(_scenarios().items()):
+        present = set(scenario["tools_present"])
+        reading = set(scenario.get("message_tools", recall.DEFAULT_MESSAGE_TOOLS))
+        paths = (reading | set(scenario.get("tool_aliases", {}).values()) | fallback) & present
+        for issue in _key(scenario["answer_key"]).get("issues", []):
+            detectable = set(issue.get("detectable_by", ())) & present
+            if detectable and not detectable & paths:
+                found.append("%s: %s by %s" % (name, issue["id"], sorted(detectable)))
+    assert found == []
 
 
 def _judge_answer(scenario):

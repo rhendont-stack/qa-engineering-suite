@@ -15,9 +15,7 @@
   "timeout": 3600,
   "tools_present": [
     "code review",
-    "pytest",
-    "running the skipped test",
-    "mutation testing"
+    "running the skipped test"
   ],
   "message_tools": [
     "code review"
