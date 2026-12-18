@@ -9,6 +9,7 @@ The benchmark measures what the suite changes in an agent's work: it runs the sa
 | `harness/run_benchmark.py` | Runs one scenario, its arms (natural, invoked, baseline) interleaved, under a stage cap, then grades and aggregates it |
 | `harness/judge.py` | The LLM judge: three votes per rubric, with no tools |
 | `harness/metrics.py` | Aggregates the grades per scenario and arm, and compares each suite arm with the baseline |
+| `targets.json`, `harness/d17.py` | The approved targets and main skills per fixture; per skill, its targets met or missed, its label and its re-measure scope |
 | `graders/` | `grade_run.py` and the graders it calls; `rubrics/` holds the judge's instructions |
 
 The milestone 5a pilot (two scenarios, three runs per arm) and its results are in the [milestone 5a report](../docs/reports/milestone-5a.md). The graders were re-frozen in milestone 5b; the re-grade of that pilot with both numbers, and a second pilot of the same shape on the re-frozen graders, are in the [milestone 5b report](../docs/reports/milestone-5b.md).

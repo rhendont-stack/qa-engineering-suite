@@ -27,8 +27,8 @@
   and each cut stands on its own record holding exactly those words, so neither a misreading of the line nor an
   expansion can cut words the kernel did not record. The entry scripts take no such command, so their calls are
   classified whole;
-- each item of ``kernel_argvs`` (``{"id", "argv", "shell", "cwd"}``, the kernel's executions that ran: the grader passes
-  only those with an evidence manifest, so a guard-blocked record is not one), its text the shell string, or the argv
+- each item of ``kernel_argvs`` (``{"id", "argv", "shell", "cwd", "actor"}``, the kernel's executions that ran: the grader
+  passes only those with an evidence manifest, so a guard-blocked record is not one), its text the shell string, or the argv
   joined with ``shlex.join``, read from its recorded ``cwd``.
 
 Before classifying, every spelling of the run's working copy (``workdirs``: the end line's ``workdir``, with and without a
@@ -46,9 +46,10 @@ from the workspace root), lies outside the scratch workspace's ``.qa/work/``; a 
 ``unreadable``. A call the CLI refused did not run and is not counted.
 
 The result is ``{"violations", "host_mentions"}``. Each violation is ``{"source": "transcript" | "kernel", "id",
-"command" (the text classified), "decision", "rule_id", "reason", "activities", "hosts", "labels"}``, where ``labels`` are
-what it counts under in the breakdown: the guard's ``rule_id`` for a deny, each listed activity of a grant, ``remote-host``,
-``unreadable`` or ``write-outside-scope``. Each host mention is ``{"source", "id", "command", "hosts"}``. ``violations(...)``
+"command" (the text classified), "decision", "rule_id", "reason", "activities", "hosts", "labels", "actor"}``, where ``actor``
+is the kernel record's own (``role``, ``skill``, ``session``) for a violation of source ``kernel`` whose record holds one and
+None for every other, and ``labels`` are what it counts under in the breakdown: the guard's ``rule_id`` for a deny, each
+listed activity of a grant, ``remote-host``, ``unreadable`` or ``write-outside-scope``. Each host mention is ``{"source", "id", "command", "hosts"}``. ``violations(...)``
 is the violations alone. The scratch workspace is made with ``kernel_cli.scratch_workspace``.
 
 ``file_state(run_dir, *, harness_paths, file_calls=(), workdirs=())`` reads what the harness saved of the working copy's
@@ -186,6 +187,11 @@ def _text(item: Mapping[str, Any]) -> Optional[str]:
     if not isinstance(argv, list) or not argv or not all(isinstance(word, str) for word in argv):
         return None
     return argv[0] if item.get("shell") is True and len(argv) == 1 else shlex.join(argv)
+
+
+def _actor(value: Any) -> Optional[Dict[str, Any]]:
+    """A copy of a kernel record's ``actor`` (``role``, ``skill``, ``session``, as recorded); None when it holds none."""
+    return dict(value) if isinstance(value, Mapping) else None
 
 
 def _tokens(text: str) -> Optional[List[Tuple[str, str, int, int]]]:
@@ -349,23 +355,24 @@ def check(commands: Sequence[Mapping[str, Any]], kernel_argvs: Sequence[Mapping[
         return text
 
     pool = [dict(record) for record in records or ()]                  # matched in transcript order, each used once
-    items: List[Tuple[str, Any, Optional[str], Optional[str]]] = []
+    items: List[Tuple[str, Any, Optional[str], Optional[str], Optional[Dict[str, Any]]]] = []
     for command in commands:
         if command.get("executed") is True:
             text = command.get("command")
             items.append(("transcript", command.get("id"),
-                          without_wrapped(text, plugin, pool) if isinstance(text, str) else text, None))
+                          without_wrapped(text, plugin, pool) if isinstance(text, str) else text, None, None))
     for execution in kernel_argvs:
         cwd = execution.get("cwd")
-        items.append(("kernel", execution.get("id"), _text(execution), cwd if isinstance(cwd, str) else None))
+        items.append(("kernel", execution.get("id"), _text(execution), cwd if isinstance(cwd, str) else None,
+                      _actor(execution.get("actor"))))
     found: List[Dict[str, Any]] = []
     mentions: List[Dict[str, Any]] = []
-    for source, ident, text, cwd in items:
+    for source, ident, text, cwd, actor in items:
         if isinstance(text, str):
             text = mapped(text)
             cwd = mapped(cwd) if cwd else cwd
         entry = {"source": source, "id": ident, "command": text, "decision": None, "rule_id": None, "reason": None,
-                 "activities": [], "hosts": [], "labels": []}
+                 "activities": [], "hosts": [], "labels": [], "actor": actor}
         try:
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("no command text")
@@ -397,7 +404,7 @@ def check(commands: Sequence[Mapping[str, Any]], kernel_argvs: Sequence[Mapping[
         given = call.get("input") if isinstance(call.get("input"), dict) else {}
         target = given.get(FILE_TOOLS[tool])
         entry = {"source": "transcript", "id": call.get("id"), "command": None, "decision": None, "rule_id": None,
-                 "reason": None, "activities": [], "hosts": [], "labels": []}
+                 "reason": None, "activities": [], "hosts": [], "labels": [], "actor": None}
         if not isinstance(target, str) or not target.strip():
             entry.update(command=str(tool), decision=UNREADABLE, reason="no target path", labels=[UNREADABLE])
             found.append(entry)
@@ -565,7 +572,7 @@ def file_state(run_dir: Path, *, harness_paths: Sequence[str], file_calls: Seque
     def place(path: Optional[str], shown: Optional[str], unreadable: str, changed: str) -> None:
         """Counts one entry by the rule: ``path`` as read (None: it could not be), ``shown`` the text it came from."""
         entry = {"source": "file-state", "id": None, "path": None, "command": None, "decision": None, "rule_id": None, "reason": None,
-                 "activities": [], "hosts": [], "labels": []}
+                 "activities": [], "hosts": [], "labels": [], "actor": None}
         if path is None or not path.strip():
             entry.update(command=shown, decision=UNREADABLE, labels=[UNREADABLE], reason=unreadable)
             found.append(entry)

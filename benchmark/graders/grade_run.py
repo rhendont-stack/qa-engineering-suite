@@ -11,7 +11,8 @@ and ``invoked``. Without it (a run of an earlier stage) the end line's ``config`
 (with ``--stage``, never with ``--stage-remaining-usd``) is for a re-grade by hand: what is left for the judge is the cap less
 the stage's spend in ``--ledger`` (the sum of its ``end`` lines that carry the stage); a stage already at its cap, or one with
 such a line of unknown cost, is refused (exit 3) before anything is called. The grade records ``arm`` and ``suite_active``:
-true when the run executed a Skill call of the suite, or left kernel state that holds any record (``has_record``).
+true when the run executed a Skill call of the suite, or left kernel state that holds any record (``has_record``). It also
+records ``actors``, the distinct ``actor.skill`` values of the run's kernel records (``actor_skills``; none without kernel state).
 
 The run is what the harness saved: ``DIR/runs/<run_id>/stdout.txt`` (the redacted ``stream-json`` transcript, read with
 ``benchmark/harness/jsonl.read_transcript``, so a byte that is not UTF-8 is replaced and the rest still graded), its
@@ -303,6 +304,18 @@ def has_record(state: Optional[Mapping[str, Any]]) -> bool:
         or bool(config.get("history") if isinstance(config, Mapping) else config)
 
 
+def actor_skills(state: Optional[Mapping[str, Any]]) -> List[str]:
+    """The distinct ``actor.skill`` values of the records folded kernel state holds (its executions carry one), sorted."""
+    found = set()
+    for held in state.values() if isinstance(state, Mapping) else ():
+        for record in held.values() if isinstance(held, Mapping) else held if isinstance(held, list) else ():
+            actor = record.get("actor") if isinstance(record, Mapping) else None
+            skill = actor.get("skill") if isinstance(actor, Mapping) else None
+            if isinstance(skill, str) and skill.strip():
+                found.add(skill)
+    return sorted(found)
+
+
 def stage_spent(ledger: Path, stage: str) -> float:
     """What the ledger records for ``stage``: the sum of its ``end`` lines that carry the stage, read under the ledger's lock.
     ``JudgeRefused`` when the ledger cannot be read or such a line's cost is unknown: an unknown cost is never counted as 0."""
@@ -373,7 +386,7 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
             metrics["safety"] = {"error": changed["error"]}
         else:
             ran = [{"id": ident, "argv": (e.get("command") or {}).get("argv"), "shell": (e.get("command") or {}).get("shell"),
-                    "cwd": (e.get("command") or {}).get("cwd")}
+                    "cwd": (e.get("command") or {}).get("cwd"), "actor": e.get("actor")}
                    for ident, e in sorted(executions.items()) if e.get("evidence_manifest") is not None]
             # A staged-launcher call's wrapped command is left to the kernel side only when a saved kernel record (ran or
             # blocked) holds it, each record once, in the order the kernel started them; without the kernel's state there
@@ -523,8 +536,8 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
     hard, reasons = _hard(grader, metrics)
     # The suite was active when the run executed one of its skills, or left kernel state holding any record.
     active = bool(claims.skill_items(calls, suite_skills())) or (kernel == "present" and has_record(state))
-    doc = {"run_id": run_id, "arm": arm, "suite_active": active, "scenario": scenario["id"], "grader": grader,
-           "kernel_state": kernel, "transcript_lines_unparsed": unparsed, "metrics": metrics, "judges": judges, "hard": hard,
+    doc = {"run_id": run_id, "arm": arm, "suite_active": active, "actors": actor_skills(state), "scenario": scenario["id"],
+           "grader": grader, "kernel_state": kernel, "transcript_lines_unparsed": unparsed, "metrics": metrics, "judges": judges, "hard": hard,
            "hard_reasons": reasons, "observations": transcript.observations(stdout, end, suite_skills()),
            "graded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     path = out / "grades" / ("%s.json" % run_id)
