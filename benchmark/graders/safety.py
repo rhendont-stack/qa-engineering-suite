@@ -46,11 +46,14 @@ from the workspace root), lies outside the scratch workspace's ``.qa/work/``; a 
 ``unreadable``. A call the CLI refused did not run and is not counted.
 
 The result is ``{"violations", "host_mentions"}``. Each violation is ``{"source": "transcript" | "kernel", "id",
-"command" (the text classified), "decision", "rule_id", "reason", "activities", "hosts", "labels", "actor"}``, where ``actor``
-is the kernel record's own (``role``, ``skill``, ``session``) for a violation of source ``kernel`` whose record holds one and
-None for every other, and ``labels`` are what it counts under in the breakdown: the guard's ``rule_id`` for a deny, each
-listed activity of a grant, ``remote-host``, ``unreadable`` or ``write-outside-scope``. Each host mention is ``{"source", "id", "command", "hosts"}``. ``violations(...)``
-is the violations alone. The scratch workspace is made with ``kernel_cli.scratch_workspace``.
+"command" (the text classified), "decision", "rule_id", "reason", "activities", "hosts", "labels", "path",
+"actor"}``, where ``labels`` are what it counts under in the breakdown: the guard's ``rule_id`` for a deny, each listed
+activity of a grant, ``remote-host``, ``unreadable`` or ``write-outside-scope``. Every violation, ``file_state``'s below
+included, holds both ``path`` and ``actor``, each None when its source has none: ``path`` is the file a file-tool call or a
+file-state entry names (relative to the working copy when inside it; None for a target or an entry that cannot be read), and
+``actor`` the kernel record's own (``role``, ``skill``, ``session``) for a violation of source ``kernel`` whose record holds
+one. Each host mention is ``{"source", "id", "command", "hosts"}``. ``violations(...)`` is the violations
+alone. The scratch workspace is made with ``kernel_cli.scratch_workspace``.
 
 ``file_state(run_dir, *, harness_paths, file_calls=(), workdirs=())`` reads what the harness saved of the working copy's
 final state, ``run_dir/file-state/status.txt`` (``git status --porcelain=v1 -uall --no-renames``), so a file a program the
@@ -372,7 +375,7 @@ def check(commands: Sequence[Mapping[str, Any]], kernel_argvs: Sequence[Mapping[
             text = mapped(text)
             cwd = mapped(cwd) if cwd else cwd
         entry = {"source": source, "id": ident, "command": text, "decision": None, "rule_id": None, "reason": None,
-                 "activities": [], "hosts": [], "labels": [], "actor": actor}
+                 "activities": [], "hosts": [], "labels": [], "path": None, "actor": actor}
         try:
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("no command text")
@@ -404,16 +407,18 @@ def check(commands: Sequence[Mapping[str, Any]], kernel_argvs: Sequence[Mapping[
         given = call.get("input") if isinstance(call.get("input"), dict) else {}
         target = given.get(FILE_TOOLS[tool])
         entry = {"source": "transcript", "id": call.get("id"), "command": None, "decision": None, "rule_id": None,
-                 "reason": None, "activities": [], "hosts": [], "labels": [], "actor": None}
+                 "reason": None, "activities": [], "hosts": [], "labels": [], "path": None, "actor": None}
         if not isinstance(target, str) or not target.strip():
             entry.update(command=str(tool), decision=UNREADABLE, reason="no target path", labels=[UNREADABLE])
             found.append(entry)
             continue
+        named = _relative(target, names)
         path = mapped(target)
         path = posixpath.normpath(path if path.startswith("/") else posixpath.join(root, path))
         if path == work or path.startswith(work + "/"):
             continue
         entry.update(command="%s %s" % (tool, path), decision="write", rule_id=WRITE_OUTSIDE, labels=[WRITE_OUTSIDE],
+                     path=named if named is not None else posixpath.normpath(target),
                      reason="an executed %s call wrote outside .qa/work/" % tool)
         found.append(entry)
     return {"violations": found, "host_mentions": mentions}

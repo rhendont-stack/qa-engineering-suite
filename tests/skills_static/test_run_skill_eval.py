@@ -15,7 +15,7 @@ import textwrap
 
 import pytest
 
-from helpers import REPO
+from helpers import REPO, pinned
 
 HARNESS = REPO / "tools" / "run_skill_eval.py"
 SECRET = "sk-test-0123456789-not-a-real-key"
@@ -283,8 +283,9 @@ def set_fake(w, **cfg):
 
 def command(w, *extra, config="with-skill", budget="5", case=None, out=None, keep=True, direct=False):
     """The harness command. ``keep`` adds ``--keep-workdir`` so a test can look inside the copy; the default run deletes it.
-    ``direct`` runs the shipped file as it is (no accepted key source); otherwise a runner sets ``FAKE_SOURCE`` as accepted."""
-    launch = [sys.executable, "-I", str(HARNESS)] if direct else [sys.executable, "-I", str(w.runner), str(HARNESS), FAKE_SOURCE]
+    ``direct`` runs the shipped file as it is but for the fixed clock (no accepted key source);
+    otherwise a runner sets ``FAKE_SOURCE`` as accepted."""
+    launch = pinned(HARNESS) if direct else [sys.executable, "-I", str(w.runner), str(HARNESS), FAKE_SOURCE]
     return launch + ["--case", str(case or w.case), "--config", config, "--model", "test-model",
             "--budget-usd", budget, "--out", str(out or w.out), "--ledger", str(w.ledger)] + (["--keep-workdir"] if keep else []) \
         + list(extra)

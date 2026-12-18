@@ -25,9 +25,10 @@ the working tree, so the plugin's name is the suite's. The export is staged befo
 
 Collision runs: each ``--with-plugin DIR`` (repeatable) stages another collection's skill text beside the suite. ``DIR``
 must lie strictly under the repository's ``.superpowers/collisions/``, with no symbolic link in its path or anywhere inside
-it, and hold a ``skills/*/SKILL.md``; its staged name is the folder's name up to any ``@`` and must be a plugin name other
-than the suite's and the other collections'. Otherwise the run is refused with the reason (exit 2) before anything is
-exported, so no ledger line is written. Each collection is read once, before the export: only its regular files
+it, and hold a ``skills/*/SKILL.md``; each file it stages must be a regular file with one link; its staged name is the
+folder's name up to any ``@`` and must be a plugin name other than the suite's and the other collections', letter case
+aside. Otherwise the run is refused with the reason (exit 2) before anything is exported, so no ledger line is
+written. Each collection is read once, before the export: only its regular files
 ``skills/*/SKILL.md`` and ``skills/*/references/*.md`` are copied, to ``plugin-evals/_with/<name>/`` of the export, with a
 generated ``.claude-plugin/plugin.json`` (``{"name": "<name>"}``); nothing of it runs, and nothing is written to the
 repository. Each staged case's ``prompt.md`` frontmatter gets ``plugins:``, naming the export's root (the suite) and
@@ -536,14 +537,22 @@ def stage(export_root: Path, skill: str) -> Dict[str, Any]:
             "manifest_written": written}
 
 
-def _regular_bytes(path: str) -> Optional[bytes]:
-    """The bytes of ``path`` when it is a regular file, read without following a link; None for anything else."""
-    if not stat.S_ISREG(os.lstat(path).st_mode):
-        return None
+class _NotStaged(Exception):
+    """Why an allow-listed file cannot be staged."""
+
+
+def _single_file_bytes(path: str) -> bytes:
+    """The bytes of ``path``, one regular file with one link, read without following a link; ``_NotStaged`` for anything
+    else: what a staged file holds reaches a model's context, so it must be the collection's own and nobody else's."""
+    if not stat.S_ISREG(os.lstat(path).st_mode):           # checked before opening: opening a device can have effects
+        raise _NotStaged("is not a regular file")
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
+        opened = os.fstat(fd)                              # the file that is read, whatever the path names by now
+        if not stat.S_ISREG(opened.st_mode):
+            raise _NotStaged("is not a regular file")
+        if opened.st_nlink > 1:
+            raise _NotStaged("has more than one link")
         chunks = []
         while True:
             chunk = os.read(fd, 1 << 20)
@@ -569,8 +578,9 @@ def read_collection(given: str) -> Dict[str, Any]:
     of each regular file matching ``STAGED_SKILL_TEXT``) and ``sha256`` (``collection_digest``). ``SystemExit(2)``, with
     the reason, unless every rule holds: the folder lies strictly under the repository's ``.superpowers/collisions/``; no
     component of its path is a symbolic link (its absolute and resolved paths are the same); nothing inside it is a
-    symbolic link, staged or not; it can be listed and read; it holds a ``skills/*/SKILL.md``; and its name is a plugin
-    name other than the suite's. Downloaded content is data: no file of it is run, and only skill text is copied."""
+    symbolic link, staged or not; it can be listed and read; each file matching ``STAGED_SKILL_TEXT`` is a regular file with
+    one link; it holds a ``skills/*/SKILL.md``; and its name is a plugin name other than the suite's, letter case aside.
+    Downloaded content is data: no file of it is run, and only skill text is copied."""
     def refused(reason: str) -> SystemExit:
         return usage_error("--with-plugin %s: %s" % (given, reason))
 
@@ -585,7 +595,7 @@ def read_collection(given: str) -> Dict[str, Any]:
     if not PLUGIN_NAME_RULE.match(name) or ".." in name:
         raise refused("its staged name %r (the folder's name up to any '@') is not a plugin name: letters, digits, '.', "
                       "'_' or '-', starting with a letter or digit" % name)
-    if name == PLUGIN_NAME:
+    if name.casefold() == PLUGIN_NAME.casefold():
         raise refused("its staged name is the suite's own plugin name")
     unlisted: List[str] = []
     files: Dict[str, bytes] = {}
@@ -596,9 +606,11 @@ def read_collection(given: str) -> Dict[str, Any]:
                 if os.path.islink(os.path.join(base, entry)):
                     raise refused("%s inside it is a symbolic link; a collection is staged only when it holds none" % rel)
                 if entry in names and STAGED_SKILL_TEXT.match(rel):
-                    data = _regular_bytes(os.path.join(base, entry))
-                    if data is not None:
-                        files[rel] = data
+                    try:
+                        files[rel] = _single_file_bytes(os.path.join(base, entry))
+                    except _NotStaged as exc:
+                        raise refused("%s inside it %s; a collection is staged only when each of its skill files is one "
+                                      "regular file with one link" % (rel, exc))
     except OSError as exc:
         raise refused("cannot be read (%s)" % type(exc).__name__)
     if unlisted:
@@ -927,9 +939,9 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
         raise usage_error("--out must resolve to a directory under %s, never under %s" % (allowed, skills))
     args.out = str(out)
     args.collections = [read_collection(given) for given in args.with_plugin]   # each read once, before any export
-    taken = [c["name"] for c in args.collections]
+    taken = [c["name"].casefold() for c in args.collections]         # letter case alone does not tell two folders apart
     for name in sorted({n for n in taken if taken.count(n) > 1}):
-        raise usage_error("--with-plugin: two folders share the staged plugin name %r" % name)
+        raise usage_error("--with-plugin: two folders share the staged plugin name %r, letter case aside" % name)
     return args
 
 

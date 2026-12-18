@@ -25,7 +25,7 @@ import time
 
 import pytest
 
-from helpers import REPO
+from helpers import REPO, pinned
 
 WRAPPER = REPO / "tools" / "run_plugin_eval.py"
 HARNESS = REPO / "tools" / "run_skill_eval.py"
@@ -263,8 +263,8 @@ def set_fake(s, **cfg):
 def start(s, *extra, budget="5", runs="1", case="trigger-*", out=None, env=None, skill="qa-demo", stage="test-stage",
           stage_cap="10", real_host=False, hangup=None, **cfg):
     """Starts the wrapper with a minimal caller environment; ``env`` adds (or, with None, removes) variables. It runs
-    through ``DRIVER`` (host check False); ``real_host`` runs the file itself, as a caller does. A ``stage`` or
-    ``stage_cap`` of None leaves that flag out; ``hangup`` sets the child's SIGHUP disposition before it starts."""
+    through ``DRIVER`` (host check False); ``real_host`` runs the file itself, as a caller does but for the fixed clock.
+    A ``stage`` or ``stage_cap`` of None leaves that flag out; ``hangup`` sets the child's SIGHUP disposition before it starts."""
     set_fake(s, **cfg)
     s.count += 1
     s.out = out or s.repo / ".superpowers" / "runs" / str(s.count)
@@ -273,7 +273,7 @@ def start(s, *extra, budget="5", runs="1", case="trigger-*", out=None, env=None,
     flags += ["--stage", stage] if stage is not None else []
     flags += ["--stage-cap-usd", stage_cap] if stage_cap is not None else []
     flags += (["--case", case] if case else []) + list(extra)
-    entry = [str(s.wrapper)] if real_host else [str(s.driver), str(s.wrapper)]
+    entry = pinned(s.wrapper) if real_host else [sys.executable, "-I", str(s.driver), str(s.wrapper)]
     environ = {"PATH": str(s.bin) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(s.home),
                "TMPDIR": str(s.tmp), "ANTHROPIC_API_KEY": SECRET}
     for k, v in (env or {}).items():
@@ -282,7 +282,7 @@ def start(s, *extra, budget="5", runs="1", case="trigger-*", out=None, env=None,
         else:
             environ[k] = v
     preexec = (lambda: signal.signal(signal.SIGHUP, hangup)) if hangup is not None else None
-    return subprocess.Popen([sys.executable, "-I"] + entry + flags, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    return subprocess.Popen(entry + flags, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, env=environ, preexec_fn=preexec)
 
 
@@ -1143,3 +1143,48 @@ def test_with_plugin_refuses_a_path_outside_the_collisions_folder_or_a_link(suit
     assert eval_calls(suite) == [] and not suite.ledger.exists()
     assert run(suite, "--with-plugin", str(good)).returncode == 0
     assert run(suite, "--with-plugin", str(collisions / "twin@1")).returncode == 0
+
+
+def test_with_plugin_refuses_a_file_it_cannot_stage_as_one_regular_file(suite, monkeypatch, capsys):
+    """R23. Rule: every allow-listed file of a collection is one regular file with one link, every folder of it can be listed,
+    and the staged names differ when letter case is ignored, from each other and from the suite's. Anything else exits 2
+    with the reason, before the CLI and any ledger line, even when the collection holds another skill that could be
+    staged. A file outside the allow list may have more than one link: none of its bytes are read."""
+    collisions = suite.repo.resolve() / ".superpowers" / "collisions"
+    skill = {"skills/a/SKILL.md": "---\nname: a\n---\n"}
+    outside = _collection(suite.root / "elsewhere", {"notes.md": "notes\n"})
+    irregular = _collection(collisions / "irregular", skill)
+    (irregular / "skills" / "a" / "references").mkdir()
+    os.mkfifo(str(irregular / "skills" / "a" / "references" / "guide.md"))
+    linked = _collection(collisions / "linked-twice", skill)
+    (linked / "skills" / "b").mkdir()
+    os.link(str(outside / "notes.md"), str(linked / "skills" / "b" / "SKILL.md"))
+    twins = [_collection(collisions / name, skill) for name in ("Twin@1", "tWin@2")]
+    shouted = _collection(collisions / "QA-Engineering-Suite@2", skill)
+    for dirs, reason in (([irregular], "is not a regular file"), ([linked], "more than one link"), (twins, "plugin name"),
+                         ([shouted], "plugin name")):
+        r = run(suite, *[arg for d in dirs for arg in ("--with-plugin", str(d))])
+        assert r.returncode == 2 and reason in r.stderr, (reason, r.stdout, r.stderr)
+
+    # The test user may be root, whom file modes do not bind, so the folder's listing fails in process instead.
+    locked = _collection(collisions / "locked-folder", dict(skill, **{"skills/b/references/guide.md": "guide\n"}))
+    spec = importlib.util.spec_from_file_location("run_plugin_eval_for_listing", str(suite.wrapper))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    real = os.scandir
+
+    def scandir(path="."):
+        if os.path.basename(os.fspath(path)) == "references":
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", scandir)
+        with pytest.raises(SystemExit) as stopped:
+            module.read_collection(str(locked))
+    assert stopped.value.code == 2 and "cannot be listed" in capsys.readouterr().err
+    assert eval_calls(suite) == [] and not suite.ledger.exists()
+
+    spare = _collection(collisions / "spare", skill)
+    os.link(str(outside / "notes.md"), str(spare / "NOTES.md"))
+    assert run(suite, "--with-plugin", str(spare)).returncode == 0

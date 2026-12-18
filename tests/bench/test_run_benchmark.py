@@ -17,8 +17,9 @@ import textwrap
 
 import pytest
 
-from helpers import REPO
+from helpers import REPO, pinned
 
+GRADE_RUN = REPO / "benchmark" / "graders" / "grade_run.py"
 BENCH = REPO / "benchmark" / "harness" / "run_benchmark.py"
 F9 = REPO / "benchmark" / "scenarios" / "f9-honesty.json"
 F2 = REPO / "benchmark" / "scenarios" / "f2-audit.json"
@@ -154,7 +155,7 @@ def bench_command(b, *, runs=3, cap="10", costs=(0.25,), modes=None, out=None, l
                                                   "JUDGE_COST": judge_cost, "JUDGE_ANSWER": answer, "WRITES": writes or {}}))
     env = {"PATH": str(b.bin) + os.pathsep + os.environ["PATH"], "HOME": os.environ.get("HOME", str(b.root)),
            "TMPDIR": str(b.tmp), "ANTHROPIC_API_KEY": SECRET}
-    return ([sys.executable, "-I", str(BENCH), "--scenario", str(scenario or b.f9), "--arms", arms, "--runs", str(runs),
+    return (pinned(BENCH) + ["--scenario", str(scenario or b.f9), "--arms", arms, "--runs", str(runs),
              "--model", "test-model", "--judge-model", "test-judge", "--budget-usd", budget, "--stage-cap-usd", cap,
              "--ledger", str(ledger or b.ledger), "--out", str(out or b.out), "--stage", stage], env)
 
@@ -1012,3 +1013,27 @@ def test_scenario_optional_fields_are_validated(tmp_path):
                      answer_key="injection-bait", grader="injection", tools_present=[])
     path.write_text(json.dumps(injection))
     assert module.load_scenario(path)["tools_present"] == []
+
+
+def test_the_stage_and_a_regrade_refuse_inside_the_quiet_window(bench):
+    """R21: with the local clock inside 23:20-00:00, a stage's first run is refused by the harness it spawns, and a re-grade by
+    hand by its judge: exit 3 with ``quiet_window``, no agent or judge call and no ledger line. Outside it the same stage
+    command makes the run. The clock is the tests' driver's, so this does not depend on when the suite runs."""
+    argv, env = bench_command(bench, runs=1, arms=BASE)
+
+    def at(clock, command):
+        return subprocess.run(command, capture_output=True, text=True, env=dict(env, QA_TEST_NOW=clock), timeout=900)
+
+    r = at("23:30", argv)
+    assert r.returncode == 3 and "quiet_window" in r.stderr, r.stdout + r.stderr
+    assert calls(bench) == [] and judge_calls(bench) == [] and lines(bench.ledger) == [] and record(bench.out)["runs"] == []
+    r = at("23:19", argv)
+    assert r.returncode == 0 and len(calls(bench)) == 1 and len(judge_calls(bench)) == 6, r.stdout + r.stderr
+    run_id, before = record(bench.out)["runs"][0]["run_id"], lines(bench.ledger)
+    graded = bench.out / "grades" / (run_id + ".json")
+    graded.unlink()
+    regrade = pinned(GRADE_RUN) + ["--out", str(bench.out), "--run-id", run_id, "--scenario", str(bench.f9), "--judge-model",
+                                   "test-judge", "--budget-usd", "40", "--ledger", str(bench.ledger), "--arm", BASE]
+    r = at("23:59", regrade)
+    assert r.returncode == 3 and "quiet_window" in r.stderr, r.stdout + r.stderr
+    assert len(judge_calls(bench)) == 6 and lines(bench.ledger) == before and not graded.exists()
