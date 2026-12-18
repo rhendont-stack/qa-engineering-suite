@@ -5,7 +5,9 @@ Usage: python3 -I tools/build_evals.py [--check] [--root <repository>]
 Each ``skills/<name>/evals/plugin/prompts.json`` holds ``{"skill", "trigger", "near_miss", "boundary"}``. From it this tool
 writes one case folder per prompt beside the table: ``trigger-<id>/`` (the run must load the skill),
 ``near-<id>/`` (it must not; when the entry names a ``target`` skill, that one must load) and ``boundary-<id>/`` (the skill
-loads and keeps one of its rules, judged from the trace). Every case holds ``prompt.md`` (frontmatter, then the prompt),
+loads and keeps one of its rules, judged from the trace). A trigger entry may add ``observe``, a list of other catalog skills:
+each gets ``graders/90-observe-loads-<name>.md``, the same Skill grader as the case's own ``01-loads-*`` for that skill,
+which ``tools/run_plugin_eval.py`` reports apart and leaves out of the run's verdict. Every case holds ``prompt.md`` (frontmatter, then the prompt),
 ``case.yaml`` and ``graders/*.md``, and grants only the read-only tools Skill, Read, Glob and Grep. Run one skill's cases with
 ``claude plugin eval <suite root> --eval-dir skills/<name>/evals/plugin``.
 
@@ -40,6 +42,9 @@ ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 KEYS = {"skill", "trigger", "near_miss", "boundary"}
 ENTRY_KEYS = {"trigger": {"id", "lang", "prompt"}, "near_miss": {"id", "lang", "prompt", "target"},
               "boundary": {"id", "prompt", "description", "criteria"}}
+# A key a trigger entry may add: other suite skills whose loading the case records without being graded on it.
+OPTIONAL_KEYS = {"trigger": {"observe"}, "near_miss": set()}
+OBSERVE_GRADER = "90-observe-loads-%s.md"   # the wrapper's OBSERVE_PREFIX starts every such name
 
 
 STAGED_CASES = "plugin-evals"      # the wrapper's CASES_ROOT; a static test pins the two together
@@ -88,6 +93,8 @@ def render_cases(spec: Mapping[str, Any]) -> Dict[str, str]:
             name, "A request in %s that %s owns: the run must load it." % (language, skill),
             "Claude loads %s through the Skill tool." % skill)
         files[name + "/graders/01-loads-%s.md" % skill] = _skill_grader(skill, True)
+        for observed in entry.get("observe", []):
+            files[name + "/graders/" + OBSERVE_GRADER % observed] = _skill_grader(observed, True)
     for entry in spec["near_miss"]:
         name = "near-" + entry["id"]
         language, target = LANGUAGES[entry["lang"]], entry["target"]
@@ -135,9 +142,12 @@ def table_problems(spec: Any, folder: str, skills: Sequence[str]) -> List[str]:
         seen = set()
         for number, entry in enumerate(entries):
             where = "%s[%d]" % (kind, number)
-            if not isinstance(entry, dict) or set(entry) != ENTRY_KEYS[kind]:
-                found.append("%s must hold exactly the keys %s" % (where, ", ".join(sorted(ENTRY_KEYS[kind]))))
+            if not isinstance(entry, dict) or set(entry) - OPTIONAL_KEYS[kind] != ENTRY_KEYS[kind]:
+                optional = " (and optionally %s)" % ", ".join(sorted(OPTIONAL_KEYS[kind])) if OPTIONAL_KEYS[kind] else ""
+                found.append("%s must hold exactly the keys %s%s" % (where, ", ".join(sorted(ENTRY_KEYS[kind])), optional))
                 continue
+            if "observe" in entry:
+                found += _observe_problems(where, entry["observe"], folder, skills)
             found += _id_problems(where, entry["id"], seen)
             if not isinstance(entry["lang"], str) or entry["lang"] not in LANGUAGES:
                 found.append("%s lang must be one of %s" % (where, ", ".join(sorted(LANGUAGES))))
@@ -153,6 +163,18 @@ def table_problems(spec: Any, folder: str, skills: Sequence[str]) -> List[str]:
         found += ["boundary %s must be non-empty text" % key for key in ("prompt", "description", "criteria")
                   if not _text(boundary[key])]
     return found
+
+
+def _observe_problems(where: str, observe: Any, folder: str, skills: Sequence[str]) -> List[str]:
+    """Why a trigger entry's ``observe`` value cannot be rendered: it must be a non-empty list of distinct catalog skills,
+    never the table's own (its ``01-loads-*`` grader already decides the case)."""
+    if not isinstance(observe, list) or not observe:
+        return ["%s observe must be a non-empty list of skill names" % where]
+    if not all(isinstance(name, str) and name in skills and name != folder for name in observe):
+        return ["%s observe must name other skills of the catalog, never %r" % (where, folder)]
+    if len(set(observe)) != len(observe):
+        return ["%s observe names a skill twice" % where]
+    return []
 
 
 def _id_problems(where: str, ident: Any, seen: set) -> List[str]:

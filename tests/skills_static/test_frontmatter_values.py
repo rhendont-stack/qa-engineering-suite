@@ -10,7 +10,8 @@ The readers of a SKILL.md or agent frontmatter: the kernel's ``qa.catalog.parse_
 
 A change to one of these descriptions (skill-description tuning, for example) updates its row here on purpose. No skill's
 description repeats a measured prompt (a case prompt of any skill's table or a benchmark scenario's prompt), or shares a
-run of four consecutive words with a boundary or scenario prompt.
+run of four consecutive words with a boundary or scenario prompt; the orchestrator's held-out prompts share no such run
+with its description or its other trigger prompts.
 """
 from __future__ import annotations
 
@@ -237,4 +238,32 @@ def test_no_description_shares_a_four_word_run_with_a_boundary_or_scenario_promp
             run = _longest_shared_run(description, prompt)
             if len(run) >= 4:
                 found.append("%s: %s: %s" % (path.parent.name, name, " ".join(run)))
+    assert not found, "\n".join(found)
+
+
+HELD_OUT = ["ha-en-01", "ha-en-02", "ha-en-03", "ha-en-04", "ha-es-01", "ha-es-02", "ha-es-03", "ha-es-04"]
+
+
+def test_held_out_prompts_share_no_four_word_run_with_their_description():
+    """The orchestrator's eight held-out trigger prompts (``trigger-ha-*``) measure an edit of its description on prompts
+    the editor never saw: full-audit requests, four in each language, one or more casual (all lowercase) in each. None
+    shares a run of four or more consecutive words with the orchestrator's description, or with one of its other trigger
+    prompts, so neither the description nor the training prompts carry their phrases. A failure names the case id and the
+    shared run's length only, never its words, so the message cannot hand a held-out prompt to whoever edits the
+    description; for the same reason no assertion here compares a value that holds a prompt."""
+    spec = json.loads((REPO / "skills" / "qa-orchestrator" / "evals" / "plugin" / "prompts.json").read_text(encoding="utf-8"))
+    held = {entry["id"]: entry for entry in spec["trigger"] if entry["id"].startswith("ha-")}
+    assert sorted(held) == HELD_OUT
+    languages = {ident: entry["lang"] for ident, entry in held.items()}
+    assert languages == {ident: ident.split("-")[1] for ident in HELD_OUT}
+    casual = sorted({entry["lang"] for entry in held.values() if entry["prompt"] == entry["prompt"].lower()})
+    assert casual == ["en", "es"]
+    description = catalog.parse_frontmatter((REPO / "skills" / "qa-orchestrator" / "SKILL.md").read_text(encoding="utf-8"))
+    others = [entry["prompt"] for entry in spec["trigger"] if not entry["id"].startswith("ha-")]
+    assert len(others) >= 10
+    found = []
+    for ident in HELD_OUT:
+        longest = max(len(_longest_shared_run(held[ident]["prompt"], text)) for text in [description["description"]] + others)
+        if longest >= 4:
+            found.append("%s: shares a run of %d consecutive words" % (ident, longest))
     assert not found, "\n".join(found)

@@ -11,6 +11,7 @@ check."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -36,8 +37,8 @@ CLEAN = {"PATH", "HOME", "CLAUDE_CONFIG_DIR", "DISABLE_TELEMETRY", "CLAUDE_CODE_
 FORBIDDEN_FLAGS = ("--allow-tools", "--scaffold", "--publish-report", "--keep-temp", "--allow-real-servers")
 
 # The fake CLI. Its environment is the wrapper's clean one, so it reads its behaviour (MODE, COST, PASS, EXIT, HELP_OMIT,
-# RUN_ERROR, SKIPPED, SHAPE, FIFO, LEDGER_GONE, DROP, EXTRA, EARLY_LEAK, HANG_SECONDS, ENCODED_LEAK, DEEP, HUGE) from
-# claude.cfg beside it and appends one JSON line per call to LOG. For
+# RUN_ERROR, SKIPPED, SHAPE, FIFO, LEDGER_GONE, DROP, EXTRA, EARLY_LEAK, HANG_SECONDS, ENCODED_LEAK, DEEP, HUGE,
+# OBSERVED) from claude.cfg beside it and appends one JSON line per call to LOG. For
 # ``plugin eval`` it records what it was given (the export's files, its manifest, the staged prompts) and writes a result
 # shaped like the real CLI's: ``runsPerCase`` comes from the case's ``runs:`` frontmatter, ``--runs`` limits the runs
 # made, and ``casesPassed`` counts every case, as the real CLI does under ``--threshold 0``.
@@ -82,7 +83,8 @@ FAKE = textwrap.dedent('''\
         with open(os.path.join(opt("--output-dir"), "early.txt"), "w") as fh:
             fh.write("early " + key + "\\n")
     log({"argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "files": files, "prompts": prompts,
-         "manifest": open(manifest).read() if os.path.exists(manifest) else None})
+         "manifest": open(manifest).read() if os.path.exists(manifest) else None,
+         "with": {f: open(os.path.join(root, f)).read() for f in files if f.startswith("plugin-evals/_with/")}})
     if mode == "hang":
         time.sleep(float(cfg.get("HANG_SECONDS", 60)))
     runs = int(opt("--runs") or 3)
@@ -95,6 +97,8 @@ FAKE = textwrap.dedent('''\
         passed = cfg.get("PASS", {}).get(name, True)
         graders = [{"name": "01-loads-qa-demo", "passed": passed, "weight": 1, "withOnly": False, "scored": True,
                     "explanation": "Skill called %dx (expected 1..∞)" % (1 if passed else 0)}]
+        graders += [{"name": g, "passed": p, "weight": 1, "withOnly": False, "scored": True, "explanation": "observed"}
+                    for g, p in sorted(cfg.get("OBSERVED", {}).items())]   # OBSERVED: observation graders and results
         with_arm = [{"score": 1 if passed else 0, "passed": passed, "turns": 2, "costUsd": 0.01, "judgeCostUsd": 0,
                      "durationSeconds": 3, "skippedPaidGraders": bool(cfg.get("SKIPPED", False)), "graders": graders,
                      "error": cfg.get("RUN_ERROR")} for _ in range(min(runs, per_case))]
@@ -945,3 +949,197 @@ def test_case_projection_takes_the_stage_measured_unit_when_larger(suite):
     r = run(suite, stage="s1", stage_cap="1.1")                # 0.60 spent and 0.60 projected pass 1.1; the floor's 0.20 would not
     assert r.returncode == 3 and json.loads(r.stdout)["status"] == "stage_cap_reached" and len(eval_calls(suite)) == 1
     assert run(suite, stage="s1", stage_cap="1.2").returncode == 0
+
+
+# -- 6a: observation graders and collision staging --------------------------------------------------------------------
+
+def test_observation_graders_are_reported_and_left_out_of_the_verdict(suite):
+    """A grader named with ``OBSERVE_PREFIX`` records what else loaded; it never decides a run. Each run's verdict comes
+    from its other graders, its ``observed`` maps each observation grader to whether it passed, and each case's
+    ``observed`` counts the runs in which each one passed. Every grader result stays in the run's ``graders``."""
+    module = load_wrapper()
+    assert module.OBSERVE_PREFIX == "90-observe-"
+
+    def graders(own, release, security):
+        return [{"name": "01-loads-qa-demo", "passed": own}, {"name": "90-observe-loads-qa-release", "passed": release},
+                {"name": "90-observe-loads-qa-security", "passed": security}]
+
+    doc = {"cases": [{"name": "trigger-en-01", "runsPerCase": 3, "arms": {"with": [
+        {"graders": graders(True, False, True)}, {"graders": graders(False, True, True)},
+        {"graders": graders(True, False, False), "skippedPaidGraders": True}]}}]}
+    shown, odd = module.verdicts(doc)
+    assert odd == []
+    first, second, third = shown[0]["runs"]
+    assert first["verdict"] == "pass" and first["passed"] is True
+    assert first["observed"] == {"90-observe-loads-qa-release": False, "90-observe-loads-qa-security": True}
+    assert second["verdict"] == "fail" and second["observed"] == {"90-observe-loads-qa-release": True,
+                                                                  "90-observe-loads-qa-security": True}
+    assert third["verdict"] == "skipped" and third["observed"] == {"90-observe-loads-qa-release": False,
+                                                                   "90-observe-loads-qa-security": False}
+    assert [len(r["graders"]) for r in (first, second, third)] == [3, 3, 3]
+    assert (shown[0]["passes"], shown[0]["fails"], shown[0]["skipped"]) == (1, 1, 1)
+    assert shown[0]["observed"] == {"90-observe-loads-qa-release": 1, "90-observe-loads-qa-security": 2}
+    # A run with observation graders only has no grader that decides it: it is not a pass.
+    alone = {"cases": [{"name": "x", "arms": {"with": [{"graders": graders(True, True, True)[1:]}]}}]}
+    run_alone = module.verdicts(alone)[0][0]["runs"][0]
+    assert run_alone["verdict"] == "fail" and run_alone["observed"] == {"90-observe-loads-qa-release": True,
+                                                                        "90-observe-loads-qa-security": True}
+    # A case with no observation grader reports an empty map.
+    plain = {"cases": [{"name": "y", "arms": {"with": [{"graders": graders(True, True, True)[:1]}]}}]}
+    assert module.verdicts(plain)[0][0]["observed"] == {} and module.verdicts(plain)[0][0]["runs"][0]["observed"] == {}
+
+    # Through the CLI: the observation failed in every run, and every run passed.
+    r = run(suite, OBSERVED={"90-observe-loads-qa-release": False})
+    assert r.returncode == 0, r.stdout + r.stderr
+    summary = {c["name"]: c for c in json.loads((suite.out / "summary.json").read_text())["cases"]}
+    printed = {c["name"]: c for c in json.loads(r.stdout)["cases"]}
+    for name in ("trigger-en-01", "trigger-en-02"):
+        assert (summary[name]["passes"], summary[name]["fails"]) == (1, 0)
+        assert summary[name]["runs"][0]["verdict"] == "pass"
+        assert summary[name]["runs"][0]["observed"] == {"90-observe-loads-qa-release": False}
+        assert summary[name]["observed"] == {"90-observe-loads-qa-release": 0}
+        assert printed[name]["observed"] == {"90-observe-loads-qa-release": 0}
+    assert ledger(suite)[-1]["verdicts"] == {"pass": 2, "fail": 0, "skipped": 0} and ledger(suite)[-1]["status"] == "ok"
+    r = run(suite, OBSERVED={"90-observe-loads-qa-release": True})
+    assert json.loads(r.stdout)["cases"][0]["observed"] == {"90-observe-loads-qa-release": 1}
+
+
+def _collection(base, files):
+    """A downloaded collection's folder: ``files`` maps relative paths to text."""
+    for rel, text in files.items():
+        path = base / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return base
+
+
+def _digest(files):
+    """The recorded digest of a staged collection: SHA-256 over, for each staged file in sorted path order, its path, a
+    NUL byte, the SHA-256 hex digest of its bytes and a newline."""
+    total = hashlib.sha256()
+    for rel in sorted(files):
+        total.update(rel.encode("utf-8") + b"\0" + hashlib.sha256(files[rel].encode("utf-8")).hexdigest().encode() + b"\n")
+    return total.hexdigest()
+
+
+def test_with_plugin_stages_only_skill_markdown_and_names_it_in_each_case(suite):
+    """``--with-plugin DIR`` stages another collection's skill text beside the suite for a collision run: only the regular
+    files ``skills/*/SKILL.md`` and ``skills/*/references/*.md`` are copied to ``plugin-evals/_with/<name>/`` of the export,
+    with a generated manifest naming it; nothing else of the collection (manifests, hooks, agents, scripts, other files)
+    reaches the export. Each staged case's prompt.md names the suite and each staged collection in ``plugins:``, relative
+    to the case. The end line records each collection's name, source and digest. Nothing is written to the repository."""
+    collisions = suite.repo.resolve() / ".superpowers" / "collisions"
+    staged_a = {"skills/alpha/SKILL.md": "---\nname: alpha\ndescription: A.\n---\nalpha\n",
+                "skills/alpha/references/guide.md": "guide\n", "skills/beta/SKILL.md": "---\nname: beta\n---\nbeta\n"}
+    acme = _collection(collisions / "acme@abc123", dict(staged_a, **{
+        ".claude-plugin/plugin.json": '{"name": "acme", "hooks": "./hooks/hooks.json"}\n',
+        "hooks/hooks.json": "{}\n", "agents/a.md": "agent\n", "README.md": "readme\n", "skills/SKILL.md": "top\n",
+        "skills/alpha/scripts/run.sh": "echo run\n", "skills/alpha/references/nested/deep.md": "deep\n",
+        "skills/alpha/references/data.json": "{}\n", "skills/alpha/notes.md": "notes\n",
+        "skills/alpha/evals/case.md": "case\n", "skills/beta/SKILL.MD.bak": "bak\n"}))
+    staged_b = {"skills/gamma/SKILL.md": "---\nname: gamma\n---\ngamma\n"}
+    other = _collection(collisions / "other-kit", staged_b)
+    before = {p: p.read_bytes() for p in collisions.rglob("*") if p.is_file()}
+
+    r = run(suite, "--with-plugin", str(acme), "--with-plugin", str(other), case=None)
+    assert r.returncode == 0, r.stdout + r.stderr
+    call = eval_calls(suite)[0]
+    assert sorted(f for f in call["files"] if f.startswith("plugin-evals/_with/")) == sorted(
+        ["plugin-evals/_with/acme/" + rel for rel in staged_a] + ["plugin-evals/_with/other-kit/" + rel for rel in staged_b]
+        + ["plugin-evals/_with/acme/.claude-plugin/plugin.json", "plugin-evals/_with/other-kit/.claude-plugin/plugin.json"])
+    for name, files in (("acme", staged_a), ("other-kit", staged_b)):
+        assert json.loads(call["with"]["plugin-evals/_with/%s/.claude-plugin/plugin.json" % name]) == {"name": name}
+        for rel, text in files.items():
+            assert call["with"]["plugin-evals/_with/%s/%s" % (name, rel)] == text
+    assert json.loads(call["manifest"]) == {"name": "qa-engineering-suite"}
+    eval_dir = call["argv"][call["argv"].index("--eval-dir") + 1]
+    assert sorted(call["prompts"]) == ["near-en-01", "trigger-en-01", "trigger-en-02"]
+    for case, prompt in call["prompts"].items():
+        head = prompt.split("\n---\n", 1)[0]
+        lines = [line for line in head.splitlines() if line.startswith("plugins:")]
+        assert lines == ['plugins: ["../../..", "../../_with/acme", "../../_with/other-kit"]'], (case, head)
+        named = json.loads(lines[0][len("plugins: "):])
+        assert [os.path.normpath(os.path.join(eval_dir, case, p)) for p in named] == [
+            ".", "plugin-evals/_with/acme", "plugin-evals/_with/other-kit"]
+        assert "\nruns: 1\n" in prompt and "allowed_tools: [Skill, Read, Glob, Grep]" in head
+    end = ledger(suite)[-1]
+    assert end["status"] == "ok" and end["with_plugins"] == [
+        {"name": "acme", "source": ".superpowers/collisions/acme@abc123", "files": 3, "sha256": _digest(staged_a)},
+        {"name": "other-kit", "source": ".superpowers/collisions/other-kit", "files": 1, "sha256": _digest(staged_b)}]
+    assert {p: p.read_bytes() for p in collisions.rglob("*") if p.is_file()} == before
+    changed = [line for line in _git(suite.repo, "status", "--porcelain").splitlines() if "__pycache__" not in line]
+    assert not (suite.repo / "plugin-evals").exists() and changed == []      # the bytecode of the imported harness aside
+
+    # Without the option nothing is staged beside the suite and no case names a plugin.
+    assert run(suite).returncode == 0
+    call = eval_calls(suite)[-1]
+    assert call["with"] == {} and not [f for f in call["files"] if f.startswith("plugin-evals/_with")]
+    assert not [p for p in call["prompts"].values() if "plugins:" in p]
+    assert ledger(suite)[-1]["with_plugins"] == []
+
+
+def test_with_plugin_refuses_a_path_outside_the_collisions_folder_or_a_link(suite):
+    """Rule: ``DIR`` must resolve to a folder strictly under the repository's ``.superpowers/collisions/``, with no
+    symbolic link in its path or anywhere inside it, holding at least one ``skills/*/SKILL.md`` and named so that its
+    staged name is a plugin name of its own. Anything else exits 2 with the reason, before the export, the CLI and any
+    ledger line. Input classes: a folder elsewhere, elsewhere under ``.superpowers/``, the collisions folder itself, a
+    path that leaves it through ``..``, a missing folder, a file, a linked folder, a link in the path, a link inside the
+    folder (to a file or a directory, staged or not), a folder with no skill, and names that are not plugin names, clash
+    with the suite's or clash with each other."""
+    repo = suite.repo.resolve()
+    superpowers, collisions = repo / ".superpowers", repo / ".superpowers" / "collisions"
+    skill = {"skills/a/SKILL.md": "---\nname: a\n---\n"}
+    good = _collection(collisions / "good", skill)
+    elsewhere = _collection(suite.root / "elsewhere" / "kit", skill)
+    _collection(superpowers / "other" / "kit", skill)
+    _collection(collisions / "real-parent" / "kit", skill)
+    (collisions / "a-file").write_text("x\n")
+    (collisions / "linked").symlink_to(good, target_is_directory=True)
+    (collisions / "link-parent").symlink_to(collisions / "real-parent", target_is_directory=True)
+    inner_file = _collection(collisions / "inner-file", {"skills/b/SKILL.md": "b\n"})
+    (inner_file / "skills" / "a").mkdir()
+    (inner_file / "skills" / "a" / "SKILL.md").symlink_to(elsewhere / "skills" / "a" / "SKILL.md")
+    inner_dir = _collection(collisions / "inner-dir", {"skills/b/SKILL.md": "b\n"})
+    (inner_dir / "skills" / "a").symlink_to(elsewhere / "skills" / "a", target_is_directory=True)
+    unstaged = _collection(collisions / "unstaged-link", skill)
+    (unstaged / "README.md").symlink_to(elsewhere / "skills" / "a" / "SKILL.md")
+    _collection(collisions / "no-skill", {"README.md": "x\n", "skills/a/notes.md": "x\n"})
+    _collection(collisions / "qa-engineering-suite@1", skill)
+    _collection(collisions / "-dash", skill)
+    _collection(collisions / "twin@1", skill)
+    _collection(collisions / "twin@2", skill)
+    refused = {
+        "a folder elsewhere": ([elsewhere], "strictly under"),
+        "elsewhere under .superpowers": ([superpowers / "other" / "kit"], "strictly under"),
+        "the collisions folder itself": ([collisions], "strictly under"),
+        "a path that leaves through ..": ([str(collisions) + "/../other/kit"], "strictly under"),
+        "a missing folder": ([collisions / "missing"], "is not a folder"),
+        "a file": ([collisions / "a-file"], "is not a folder"),
+        "a linked folder": ([collisions / "linked"], "symbolic link"),
+        "a link in the path": ([collisions / "link-parent" / "kit"], "symbolic link"),
+        "a link to a file inside": ([inner_file], "symbolic link"),
+        "a link to a directory inside": ([inner_dir], "symbolic link"),
+        "a link inside that would not be staged": ([unstaged], "symbolic link"),
+        "no skill": ([collisions / "no-skill"], "holds no skills/*/SKILL.md"),
+        "the suite's own name": ([collisions / "qa-engineering-suite@1"], "plugin name"),
+        "not a plugin name": ([collisions / "-dash"], "plugin name"),
+        "two folders with one name": ([collisions / "twin@1", collisions / "twin@2"], "plugin name"),
+    }
+    for label, (dirs, reason) in refused.items():
+        flags = [arg for d in dirs for arg in ("--with-plugin", str(d))]
+        r = run(suite, *flags)
+        assert r.returncode == 2, (label, r.stdout, r.stderr)
+        assert "--with-plugin" in r.stderr and reason in r.stderr, (label, r.stderr)
+    # The collisions folder itself reached through a link.
+    real = superpowers / "collisions-real"
+    _collection(real / "kit", skill)
+    moved = superpowers / "collisions-moved"
+    collisions.rename(moved)
+    collisions.symlink_to(real, target_is_directory=True)
+    r = run(suite, "--with-plugin", str(collisions / "kit"))
+    assert r.returncode == 2 and "symbolic link" in r.stderr, r.stderr
+    collisions.unlink()
+    moved.rename(collisions)
+    assert eval_calls(suite) == [] and not suite.ledger.exists()
+    assert run(suite, "--with-plugin", str(good)).returncode == 0
+    assert run(suite, "--with-plugin", str(collisions / "twin@1")).returncode == 0
