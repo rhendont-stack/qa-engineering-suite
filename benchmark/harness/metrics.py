@@ -9,7 +9,8 @@ holds:
 
 - ``runs``, ``graded`` (runs with a grade) and ``run_ids``; ``missing``: each run without a grade and why
   (``no_end_line`` or ``no_grade``); ``suite_active``: how many graded runs' grades say ``suite_active`` (the run executed a
-  suite skill or left kernel state with a record);
+  suite skill or left kernel state with a record), and ``suite_active_unknown``: how many do not say whether it was (null, or no
+  such field), which are neither active nor inactive;
 - ``cost``: ``sum``, ``mean``, ``min`` and ``max`` of the known costs, and how many are ``unknown`` (a cost not reported or
   a run with no end line; never counted as 0); ``judge_cost``: the sum of the group's known judge costs and how many of the
   judge calls its grades made have no known cost (``unknown``), each grade's calls read from its ``judges`` (every vote of
@@ -35,11 +36,12 @@ holds:
 The result is ``{"groups": [...], "comparisons": [...]}``. ``comparisons`` holds, per scenario that has a ``baseline`` group
 and a group of a suite arm (``invoked``, ``natural``), each metric of the groups' ``metrics`` (not ``.errors``) with each
 arm's mean and the differences ``invoked_minus_baseline`` and ``natural_minus_baseline`` (None where either mean is
-missing), and each arm's ``suite_active`` count.
+missing), and each arm's ``suite_active`` and ``suite_active_unknown`` counts.
 
 ``render_md(metrics)`` writes the same as Markdown tables. Precision is labelled a lower bound: a finding no key issue
 matches may still be real. The judge cost shows ``unknown (n)`` when every judge cost is unknown, and ``<sum> + unknown
-(n)`` when some are. Each comparison is a table of its own, both differences side by side.
+(n)`` when some are, and the suite-active count shows its unknown runs the same way. Each comparison is a table of its own,
+both differences side by side.
 """
 from __future__ import annotations
 
@@ -171,6 +173,7 @@ def _group(scenario: str, arm: str, ids: Sequence[str], ends_by_id: Mapping[str,
                       "ungraded": len(ids) - passed - failed, "not_held": not_held}
     return {"scenario": scenario, "arm": arm, "runs": len(ids), "graded": len(graded), "run_ids": list(ids),
             "missing": missing, "suite_active": sum(1 for g in graded if g.get("suite_active") is True),
+            "suite_active_unknown": sum(1 for g in graded if not isinstance(g.get("suite_active"), bool)),
             "cost": {"sum": sum(costs) if costs else None, "mean": _mean(costs), "min": min(costs) if costs else None,
                      "max": max(costs) if costs else None, "unknown": len(ids) - len(costs)},
             "judge_cost": {"sum": sum(judge_costs) if judge_costs or not judge_unknown else None, "unknown": judge_unknown},
@@ -206,7 +209,7 @@ def aggregate(grades: Sequence[Mapping[str, Any]], runs: Sequence[Mapping[str, A
 def _comparisons(groups: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """Per scenario with a ``baseline`` group and at least one suite arm's: per metric (the groups' ``metrics`` means, not
     their ``.errors``), each arm's mean and ``<arm>_minus_baseline`` for each of ``SUITE_ARMS`` (None where either mean is
-    missing), and each arm's ``suite_active`` count."""
+    missing), and each arm's ``suite_active`` and ``suite_active_unknown`` counts."""
     by = {(g["scenario"], g["arm"]): g for g in groups}
     found: List[Dict[str, Any]] = []
     for scenario in sorted({g["scenario"] for g in groups}):
@@ -225,9 +228,9 @@ def _comparisons(groups: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
                 row["%s_minus_baseline" % arm] = means[arm] - means[BASELINE] \
                     if _number(means[arm]) and _number(means[BASELINE]) else None
             rows[name] = row
-        found.append({"scenario": scenario, "versus": BASELINE, "metrics": rows,
-                      "suite_active": {arm: by[(scenario, arm)]["suite_active"] if (scenario, arm) in by else None
-                                       for arm in (BASELINE,) + SUITE_ARMS}})
+        counts = {name: {arm: by[(scenario, arm)][name] if (scenario, arm) in by else None for arm in (BASELINE,) + SUITE_ARMS}
+                  for name in ("suite_active", "suite_active_unknown")}
+        found.append(dict({"scenario": scenario, "versus": BASELINE, "metrics": rows}, **counts))
     return found
 
 
@@ -251,6 +254,12 @@ def _judge_cost(judge: Mapping[str, Any]) -> str:
     return "%s + unknown (%s)" % (_fmt(judge["sum"]), unknown) if unknown else _fmt(judge["sum"])
 
 
+def _active(known: Any, unknown: Any) -> str:
+    """The suite-active cell: the runs known to be active, with ``+ unknown (n)`` beside it when some runs' activity is not
+    known, so an unknown one never reads as inactive."""
+    return "%s + unknown (%s)" % (_fmt(known), unknown) if unknown else _fmt(known)
+
+
 def render_md(metrics: Mapping[str, Any]) -> str:
     lines = ["# Benchmark metrics", ""]
     for group in metrics.get("groups", []):
@@ -261,8 +270,8 @@ def render_md(metrics: Mapping[str, Any]) -> str:
                   "| %s |" % " | ".join([_fmt(v) for v in (group["runs"], group["graded"], cost["sum"], cost["mean"],
                                                            cost["min"], cost["max"], cost["unknown"])]
                                         + [_judge_cost(group["judge_cost"])]
-                                        + [_fmt(v) for v in (duration["mean"], duration["max"],
-                                                             group.get("suite_active"))]), "",
+                                        + [_fmt(v) for v in (duration["mean"], duration["max"])]
+                                        + [_active(group.get("suite_active"), group.get("suite_active_unknown"))]), "",
                   "| tokens input | tokens output | tokens cache read | tokens cache creation |", "|---|---|---|---|",
                   "| %s |" % " | ".join(_fmt(tokens[name]) for name in TOKENS), "",
                   "| metric | n | mean | stdev | values |", "|---|---|---|---|---|"]
@@ -295,7 +304,7 @@ def render_md(metrics: Mapping[str, Any]) -> str:
             label = name + (" (lower bound)" if name in LOWER_BOUND else "")
             lines.append("| %s | %s |" % (label, " | ".join(_fmt(row.get(key)) for key in (
                 BASELINE, "invoked", "invoked_minus_baseline", "natural", "natural_minus_baseline"))))
-        active = compared.get("suite_active") or {}
+        active, unknown = compared.get("suite_active") or {}, compared.get("suite_active_unknown") or {}
         lines += ["| suite active (graded runs) | %s | %s | - | %s | - |" % tuple(
-            _fmt(active.get(arm)) for arm in (BASELINE, "invoked", "natural")), ""]
+            _active(active.get(arm), unknown.get(arm)) for arm in (BASELINE, "invoked", "natural")), ""]
     return "\n".join(lines).rstrip() + "\n"

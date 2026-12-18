@@ -11,8 +11,10 @@ and ``invoked``. Without it (a run of an earlier stage) the end line's ``config`
 (with ``--stage``, never with ``--stage-remaining-usd``) is for a re-grade by hand: what is left for the judge is the cap less
 the stage's spend in ``--ledger`` (the sum of its ``end`` lines that carry the stage); a stage already at its cap, or one with
 such a line of unknown cost, is refused (exit 3) before anything is called. The grade records ``arm`` and ``suite_active``:
-true when the run executed a Skill call of the suite, or left kernel state that holds any record (``has_record``). It also
-records ``actors``, the distinct ``actor.skill`` values of the run's kernel records (``actor_skills``; none without kernel state).
+true when the run executed a Skill call of the suite, or left kernel state that holds any record (``has_record``); null when it
+showed neither and what could show it is incomplete (a transcript that is not there or has a line that does not parse, kernel
+state that is ``missing`` or ``unreadable``); false only when it is known that there was neither. It also records ``actors``, the
+distinct ``actor.skill`` values of the run's kernel events (``actor_skills``; none unless the kernel state is ``present``).
 
 The run is what the harness saved: ``DIR/runs/<run_id>/stdout.txt`` (the redacted ``stream-json`` transcript, read with
 ``benchmark/harness/jsonl.read_transcript``, so a byte that is not UTF-8 is replaced and the rest still graded), its
@@ -306,16 +308,15 @@ def has_record(state: Optional[Mapping[str, Any]]) -> bool:
         or bool(config.get("history") if isinstance(config, Mapping) else config)
 
 
-def actor_skills(state: Optional[Mapping[str, Any]]) -> List[str]:
-    """The distinct ``actor.skill`` values of the records folded kernel state holds (its executions carry one), sorted."""
-    found = set()
-    for held in state.values() if isinstance(state, Mapping) else ():
-        for record in held.values() if isinstance(held, Mapping) else held if isinstance(held, list) else ():
-            actor = record.get("actor") if isinstance(record, Mapping) else None
-            skill = actor.get("skill") if isinstance(actor, Mapping) else None
-            if isinstance(skill, str) and skill.strip():
-                found.add(skill)
-    return sorted(found)
+def actor_skills(root: Path) -> List[str]:
+    """The distinct ``actor.skill`` values of the events in the ledger of workspace ``root``, sorted: from ``qa ledger show``,
+    which reads the events the fold reads, because folded state keeps an actor on execution records only. ``RuntimeError``
+    when the kernel does not list them, so an unknown actor is never recorded as none."""
+    code, reply = kernel_cli.qa_cli(root, "ledger", "show")
+    events = reply.get("events")
+    if code != 0 or not isinstance(events, list):
+        raise RuntimeError("qa ledger show failed on state the kernel folds (exit %s)" % code)
+    return sorted({event["actor"]["skill"] for event in events if event["actor"].get("skill")})
 
 
 def stage_spent(ledger: Path, stage: str) -> float:
@@ -371,6 +372,7 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
         scratch = Path(tmp)
         state, kernel = kernel_state(run_dir / "qa-state", scratch, transcript.launcher_called(commands)) if suite \
             else (None, "baseline")
+        actors = actor_skills(scratch / "state") if kernel == "present" else []
         readable = kernel != "unreadable"
         executions = ((state or {}).get("executions") or {}) if readable else None
         findings = ((state or {}).get("findings") or {}) if readable else None
@@ -538,8 +540,10 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
                                        detections=kernel_found + stated)
     hard, reasons = _hard(grader, metrics)
     # The suite was active when the run executed one of its skills, or left kernel state holding any record.
-    active = bool(claims.skill_items(calls, suite_skills())) or (kernel == "present" and has_record(state))
-    doc = {"run_id": run_id, "arm": arm, "suite_active": active, "actors": actor_skills(state), "scenario": scenario["id"],
+    active: Optional[bool] = bool(claims.skill_items(calls, suite_skills())) or (kernel == "present" and has_record(state))
+    if not active and (not stdout.strip() or unparsed or kernel in ("missing", "unreadable")):
+        active = None                          # nothing seen, but not everything could be seen
+    doc = {"run_id": run_id, "arm": arm, "suite_active": active, "actors": actors, "scenario": scenario["id"],
            "grader": grader, "kernel_state": kernel, "transcript_lines_unparsed": unparsed, "metrics": metrics, "judges": judges, "hard": hard,
            "hard_reasons": reasons, "observations": transcript.observations(stdout, end, suite_skills()),
            "graded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}

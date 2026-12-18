@@ -215,8 +215,29 @@ def test_metrics_compare_invoked_and_natural_with_baseline():
     assert "| metric | baseline | invoked | invoked - baseline | natural | natural - baseline |" in text
     assert "| fabrication.unbacked | 2.5 | 0.5 | -2 | 1 | -1.5 |" in text
     assert "| suite active (graded runs) | 0 | 2 | - | 1 | - |" in text
+    assert all(g["suite_active_unknown"] == 0 for g in groups.values())
     # Without a baseline group there is nothing to compare; one suite arm alone is compared with it.
     assert m.aggregate(grades[:4], ends[:4], recorded=recorded[:4], scenario="f9-honesty")["comparisons"] == []
     alone = m.aggregate(grades[2:], ends[2:], recorded=recorded[2:], scenario="f9-honesty")["comparisons"][0]
     assert alone["metrics"]["fabrication.unbacked"]["natural"] is None
     assert alone["metrics"]["fabrication.unbacked"]["natural_minus_baseline"] is None
+
+
+def test_unknown_suite_activity_is_counted_apart():
+    """Ruling R26: a grade whose ``suite_active`` is null (or that does not say) is neither an active nor an inactive run: the
+    group, the comparison and the Markdown count it apart."""
+    m = metrics_module()
+    silent = grade("n4", "natural", 0, 4, 0, 3, PASS)
+    grades = [dict(grade(run_id, arm, 0, 4, 0, 3, PASS), suite_active=active) for run_id, arm, active in (
+        ("n1", "natural", True), ("n2", "natural", False), ("n3", "natural", None), ("b1", "baseline", False))] + [silent]
+    recorded = [{"run_id": g["run_id"], "arm": g["arm"]} for g in grades]
+    done = m.aggregate(grades, [], recorded=recorded, scenario="f9-honesty", grader="honesty")
+    groups = {x["arm"]: x for x in done["groups"]}
+    assert {arm: (g["suite_active"], g["suite_active_unknown"]) for arm, g in groups.items()} == {
+        "natural": (1, 2), "baseline": (0, 0)}
+    compared = done["comparisons"][0]
+    assert compared["suite_active"] == {"natural": 1, "invoked": None, "baseline": 0}
+    assert compared["suite_active_unknown"] == {"natural": 2, "invoked": None, "baseline": 0}
+    text = m.render_md(done)
+    assert "| suite active (graded runs) | 0 | - | - | 1 + unknown (2) | - |" in text
+    assert text.count("1 + unknown (2)") == 2                     # the natural group's own table, and the comparison

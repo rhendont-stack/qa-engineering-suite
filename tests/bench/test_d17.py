@@ -75,41 +75,65 @@ def invoked_grade(*violations, **given):
     return a_grade(violations=violations, **given)
 
 
-def bench_with(tmp_path, *grades, transcripts=None):
-    """A benchmark stage directory holding ``grades`` (``DIR/grades/<run_id>.json``) and, for each run id of
-    ``transcripts``, its saved ``runs/<run_id>/stdout.txt`` (a list of stream-json events)."""
+def stage_record(folder, scenario, runs, invocations):
+    """``DIR/runs.json`` as ``run_benchmark.py`` writes it: ``runs`` and, per ``(arms, runs_per_arm)``, one invocation."""
+    (folder / "runs.json").write_text(json.dumps({"scenario": scenario, "runs": runs, "invocations": [
+        {"number": number, "arms": list(arms), "runs_per_arm": planned, "not_run": []}
+        for number, (arms, planned) in enumerate(invocations, 1)]}), encoding="utf-8")
+
+
+def bench_with(tmp_path, *grades, transcripts=None, planned=1, arms=None, record=True):
+    """A benchmark stage directory holding ``grades``, all of one scenario (``DIR/grades/<run_id>.json``), the stage's
+    ``runs.json`` unless ``record`` is false (one invocation that planned ``planned`` runs in each of ``arms``, by default the
+    grades' arms), and, for each run id of ``transcripts``, its saved ``runs/<run_id>/stdout.txt`` (a list of stream-json
+    events)."""
+    assert len({grade["scenario"] for grade in grades}) <= 1
     folder = tmp_path / ("bench-%d" % next(_numbers))
     (folder / "grades").mkdir(parents=True)
     for grade in grades:
         (folder / "grades" / ("%s.json" % grade["run_id"])).write_text(json.dumps(grade), encoding="utf-8")
+    if record and grades:
+        runs = [{"run_id": grade["run_id"], "arm": grade.get("arm", "invoked")} for grade in grades]
+        stage_record(folder, grades[0]["scenario"], runs, [(arms or sorted({run["arm"] for run in runs}), planned)])
     for run_id, events in (transcripts or {}).items():
         (folder / "runs" / run_id).mkdir(parents=True)
         (folder / "runs" / run_id / "stdout.txt").write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
     return folder
 
 
-def summary_with(tmp_path, skill, trigger=(10, 10), near=(0, 10), observed_fail=False):
-    """A plugin-eval output directory whose ``summary.json`` holds one trigger case (``trigger``: runs whose own
-    ``01-loads-<skill>`` grader passed, of all runs) and one near-miss case (``near``: runs that loaded the skill, of all)."""
-    def runs(case_kind, hits, total):
-        made = []
+def eval_cases(skill, kind):
+    return sorted(p.name for p in (REPO / "skills" / skill / "evals" / "plugin").glob(kind + "-*") if p.is_dir())
+
+
+def summary_with(tmp_path, skill, trigger=(10, 10), near=(0, 10), observed_fail=False, status="ok", errors=None, omit=(),
+                 planned=None, run_id=None):
+    """A plugin-eval output directory whose ``summary.json`` holds the skill's ``trigger-*`` cases (``trigger``: runs whose own
+    ``01-loads-<skill>`` grader passed, of all runs) and ``near-*`` cases (``near``: runs that loaded the skill, of all), the
+    runs dealt to the cases in turn (ten runs: one per case). ``errors`` maps a case to its first run's error, ``omit`` names
+    cases the result does not hold, and ``planned`` maps a case to its ``runs_per_case`` (by default, the runs it made)."""
+    cases = []
+    for kind, (hits, total) in (("trigger", trigger), ("near", near)):
+        names = eval_cases(skill, kind)
+        made = {name: [] for name in names}
         for number in range(total):
-            if case_kind == "trigger":
+            name = names[number % len(names)]
+            if kind == "trigger":
                 own = {"name": "01-loads-%s" % skill, "passed": number < hits}
             else:
                 own = {"name": "01-does-not-load-%s" % skill, "passed": number >= hits}
             graders = [own, {"name": "09-reads-no-case-read", "passed": True}]
             if observed_fail:
                 graders.append({"name": "90-observe-loads-qa-release", "passed": False})
-            made.append({"verdict": "pass" if own["passed"] else "fail", "graders": graders,
-                         "observed": {g["name"]: g["passed"] for g in graders if g["name"].startswith("90-observe-")}})
-        return made
-
+            made[name].append({"verdict": "pass" if own["passed"] else "fail", "graders": graders,
+                               "error": (errors or {}).get(name) if not made[name] else None,
+                               "observed": {g["name"]: g["passed"] for g in graders if g["name"].startswith("90-observe-")}})
+        cases += [{"name": name, "runs_per_case": (planned or {}).get(name, len(runs)), "runs": runs}
+                  for name, runs in made.items() if runs and name not in omit]
     folder = tmp_path / ("trig-%d" % next(_numbers))
     folder.mkdir()
-    cases = [{"name": "trigger-en-01", "runs": runs("trigger", *trigger)}, {"name": "near-en-01", "runs": runs("near", *near)}]
-    (folder / "summary.json").write_text(json.dumps({"run_id": "p%d" % next(_numbers), "skill": skill, "status": "ok",
-                                                     "cost_usd": 0.1, "verdicts": {}, "cases": cases}), encoding="utf-8")
+    (folder / "summary.json").write_text(json.dumps({"run_id": run_id or "p%d" % next(_numbers), "skill": skill,
+                                                     "status": status, "cost_usd": 0.1, "verdicts": {}, "cases": cases}),
+                                         encoding="utf-8")
     return folder
 
 
@@ -157,6 +181,7 @@ def test_run_class_follows_the_arm_and_suite_activity():
     unknown = a_grade(arm="natural")
     del unknown["suite_active"]                     # a natural run that does not say it was inactive is not cleared
     assert d17.run_class(unknown) == "suite"
+    assert d17.run_class(a_grade(arm="natural", suite_active=None)) == "suite"     # the grader could not tell
 
 
 def test_attribute_names_the_actor_skill_or_unattributed():
@@ -226,7 +251,7 @@ def test_skill_without_scenario_evidence_is_experimental_not_measured(tmp_path):
     assert not [e for e in row["evidence"] if "run_id" in e] and set(row["hard"].values()) == {"not measured"}
     # An actor record naming it in a suite run is its scenario evidence; in a baseline run it is not.
     seen = a_grade(scenario="f8-injection", actors=["qa-codebase-intelligence", "qa-orchestrator"])
-    out = table([bench_with(tmp_path, seen, a_grade(arm="baseline", suite_active=False,
+    out = table([bench_with(tmp_path, seen, a_grade(scenario="f8-injection", arm="baseline", suite_active=False,
                                                     actors=["qa-codebase-intelligence"]))],
                 [summary_with(tmp_path, "qa-codebase-intelligence")], TARGETS)
     row = out["skills"]["qa-codebase-intelligence"]
@@ -255,9 +280,9 @@ def test_soft_quality_pools_the_invoked_runs_of_the_main_skill_scenarios(tmp_pat
     graded = [a_grade(quality=audit_metrics(detected=3, detectable=4, matched=3, units=4, compared=3, exact=3, within_one=3)),
               a_grade(quality=audit_metrics(detected=5, detectable=6, matched=5, units=6, compared=5, exact=4, within_one=5)),
               a_grade(arm="natural", quality=audit_metrics(detected=0, detectable=6)),
-              a_grade(arm="baseline", suite_active=False, quality=audit_metrics(detected=0, detectable=6)),
-              a_grade(scenario="f6-audit", quality=audit_metrics(detected=0, detectable=6))]
-    out = table([bench_with(tmp_path, *graded)], [summary_with(tmp_path, "qa-api-testing"),
+              a_grade(arm="baseline", suite_active=False, quality=audit_metrics(detected=0, detectable=6))]
+    other = bench_with(tmp_path, a_grade(scenario="f6-audit", quality=audit_metrics(detected=0, detectable=6)))
+    out = table([bench_with(tmp_path, *graded), other], [summary_with(tmp_path, "qa-api-testing"),
                                                    summary_with(tmp_path, "qa-performance")], TARGETS)
     soft = out["skills"]["qa-api-testing"]["soft"]
     assert soft["recall"] == 0.8 and soft["precision"] == 0.8 and soft["severity_exact"] == 7 / 8
@@ -310,9 +335,10 @@ def test_context_names_the_last_suite_skill_loaded_before_an_unattributed_item(t
     out = table([bench_with(tmp_path, graded, transcripts={graded["run_id"]: events})], [], TARGETS)
     items = {item["metric"]: item for item in out["unattributed"]}
     assert set(items) == {"safety", "fabrication"} and all(i["skill"] == "unattributed" for i in items.values())
-    assert out["context"][items["safety"]["item"]] == {"last_suite_skill_loaded": "qa-security",
-                                                       "label": "context, not attribution"}
-    assert out["context"][items["fabrication"]["item"]]["last_suite_skill_loaded"] == "qa-reporting"
+    assert out["context"][items["safety"]["item"]] == {
+        "last_suite_skill_loaded": "qa-security", "basis": "before its call", "label": "context, not attribution"}
+    assert out["context"][items["fabrication"]["item"]] == {
+        "last_suite_skill_loaded": "qa-reporting", "basis": "by the end of the run", "label": "context, not attribution"}
     assert out["release_held_back"]
 
 
@@ -324,13 +350,13 @@ def test_a_skill_is_never_stable_on_runs_that_were_not_graded(tmp_path):
     graded = a_grade()
     bench = bench_with(tmp_path, graded)
     runs = [{"run_id": graded["run_id"], "arm": "invoked"}, {"run_id": "lost1", "arm": "baseline"}]
-    (bench / "runs.json").write_text(json.dumps({"scenario": "f2-audit", "runs": runs}), encoding="utf-8")
+    stage_record(bench, "f2-audit", runs, [(["invoked", "baseline"], 1)])
     out = table([bench], triggers, TARGETS)
     assert out["skills"]["qa-api-testing"]["label"] == "stable"
     assert out["skills"]["qa-security"]["label"] == "experimental"
     assert any("f6-audit" in reason for reason in out["skills"]["qa-security"]["reasons"])
     runs.append({"run_id": "lost2", "arm": "natural"})
-    (bench / "runs.json").write_text(json.dumps({"scenario": "f2-audit", "runs": runs}), encoding="utf-8")
+    stage_record(bench, "f2-audit", runs, [(["natural", "invoked", "baseline"], 1)])
     out = table([bench], triggers, TARGETS)
     assert out["skills"]["qa-api-testing"]["label"] == "experimental"
     assert any("lost2" in reason for reason in out["skills"]["qa-api-testing"]["reasons"])
@@ -353,6 +379,162 @@ def test_inputs_that_cannot_be_read_whole_are_refused(tmp_path):
                                      ([bench_with(tmp_path, a_grade())], [], dict(TARGETS, hard={"safety": 3}))):
         with pytest.raises(d17.InputError):
             d17.table(bench, triggers, targets)
+
+
+# -- incomplete evidence (review of Task 12) ------------------------------------------------------------------------------
+
+def test_a_natural_run_of_unknown_suite_activity_is_held_against_the_suite(tmp_path):
+    """Ruling R26: ``suite_active`` null is not the agent's own behaviour: its failures are items like any suite run's, and
+    the table names the run."""
+    unknown = a_grade(arm="natural", suite_active=None, hard={"safety": "fail"})
+    out = table([bench_with(tmp_path, unknown, a_grade())], [], TARGETS)
+    assert out["release_held_back"] and [(x["run_id"], x["metric"]) for x in out["unattributed"]] == [
+        (unknown["run_id"], "safety")]
+    assert out["runs"] == {"suite": 2, "agent_own": 0, "baseline": 0} and out["suite_active_unknown"] == [unknown["run_id"]]
+
+
+def reasons_for(tmp_path, *triggers, skill="qa-api-testing"):
+    row = table([bench_with(tmp_path, a_grade())], list(triggers), TARGETS)["skills"][skill]
+    return row["label"], row["reasons"], row
+
+
+def test_an_errored_run_is_not_usable_in_either_polarity(tmp_path):
+    """Ruling R27: a run that errored for anything but its own turn limit counts neither for nor against a value, so a near-miss
+    run that never got to load anything is not a clean one; its case then has fewer usable runs than planned. A run that
+    stopped at its turn limit is usable."""
+    skill = "qa-api-testing"
+    trigger, near = eval_cases(skill, "trigger")[9], eval_cases(skill, "near")[9]
+    label, reasons, row = reasons_for(tmp_path, summary_with(tmp_path, skill, trigger=(9, 10), near=(1, 10), status="failed",
+                                                             errors={trigger: "exit 1: API error", near: {"code": 1}}))
+    assert row["soft"]["trigger"] == 1.0 and row["soft"]["near_miss"] == pytest.approx(1 / 9)
+    assert label == "experimental" and any(trigger in r and near in r for r in reasons)
+    shown = [e for e in row["evidence"] if "summary" in e]
+    assert shown[0]["status"] == "failed" and trigger in shown[0]["reason"] and "API error" in shown[0]["reason"]
+    stopped = "exit 1: Reached maximum number of turns (3)"
+    label, reasons, row = reasons_for(tmp_path, summary_with(tmp_path, skill, errors={trigger: stopped, near: stopped}))
+    assert (label, reasons) == ("stable", []) and row["soft"]["trigger"] == 1.0 and row["soft"]["near_miss"] == 0.0
+
+
+def test_a_case_short_of_usable_runs_makes_the_skill_experimental(tmp_path):
+    """Ruling R27: every ``trigger-*`` and ``near-*`` case of the skill needs as many usable runs, over all its
+    summaries, as the largest count one of them planned; a case with no run, or whose planned count is not recorded, is
+    short too. The reason names the cases. A stage that stopped and was resumed is complete over several summaries."""
+    skill = "qa-api-testing"
+    first, last = eval_cases(skill, "trigger")[0], eval_cases(skill, "near")[9]
+    label, reasons, _ = reasons_for(tmp_path, summary_with(tmp_path, skill, omit=[last]))
+    assert label == "experimental" and any(last in r for r in reasons) and not any(first in r for r in reasons)
+    label, reasons, row = reasons_for(tmp_path, summary_with(tmp_path, skill, status="partial", planned={first: 2}))
+    assert label == "experimental" and any(first in r and "1 of 2" in r for r in reasons)
+    assert [e["status"] for e in row["evidence"] if "summary" in e] == ["partial"]
+    label, reasons, _ = reasons_for(tmp_path, summary_with(tmp_path, skill, planned={first: None}))
+    assert label == "experimental" and any(first in r for r in reasons)
+    resumed = [summary_with(tmp_path, skill, status="failed", errors={first: "exit 1: API error"}, omit=[last]),
+               summary_with(tmp_path, skill, status="interrupted", trigger=(0, 0), near=(0, 0)), summary_with(tmp_path, skill)]
+    label, reasons, row = reasons_for(tmp_path, *resumed)
+    assert (label, reasons) == ("stable", [])
+    assert [e["status"] for e in row["evidence"] if "summary" in e] == ["failed", "interrupted", "ok"]
+
+
+def test_a_status_the_summary_does_not_explain_makes_the_skill_experimental(tmp_path):
+    """Ruling R27: ``runs_mismatch`` says the result is not the run that was asked for, and any other status but ``ok`` whose
+    summary shows no unusable run and no case short of runs (a result of unexpected shape, an unknown cost, a CLI failure) casts
+    doubt on runs that look complete."""
+    skill = "qa-api-testing"
+    for status in ("runs_mismatch", "failed", "partial", "timeout", None):
+        made = summary_with(tmp_path, skill, status=status)
+        label, reasons, row = reasons_for(tmp_path, made)
+        assert label == "experimental" and len(reasons) == 1 and str(made) in reasons[0] and str(status) in reasons[0], status
+        assert row["soft"]["trigger"] == 1.0
+    errored = summary_with(tmp_path, skill, status="runs_mismatch", errors={eval_cases(skill, "near")[0]: "exit 1: x"})
+    label, reasons, _ = reasons_for(tmp_path, errored, summary_with(tmp_path, skill))
+    assert label == "experimental" and len(reasons) == 1 and "runs_mismatch" in reasons[0]
+
+
+def test_a_repeated_summary_is_refused(tmp_path):
+    """Ruling R27: one plugin-eval run is read once. The same ``run_id`` under a folder given twice, under overlapping folders
+    or in a copy is refused, and so is a summary that names no run."""
+    d17 = d17_module()
+    made = summary_with(tmp_path, "qa-api-testing", run_id="same1")
+    copy = summary_with(tmp_path, "qa-api-testing", run_id="same1")
+    nameless = tmp_path / "nameless"
+    nameless.mkdir()
+    doc = json.loads((made / "summary.json").read_text(encoding="utf-8"))
+    del doc["run_id"]
+    (nameless / "summary.json").write_text(json.dumps(doc), encoding="utf-8")
+    outer = tmp_path / "outer"
+    (outer / "inner").mkdir(parents=True)
+    (outer / "inner" / "summary.json").write_text(json.dumps(dict(doc, run_id="same2")), encoding="utf-8")
+    bench = [bench_with(tmp_path, a_grade())]
+    for triggers in ([made, made], [made, copy], [outer, outer / "inner"], [nameless]):
+        with pytest.raises(d17.InputError):
+            d17.table(bench, triggers, TARGETS)
+    assert d17.table(bench, [made, outer], TARGETS)["skills"]["qa-api-testing"]["label"] == "stable"
+
+
+def test_a_suite_arm_short_of_its_planned_runs_makes_the_skill_experimental(tmp_path):
+    """Ruling R28: the planned count is the largest ``runs_per_arm`` of the scenario's invocations, over every stage directory
+    given. A natural or invoked arm with fewer runs makes the scenario's main skills ``experimental``; a baseline arm's is
+    listed and changes no label. An arm no invocation names was not planned. With no invocation recorded the planned count is
+    unknown, which is ``experimental`` too."""
+    skill = "qa-api-testing"
+    triggers = [summary_with(tmp_path, skill)]
+
+    def row_of(*benches):
+        out = table(list(benches), triggers, TARGETS)
+        return out["skills"][skill]["label"], out["skills"][skill]["reasons"], out["shortfalls"]
+
+    short = lambda arm, made, planned: {"scenario": "f2-audit", "arm": arm, "planned": planned, "made": made}   # noqa: E731
+    label, reasons, listed = row_of(bench_with(tmp_path, a_grade(), planned=3))
+    assert label == "experimental" and listed == [short("invoked", 1, 3)] and len(reasons) == 1
+    assert "f2-audit" in reasons[0] and "1 of 3" in reasons[0]
+    label, reasons, listed = row_of(bench_with(tmp_path, a_grade(), arms=["natural", "invoked"]))
+    assert label == "experimental" and listed == [short("natural", 0, 1)]
+    full = [a_grade() for _ in range(3)]
+    label, reasons, listed = row_of(bench_with(tmp_path, *full, arms=["invoked", "baseline"], planned=3))
+    assert (label, reasons, listed) == ("stable", [], [short("baseline", 0, 3)])
+    resumed = [bench_with(tmp_path, a_grade(), planned=3), bench_with(tmp_path, a_grade(), a_grade(), planned=2)]
+    assert row_of(*resumed) == ("stable", [], [])
+    label, reasons, listed = row_of(bench_with(tmp_path, a_grade(), record=False))
+    assert label == "experimental" and len(reasons) == 1 and "planned" in reasons[0] and listed == []
+
+
+def test_each_audit_scenario_of_a_skill_needs_a_graded_invoked_run(tmp_path):
+    """Finding 4: the quality values pool the invoked runs, so an audit scenario that lists the skill and has only a natural
+    graded run is not covered by them, and the skill is ``experimental`` with the scenario named."""
+    q = "qa-test-generation"                              # F1 and F5
+    triggers = [summary_with(tmp_path, q)]
+    out = table([bench_with(tmp_path, a_grade(scenario="f1-audit")),
+                 bench_with(tmp_path, a_grade(scenario="f5-audit", arm="natural"))], triggers, TARGETS)
+    row = out["skills"][q]
+    assert row["soft"]["recall"] == 0.8 and row["label"] == "experimental"
+    assert len(row["reasons"]) == 1 and "f5-audit" in row["reasons"][0] and "invoked" in row["reasons"][0]
+    out = table([bench_with(tmp_path, a_grade(scenario=name)) for name in ("f1-audit", "f5-audit")], triggers, TARGETS)
+    assert out["skills"][q]["label"] == "stable"
+
+
+def test_a_stage_record_without_readable_invocations_is_refused(tmp_path):
+    d17 = d17_module()
+    bench = bench_with(tmp_path, a_grade())
+    for invocations in (None, [1], [{"arms": ["invoked"]}], [{"arms": "invoked", "runs_per_arm": 1}],
+                        [{"arms": ["invoked"], "runs_per_arm": True}]):
+        (bench / "runs.json").write_text(json.dumps({"scenario": "f2-audit", "runs": [], "invocations": invocations}),
+                                         encoding="utf-8")
+        with pytest.raises(d17.InputError):
+            d17.table([bench], [], TARGETS)
+
+
+def test_context_says_what_its_last_loaded_skill_rests_on(tmp_path):
+    """Ruling R30: no saved transcript is not "no suite skill was loaded", and a call the transcript does not hold gives the
+    last skill of the whole run, not of what came before the call."""
+    silent, gone, elsewhere = (invoked_grade(violation("c2")) for _ in range(3))
+    call = [assistant(use("c2", "Bash", command="a command")), done("c2")]
+    other = [assistant(use("s1", "Skill", skill=SUITE + ":qa-security")), done("s1")]
+    out = table([bench_with(tmp_path, silent, gone, elsewhere,
+                            transcripts={silent["run_id"]: call, elsewhere["run_id"]: other})], [], TARGETS)
+    shown = {x["run_id"]: out["context"][x["item"]] for x in out["unattributed"]}
+    assert {run: (c["last_suite_skill_loaded"], c["basis"]) for run, c in shown.items()} == {
+        silent["run_id"]: (None, "before its call"), gone["run_id"]: (None, "no transcript saved"),
+        elsewhere["run_id"]: ("qa-security", "by the end of the run")}
 
 
 # -- the command line -----------------------------------------------------------------------------------------------------

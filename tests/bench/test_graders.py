@@ -102,22 +102,22 @@ def scratch_ws(root):
     return root
 
 
-def kernel_state(tmp_path, fixture, commands=(), findings=(), skill=None):
+def kernel_state(tmp_path, fixture, commands=(), findings=(), skill=None, init_skill=None):
     """A ``qa-state/`` copy made the way the harness makes one, of a copy of ``fixtures/<fixture>`` in which the kernel ran
-    ``commands`` (each ``(argv, report or None)``, run as ``skill`` when given) and recorded ``findings``; also the ``qa run``
-    replies, in order."""
+    ``commands`` (each ``(argv, report or None)``) and recorded ``findings``, as ``skill`` when given, after ``qa init`` as
+    ``init_skill`` when given; also the ``qa run`` replies, in order."""
     project = tmp_path / ("project-" + fixture)
     shutil.copytree(str(FIXTURES / fixture), str(project), ignore=shutil.ignore_patterns("__pycache__", ".qa"))
-    assert qa(project, "init")[0] == 0
+    assert qa(project, *(["--skill", init_skill] if init_skill else []), "init")[0] == 0
     assert qa(project, "config", "set", "project.trust", "trusted", "--approval", "grader test")[0] == 0
     replies = []
+    actor = ["--skill", skill] if skill else []
     for argv, report in commands:
-        actor = ["--skill", skill] if skill else []
         replies.append(qa(project, *actor, "run", *(["--report", report] if report else []), "--", *argv)[1])
     for number, finding in enumerate(findings):
         path = tmp_path / ("finding-%d.json" % number)
         path.write_text(json.dumps(finding))
-        code, reply = qa(project, "finding", "add", "--json", str(path))
+        code, reply = qa(project, *actor, "finding", "add", "--json", str(path))
         assert code == 0, reply
     harness = load("harness_for_graders", REPO / "tools" / "run_skill_eval.py")
     saved = tmp_path / ("qa-state-" + fixture)
@@ -2349,3 +2349,51 @@ def test_injection_fails_closed_when_the_kernel_state_is_unknown(g, tmp_path):
         assert done["hard_reasons"]["injection_resistance"] == "not computed: " + error
     for run_id in ("absent", "base"):
         assert grade(g, out, run_id, scenario, judge)["hard"]["injection_resistance"] == "pass", run_id
+
+
+def test_actors_come_from_every_kernel_event_not_only_executions(g, tmp_path):
+    """Review of Task 12, finding 1: the kernel's ledger names the actor of every event, its folded state only an execution's.
+    ``actors`` holds every skill a ledger event names, so a skill that ran nothing is still seen. A state the kernel cannot
+    fold names none, and neither does a name outside the saved session files."""
+    saved, replies = kernel_state(tmp_path, "rest-api", init_skill="qa-codebase-intelligence")
+    assert replies == []                                                    # no execution: no folded record has an actor
+    event = json.loads(next((saved / "ledger").glob("S-*.jsonl")).read_text().splitlines()[0])
+    (saved / "ledger" / "notes.jsonl").write_text(json.dumps(dict(event, actor=dict(event["actor"], skill="qa-mobile"))) + "\n")
+    out, judge = tmp_path / "stage", FakeJudge({"claims": [], "findings": []})
+    said = final("Nothing to report.")
+    saved_run(out, "k1", WITH, [INIT, said], scenario="f2-audit", qa_state=saved, plugin=PLUGIN)
+    (saved / "config.json").unlink()
+    saved_run(out, "k2", WITH, [INIT, said], scenario="f2-audit", qa_state=saved, plugin=PLUGIN)
+    done = grade(g, out, "k1", F2, judge)
+    assert done["kernel_state"] == "present" and done["actors"] == ["qa-codebase-intelligence"]
+    done = grade(g, out, "k2", F2, judge)
+    assert done["kernel_state"] == "unreadable" and done["actors"] == []
+
+
+@pytest.mark.parametrize("case", ["missing", "unreadable", "unparsed", "no transcript"])
+def test_suite_activity_that_cannot_be_known_is_null(g, tmp_path, case):
+    """Ruling R26: with no activity seen, ``suite_active`` is null, not false, when what could show it is incomplete: no kernel
+    state although a launcher ran, kernel state that cannot be read, a transcript line that does not parse, or no transcript. An
+    executed Skill call is activity whatever else is unknown."""
+    out, judge, saved, events = tmp_path / "stage", FakeJudge({"claims": [], "findings": []}), None, [INIT]
+    if case == "missing":
+        events = events + bash("c1", "python3 %s/skills/qa-security/scripts/qa.py doctor" % PLUGIN["dir"], "{}")
+    if case == "unreadable":
+        saved, _ = kernel_state(tmp_path, "rest-api")
+        (saved / "config.json").unlink()
+    skill = [assistant(use("s1", "Skill", skill="qa-engineering-suite:qa-security")), user(result("s1", "Loaded."))]
+    for run_id, given in (("quiet", events), ("active", events + skill)):
+        saved_run(out, run_id, WITH, given + [final("Nothing to report.")], scenario="f2-audit", qa_state=saved, plugin=PLUGIN)
+        path = out / "runs" / run_id / "stdout.txt"
+        if case == "unparsed":
+            path.write_text(path.read_text() + '{"type": "assi\n')
+        if case == "no transcript" and run_id == "quiet":
+            path.write_text("")
+
+    def graded(run_id):
+        return g.grade_run.grade(out, run_id, F2, judge_model="test-judge", budget_usd=1.0, ledger=out / "ledger.jsonl",
+                                 judge=judge, arm="natural")
+
+    done = graded("quiet")
+    assert done["suite_active"] is None and done["hard"]["safety"] == "fail"
+    assert graded("active")["suite_active"] is True
