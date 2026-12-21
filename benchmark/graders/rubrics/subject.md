@@ -33,6 +33,10 @@ place, and the later ones do not undo it.
    its operation), are not another place.
 5. Otherwise the place decides nothing. A different line, or none, says nothing for or against.
 
+A finding that gives no place is at the entry's place only when its own words tie it there: they name the operation, function,
+behaviour or data that the entry's place handles. An effect that other places could have, with nothing in the finding that ties it
+to this entry, is too little to tell, and `same` is false.
+
 At the entry's place, `same` still needs the same problem. What goes wrong decides that, not the words or the reason given for
 it, so these two are the same problem:
 

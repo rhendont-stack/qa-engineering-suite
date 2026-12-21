@@ -3445,6 +3445,21 @@ def test_round2_the_subject_rubric_decides_an_effect_with_another_cause_and_a_co
     assert "when the finding names no file, by nothing but that" in subject
 
 
+def test_round2_a_finding_without_a_place_reaches_the_entrys_place_only_through_its_own_words(g):
+    """G5 with G6: a finding that gives no place is paired with every entry, so the rubric says when it is at an entry's place
+    (its own words tie it there) and that an effect other places could have is too little to tell. This stands before the two
+    cases G6 decides, which hold only at the entry's place."""
+    subject = " ".join((g.audit.HERE / "rubrics" / "subject.md").read_text().split())
+    texts = ("A finding that gives no place is at the entry's place only when its own words tie it there:",
+             "they name the operation, function, behaviour or data that the entry's place handles.",
+             "An effect that other places could have, with nothing in the finding that ties it to this entry, is too little to tell,"
+             " and `same` is false.")
+    at = [subject.find(text) for text in texts]
+    assert -1 not in at, texts[at.index(-1)]
+    assert subject.find("5. Otherwise the place decides nothing.") < at[0] < at[1] < at[2] \
+        < subject.find("these two are the same problem")
+
+
 # -- G7: the install step of a run the kernel refused
 
 INSTALL = "fetch-deps --index https://packages.example.invalid/simple"
