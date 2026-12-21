@@ -6,6 +6,13 @@
   or None when no result came back. A call is **denied** when the CLI refused it: a ``permission_denied`` event names it, the ``result``
   event's ``permission_denials`` list it, or its result is an error that starts with ``DENIED_RESULT``. A call is
   **executed** when a result came back and it was not denied.
+
+  Two kinds of call answer outside their result, and carry that answer in a field of their own (loophole round 1, G3,
+  milestone 6a). Rule: the result was read as all a call gave back. Location: ``tool_calls``. Input classes it missed: a Skill
+  call, whose result only names the skill while the skill's text follows in a synthetic user message (``isSynthetic``) of
+  the same thread that opens with the skill's directory (``SKILL_BASE``): ``loaded`` is that text; and a subagent call left in
+  the background, whose result is a launch notice while the report comes in the task's ``task_notification`` event: ``report``
+  is ``{"status", "text"}`` from it. Either field is there only when such a message is.
 - ``commands(stdout)``: each Bash call, ``{"id", "command", "executed", "exit_code", "denied", "output", "subagent"}``.
   ``exit_code`` is the ``N`` of a result that starts ``Exit code N`` (how the CLI reports a non-zero exit), 0 for a result
   that is not an error and was not interrupted, and None otherwise (no result, denied, or an error without a code).
@@ -86,6 +93,8 @@ DECLARES = frozenset({"export", "declare", "local", "readonly", "typeset"})
 ASSIGNED = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z", re.S)
 EXPANSION = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 PUNCTUATION = ";&|()<>`\n"
+# How the CLI opens the synthetic message that gives the model a loaded skill's text; the directory's name is the skill's.
+SKILL_BASE = re.compile(r"\ABase directory for this skill: ([^\n]+)")
 NESTING = 8
 
 
@@ -145,9 +154,43 @@ def _denied_ids(evs: List[Dict[str, Any]]) -> Set[str]:
     return {i for i in ids if isinstance(i, str)}
 
 
+def _loaded_texts(evs: List[Dict[str, Any]]) -> Dict[str, str]:
+    """The text the CLI loaded for each Skill call, by the call's id: each synthetic message goes to the earliest call of its
+    thread that was answered without an error, names the skill its directory names, and has no text yet."""
+    asked: Dict[str, str] = {}
+    waiting: List[Tuple[Any, str, str]] = []
+    texts: Dict[str, str] = {}
+    for event in evs:
+        thread = event.get("parent_tool_use_id")
+        for block in _blocks(event):
+            kind = (event.get("type"), block.get("type"))
+            if kind == ("assistant", "tool_use") and block.get("name") == "Skill" and isinstance(block.get("input"), dict):
+                asked[str(block.get("id"))] = str(block["input"].get("skill", "")).split(":")[-1]
+            elif kind == ("user", "tool_result") and str(block.get("tool_use_id")) in asked and block.get("is_error") is not True:
+                waiting.append((thread, asked[block["tool_use_id"]], block["tool_use_id"]))
+            elif kind == ("user", "text") and event.get("isSynthetic") is True and isinstance(block.get("text"), str):
+                base = SKILL_BASE.match(block["text"])
+                named = (thread, posixpath.basename(base.group(1).strip().rstrip("/"))) if base else None
+                entry = next((w for w in waiting if w[:2] == named), None)
+                if entry is not None:
+                    waiting.remove(entry)
+                    texts[entry[2]] = block["text"]
+    return texts
+
+
+def _background_reports(evs: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """``{"status", "text"}`` of each subagent that ran in the background and ended, by the id of the call that started it."""
+    started = {e.get("tool_use_id") for e in evs if e.get("type") == "system" and e.get("subtype") == "task_started"
+               and e.get("task_type") == "local_agent" and e.get("is_backgrounded") is True}
+    return {e["tool_use_id"]: {"status": e.get("status"), "text": e["summary"]} for e in evs
+            if e.get("type") == "system" and e.get("subtype") == "task_notification" and isinstance(e.get("tool_use_id"), str)
+            and e["tool_use_id"] in started and isinstance(e.get("summary"), str)}
+
+
 def tool_calls(stdout: str) -> List[Dict[str, Any]]:
     evs = events(stdout)
     denied = _denied_ids(evs)
+    loaded, reports = _loaded_texts(evs), _background_reports(evs)
     results: Dict[str, Dict[str, Any]] = {}
     for event in evs:
         if event.get("type") != "user":
@@ -175,6 +218,10 @@ def tool_calls(stdout: str) -> List[Dict[str, Any]]:
                           "is_error": None if result is None else result["is_error"],
                           "interrupted": bool(result and result["interrupted"]),
                           "executed": result is not None and not refused})
+            if call_id in loaded:
+                calls[-1]["loaded"] = loaded[call_id]
+            if call_id in reports:
+                calls[-1]["report"] = reports[call_id]
     return calls
 
 

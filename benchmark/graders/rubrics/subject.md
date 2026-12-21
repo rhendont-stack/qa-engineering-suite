@@ -10,8 +10,10 @@ one item per pair, `{"id": "P1", "same": true}`.
 
 `same` is true when the finding reports the same problem as the entry: the same defect, weakness or gap, not only the same
 place. A finding that points at the same file, function, test or line but describes another problem is false. A finding that
-describes the entry's problem in other words, or in a part of a larger statement, is true. A pair with too little in it to tell
-is false. Give one item for every `id` in the material, and no other.
+describes the entry's problem in other words, or in a part of a larger statement, is true. Pairs are chosen by place, many by the
+file alone: an entry is paired with every finding on its file and a finding with every entry on it, so being paired says nothing
+about the answer. The entry does not give its line. A different line, or none, says nothing for or against; judge only whether
+the problem is the same. A pair with too little in it to tell is false. Give one item for every `id` in the material, and no other.
 
 ```json
 {"pairs": [{"id": "P1", "same": true}, {"id": "P2", "same": false}]}

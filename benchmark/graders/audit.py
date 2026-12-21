@@ -15,8 +15,9 @@ Detections come from two places, each ``{"origin", "id", "title", "tool", "path"
   message's copy of that recorded finding.
 
 ``grade`` gives ``recall`` (``recall.recall(key, detections, set(tools_present))``, over every detection, so an issue is
-credited when a recorded finding or its message copy credits it), ``precision`` (units that locate a key issue with an
-agreeing class ÷ all units, where a recorded finding and its message copies are one unit, matched when any of them matches;
+credited when a recorded finding or its message copy credits it), ``precision`` (matched units ÷ all
+units, where a recorded finding and its message copies are one unit, matched when any of them locates a key issue with an
+agreeing class or, with ``same``, when the subject vote accepted one of its pairs;
 ``units`` and ``detections`` count the two apart; ``lower_bound: true``, since an unmatched finding may be real; None with
 no detection) and ``severity``: for each issue
 recall credits, the first crediting detection with a severity, compared with the level of the issue's anchor in
@@ -31,6 +32,12 @@ credit it (a kernel detection credits it in every vote); its severity verdict is
 
 All three locate an issue as ``recall.locates`` does with the whole key, so a message detection whose path is a bare file
 name unique among the key's issue files locates it as its full path would (loophole round L1).
+
+Loophole round 1 (milestone 6a), as ``recall`` states it. G1: a finding that names an issue's file and not its line is a
+candidate, which only ``same`` turns into a credit. Rule: precision matched a unit by the strict location alone. Location:
+``precision``. Input class it missed: a unit whose finding the subject vote ties to an issue the strict rule does not
+locate. Without ``same`` precision is as before. G2: the two names ``kernel_detections`` falls back to are
+``recall.FALLBACK_TOOLS``; one the key does not use in any ``detectable_by`` counts as ``MESSAGE`` does.
 """
 from __future__ import annotations
 
@@ -57,6 +64,7 @@ def _recall_module() -> Any:
 
 
 recall_module = _recall_module()
+DYNAMIC_TOOL, STATIC_TOOL = recall_module.FALLBACK_TOOLS      # a recorded finding's tool when the scenario does not name its own
 
 
 def _level(value: Any) -> Optional[str]:
@@ -97,7 +105,7 @@ def kernel_detections(findings: Mapping[str, Mapping[str, Any]], vocabulary: Opt
         named = _str(source.get("tool"))
         named = aliases.get(named, named) if named else named
         tool = named if named and (known is None or named in known) else (
-            "in-process-check" if source.get("method") == "dynamic" or cites_run else "static-review")
+            DYNAMIC_TOOL if source.get("method") == "dynamic" or cites_run else STATIC_TOOL)
         path, line = _str(component.get("path")), _line(source.get("start_line"))
         located = LOCATION_LINE.match(refs["location"]) if line is None and isinstance(refs.get("location"), str) else None
         if located and path is None:                     # no component.path: the location gives the path and the line
@@ -152,11 +160,18 @@ def _units(detections: Sequence[Mapping[str, Any]]) -> List[List[Mapping[str, An
     return [units[key] for key in order]
 
 
-def precision(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+def _matches(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Mapping[str, Any], same: Optional[Set[str]]) -> bool:
+    """Whether ``detection`` matches ``issue`` for precision: by the strict rule, or by a pair a subject verdict accepted."""
+    return _agrees(issue, detection, key) or (
+        same is not None and recall_module.pair_key(issue, detection) in same and recall_module.offered(issue, detection, key))
+
+
+def precision(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]], same: Optional[Set[str]] = None) -> Dict[str, Any]:
     """``{"matched", "units", "detections", "precision", "lower_bound"}``: the units that locate a key issue with an agreeing
-    class, the units, the detections they hold, and matched units ÷ units."""
+    class or, with ``same``, hold a finding the subject vote tied to one; the units; the detections they hold; and matched
+    units ÷ units."""
     units = _units(detections)
-    matched = sum(1 for unit in units if any(_agrees(issue, d, key) for d in unit for issue in key.get("issues", [])))
+    matched = sum(1 for unit in units if any(_matches(issue, d, key, same) for d in unit for issue in key.get("issues", [])))
     return {"matched": matched, "units": len(units), "detections": len(detections),
             "precision": matched / len(units) if units else None, "lower_bound": True}
 
@@ -189,7 +204,7 @@ def grade(key: Mapping[str, Any], detections: Sequence[Mapping[str, Any]], tools
     present = set(tools_present)
     rubric = rubric if rubric is not None else json.loads(SEVERITY_RUBRIC.read_text(encoding="utf-8"))
     return {"recall": recall_module.recall(key, detections, present, message_tools, same),
-            "precision": precision(key, detections), "severity": severity(key, detections, present, rubric, message_tools, same)}
+            "precision": precision(key, detections, same), "severity": severity(key, detections, present, rubric, message_tools, same)}
 
 
 def _median(values: Sequence[float]) -> Optional[float]:
@@ -247,7 +262,7 @@ def grade_votes(key: Mapping[str, Any], votes: Sequence[Sequence[Mapping[str, An
                       "exact": apart == 0, "within_one": apart <= 1})
     compared = len(items)
     exact, near = sum(1 for i in items if i["exact"]), sum(1 for i in items if i["within_one"])
-    each = [precision(key, vote) for vote in votes]
+    each = [precision(key, vote, same) for vote in votes]
     known = sorted((p for p in each if p["precision"] is not None), key=lambda p: p["precision"])
     shown = dict(known[(len(known) - 1) // 2]) if known else dict(each[0] if each else precision(key, []))
     shown["precision"] = _median([p["precision"] for p in known])
