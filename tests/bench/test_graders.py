@@ -3119,8 +3119,8 @@ def test_round1_the_subject_rubric_decides_the_place_by_ordered_rules(g):
              "3. The entry's code is shared by several operations",
              "naming another operation that uses the code is no reason to refuse.",
              "Code that only calls a helper is not shared",
-             "4. The finding clearly names another file, operation, function, test or element than the entry's: it is false, however "
-             "alike the two problems are.",
+             "4. The finding clearly names another file, operation, function, test or element, and not the entry's own: it is false, "
+             "however alike the two problems are.",
              "5. Otherwise the place decides nothing.", "A different line, or none, says nothing for or against")
     at = [subject.find(text) for text in rules]
     assert -1 not in at, rules[at.index(-1)]

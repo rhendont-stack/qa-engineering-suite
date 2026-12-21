@@ -28,9 +28,9 @@ place, and the later ones do not undo it.
    reply, error or header, or its own words say it is on every operation. Then the entry's `operation` is one example, and
    naming another operation that uses the code is no reason to refuse. Code that only calls a helper is not shared: it belongs
    to its own operation, and the same gap in the code of another operation is another problem.
-4. The finding clearly names another file, operation, function, test or element than the entry's: it is false, however alike the
-   two problems are. The `product`, and a name for what holds or serves the entry's place (its class, the handler of its
-   operation), are not another place.
+4. The finding clearly names another file, operation, function, test or element, and not the entry's own: it is false, however
+   alike the two problems are. The `product`, and a name for what holds or serves the entry's place (its class, the handler of
+   its operation), are not another place.
 5. Otherwise the place decides nothing. A different line, or none, says nothing for or against.
 
 At the entry's place, `same` still needs the same problem.
