@@ -11,6 +11,7 @@ The benchmark measures what the suite changes in an agent's work: it runs the sa
 | `harness/metrics.py` | Aggregates the grades per scenario and arm, and compares each suite arm with the baseline |
 | `targets.json`, `harness/d17.py` | The approved targets and main skills per fixture; per skill, its targets met or missed, its label and its re-measure scope |
 | `graders/` | `grade_run.py` and the graders it calls; `rubrics/` holds the judge's instructions |
+| `freeze.json`, `../tools/freeze_manifest.py` | The freeze: a SHA-256 for every file under `graders/`, `harness/`, `scenarios/` and `answer-keys/`, every file under `../fixtures/`, `targets.json`, `../shared/policies/severity-rubric.json` (the audit grader scores severity with it) and the three eval tools in `tools/` (`run_skill_eval.py`, `run_plugin_eval.py`, `build_evals.py`), one combined digest over every file under `skills/*/evals/plugin/`, and the loophole rounds (at most two). `python3 -I tools/freeze_manifest.py --check benchmark/freeze.json` names each changed, missing and added path; `--write` rewrites the hashes and keeps the rounds. The kernel is the product under test and is not frozen |
 
 The milestone 5a pilot (two scenarios, three runs per arm) and its results are in the [milestone 5a report](../docs/reports/milestone-5a.md). The graders were re-frozen in milestone 5b; the re-grade of that pilot with both numbers, and a second pilot of the same shape on the re-frozen graders, are in the [milestone 5b report](../docs/reports/milestone-5b.md).
 
