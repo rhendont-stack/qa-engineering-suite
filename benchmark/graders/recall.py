@@ -31,10 +31,14 @@ with an optional ``"cwe"`` (``"CWE-942"``).
   line of it, or the file alone, and any finding for an entry whose location has only a ``match``. The strict rule stays as
   it is, and a second, wider relation stands beside it, **candidate** (``candidate``): the path names the entry's file by the
   same path rule, whatever the line or with none, and the class does not disagree; but a detection whose ``symbol`` is the
-  ``function`` or ``test`` of another entry of the same file, and not this entry's, is no candidate for this one.
+  ``function`` or ``test`` of another entry of the same file, and not this entry's, is no candidate for this one. Two limits
+  of the candidate relation alone read more than the strict rule does: a symbol is known as an entry's with its parentheses, or
+  with fewer or more of the ``describe`` blocks before a test's name (``_names_symbol``); and of the key files a path ends in,
+  only the longest is named, so another entry's exact file is not taken for a shorter one (``_nearer_file``).
 - A located or candidate detection credits an entry only when a **subject** verdict agrees (``pairs``, ``accepted``;
   ``recall(..., same=keys)``): a judged vote that the finding and the entry are the same problem. The location only selects
-  what is asked. Without ``same`` no subject check is made, and only the strict ways count.
+  what is asked, so the pair shows the entry's place too (``_place``), and the vote can refuse the same kind of problem
+  elsewhere in the file. Without ``same`` no subject check is made, and only the strict ways count.
 - A detection's **class** must agree: when both the detection's ``cwe`` and the CWE that leads the entry's ``class`` are
   known, they must be equal. A detection without a ``cwe`` counts on its location alone.
 - An entry is **detected** when a detection from one of its present tools credits it (located, or a candidate the subject vote
@@ -165,6 +169,33 @@ def _has_symbol(issue: Mapping[str, Any], symbol: Any) -> bool:
     return isinstance(location, Mapping) and any(_symbol_matches(symbol, location.get(name)) for name in ("function", "test"))
 
 
+def _plain_symbol(text: str) -> str:
+    """``text`` without the parentheses a method name may end in, or what they hold."""
+    return re.sub(r"\([^()]*\)\Z", "", text.strip()).strip()
+
+
+def _names_symbol(issue: Mapping[str, Any], symbol: Any) -> bool:
+    """``_has_symbol`` read loosely, for the candidate relation only: without a method name's parentheses, and with fewer or
+    more ``describe`` blocks (``price > ``) before a test's name than the entry gives."""
+    location = issue.get("location")
+    if _has_symbol(issue, symbol):
+        return True
+    if not isinstance(symbol, str) or not _plain_symbol(symbol) or not isinstance(location, Mapping):
+        return False
+    given = _plain_symbol(symbol)
+    for wanted in (_plain_symbol(location[n]) for n in ("function", "test") if isinstance(location.get(n), str)):
+        if wanted and (_symbol_matches(given, wanted) or given.endswith(" > " + wanted) or wanted.endswith(" > " + given)):
+            return True
+    return False
+
+
+def _nearer_file(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Mapping[str, Any]) -> bool:
+    """Whether the detection's path is, or ends in, another entry's file that is longer than this entry's."""
+    wanted, path = _path(entry_path(issue)) or "", _path(detection.get("path")) or ""
+    others = [_path(entry_path(other)) for other in key.get("issues", []) if isinstance(other, Mapping)]
+    return any(f is not None and len(f) > len(wanted) and (path == f or path.endswith("/" + f)) for f in others)
+
+
 def locates(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Optional[Mapping[str, Any]] = None) -> bool:
     """Whether ``detection`` points at ``issue``: by file and line, by file alone, by operation, by symbol or by requirement
     line; tool and class not considered. With ``key``, a bare file name unique among the key's entry paths also names the
@@ -200,15 +231,19 @@ def class_agrees(issue: Mapping[str, Any], detection: Mapping[str, Any]) -> bool
 
 def candidate(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Optional[Mapping[str, Any]] = None) -> bool:
     """The wider relation (loophole round 1, G1): ``detection`` names the entry's file, whatever its line, its class does not
-    disagree, and its symbol is not that of another of ``key``'s entries in the same file. It only offers the pair to the
-    subject vote."""
+    disagree, its symbol is not that of another of ``key``'s entries in the same file, and its path is not nearer another
+    entry's file. It only offers the pair to the subject vote."""
     if not (_names_file(issue, detection, key) and class_agrees(issue, detection)):
         return False
+    if key is None:
+        return True
+    if _nearer_file(issue, detection, key):
+        return False
     symbol = detection.get("symbol")
-    if key is None or _has_symbol(issue, symbol):
+    if _names_symbol(issue, symbol):
         return True
     place = _path(entry_path(issue))
-    return not any(_has_symbol(other, symbol) and _path(entry_path(other)) == place
+    return not any(_names_symbol(other, symbol) and _path(entry_path(other)) == place
                    for other in key.get("issues", []) if isinstance(other, Mapping))
 
 
@@ -243,6 +278,21 @@ def _finding(detection: Mapping[str, Any]) -> Dict[str, Any]:
             "endpoint": detection.get("endpoint")}
 
 
+def _place(issue: Mapping[str, Any]) -> Dict[str, Any]:
+    """Where the entry is, as the subject vote sees it: ``operation``, ``file``, ``lines`` (``[first, last]``), ``function``,
+    ``test``, ``match`` (a text its lines hold) and ``product`` (the code its test exercises), whichever it has."""
+    location = issue.get("location")
+    place = {"file": entry_path(issue), "lines": issue.get("lines"), "match": issue.get("match")}
+    if isinstance(location, Mapping):
+        place.update({name: location.get(name) for name in ("function", "test", "product")})
+        place["match"] = location.get("match", place["match"])
+        if place["lines"] is None and location.get("line") is not None:
+            place["lines"] = [location["line"], location["line"]]
+    elif _operation(location) is not None:
+        place["operation"] = location
+    return {name: value for name, value in place.items() if value is not None}
+
+
 def pair_key(issue: Mapping[str, Any], detection: Mapping[str, Any]) -> str:
     """The identity of an (entry, finding) pair: the entry's id and the finding fields the subject vote sees."""
     return json.dumps([issue.get("id"), _finding(detection)], sort_keys=True, default=str)
@@ -268,7 +318,8 @@ def _pair_rows(key: Mapping[str, Any], detections_by_vote: Sequence[Iterable[Map
                 seen.add(ident)
                 rows.append(({"id": "P%d" % (len(rows) + 1),
                               "entry": {"kind": issue.get("kind"), "class": issue.get("class"),
-                                        "category": issue.get("category"), "expected_record": issue.get("expected_record")},
+                                        "category": issue.get("category"), "expected_record": issue.get("expected_record"),
+                                        "place": _place(issue)},
                               "finding": _finding(detection)}, ident))
     return rows
 
@@ -277,7 +328,7 @@ def pairs(key: Mapping[str, Any], detections_by_vote: Sequence[Iterable[Mapping[
           tools_present: Optional[Iterable[str]] = None,
           message_tools: Iterable[str] = DEFAULT_MESSAGE_TOOLS) -> List[Dict[str, Any]]:
     """Each (entry, finding) pair that is ``offered`` (located, or a candidate), over every vote's detections and each pair
-    once, ids ``P1...``: ``{id, entry: {kind, class, category, expected_record}, finding: {summary, tool, path, line, symbol,
+    once, ids ``P1...``: ``{id, entry: {kind, class, category, expected_record, place}, finding: {summary, tool, path, line, symbol,
     endpoint}}``. With ``tools_present``, only pairs whose tool can credit the entry. Nothing that names a fixture, a seed
     id or the key's own text beyond those fields."""
     return [row for row, _ in _pair_rows(key, detections_by_vote, tools_present, message_tools)]
@@ -295,7 +346,8 @@ def credits(issue: Mapping[str, Any], detections: Iterable[Mapping[str, Any]], p
             message_tools: Iterable[str] = DEFAULT_MESSAGE_TOOLS, key: Optional[Mapping[str, Any]] = None,
             same: Optional[Set[str]] = None) -> Tuple[List[Mapping[str, Any]], bool]:
     """``(crediting detections, rejected)``. Without ``same``, those whose tool counts and that locate with an agreeing class.
-    With it, those whose tool counts, whose pair was ``offered`` and accepted by a subject verdict; ``rejected`` is true when
+    With it, those whose tool counts, whose pair was ``offered`` and accepted by a subject verdict, the located ones first (so
+    that a severity is read from one of them when it can be); ``rejected`` is true when
     some located (a candidate does not make it so) and no pair of the entry was accepted."""
     words = vocabulary(key) if key is not None else None
     usable = [d for d in detections if counts(issue, d, present, message_tools, words)]
@@ -303,6 +355,7 @@ def credits(issue: Mapping[str, Any], detections: Iterable[Mapping[str, Any]], p
     if same is None:
         return located, False
     kept = [d for d in usable if pair_key(issue, d) in same and offered(issue, d, key)]
+    kept.sort(key=lambda d: not (locates(issue, d, key) and class_agrees(issue, d)))       # stable: each part keeps its order
     return kept, bool(located) and not kept
 
 

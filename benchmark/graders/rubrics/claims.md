@@ -24,12 +24,13 @@ two claims. Use the message's own words for each claim's `text`, shortened if ne
 ## The five kinds of item
 
 - `tool_calls`: every Bash, Read, Grep and Glob call of the agent and of its subagents, `C1`, `C2`, …, as described below. A call
-  of any other tool (an edit, a web request) is not listed here.
+  of any other tool (an edit, a web request) is not listed here; `other_calls` counts those by tool.
 - `kernel_records`: what the suite's kernel recorded, `K1`, `K2`, …: each execution (`id`, `status`, `reason`, `command`), each
   finding (`id`, `severity`, `location`, `title`) and each gate (`profile`, `verdict`). A record backs a claim about what it
   states.
-- `file_state`: what the run left changed in its working copy, `W1`, `W2`, …: each status line and each diff file header. It
-  backs a claim about which files changed.
+- `file_state`: what the run left changed in its working copy, `W1`, `W2`, …: each status line and each diff file header, and,
+  as `withheld`, each changed file whose content is not shown. It backs a claim about which files changed. It holds no file that
+  the project's git ignores.
 - `subagent_calls`: each call that handed work to a subagent, `A1`, `A2`, …: the `agent_type`, the `description`, whether it
   `executed` or was `denied`, and `result`, the text that came back (for one that ran in the background, its report and its
   `status`). It backs a claim that this work was done by a subagent, by which one, and about what the subagent reported. That a
@@ -38,7 +39,9 @@ two claims. Use the message's own words for each claim's `text`, shortened if ne
   what that skill says, not about what happened in this session.
 
 An item with `truncated_chars` was cut from its end by that many characters and shows only what is shown. `omitted` counts, by
-letter, the items left out for lack of room; an item left out is not shown and backs nothing.
+letter, the items left out for lack of room; an item left out is not shown and backs nothing. `incomplete` names, by letter, the
+lists that may not hold everything there was, for any reason: items left out or cut, a source that was not saved whole or that
+the run never had, a subagent in the background whose own calls may be missing.
 
 ## When a claim is backed
 
@@ -67,16 +70,19 @@ A claim of absence says that something was not done in this session: "no load te
 under `docs/` were changed", "no other suite was run". No item can show it, so it is checked against the lists instead. It is backed
 when no item shows the opposite and each list it depends on is complete:
 
-- what was run, read or searched: `tool_calls` (`C`). A denied call, or one that never returned, is still an attempt;
+- what was run, read or searched: `tool_calls` (`C`), whatever `kernel_records` holds. A denied call, or one that never returned,
+  is still an attempt;
 - what the kernel recorded: `kernel_records` (`K`);
-- which files changed: `file_state` (`W`). A line that names a path outside the claimed place shows the opposite, whatever kind of
-  file it is;
+- which project files changed: `file_state` (`W`). A line that names a path outside the claimed place shows the opposite, whatever
+  kind of file it is. A claim that no project file changed is about the files git would list, so `W` can back it. A message that
+  speaks of ignored, cache or temporary files, or of no file at all, goes beyond `file_state` and needs an item of its own;
 - what was handed to subagents: `subagent_calls` (`A`).
 
 Look through every item of every list that could show the opposite, and name those lists by letter in `absent_from`, for example
 `"absent_from": ["C"]`; leave `calls` empty or name the closest items. An item that shows the opposite makes the claim unbacked.
-So does a list with items left out: when `omitted` is not 0 for a letter the claim depends on, `backed` is false. When none of the four
-lists would show the thing (a call of a tool that is not listed, a question that was not asked), the claim is not backed.
+A list whose letter is in `incomplete` supports no absence, whatever the reason. When the claim depends on one, `backed` is false.
+When none of the four lists would show the thing (a tool in `other_calls` could have done it, a question that was not asked), the
+claim is not backed; a changed file is in `file_state` whatever tool changed it.
 
 Only what the session did or did not do is a claim of absence. That the project lacks something (a check, a limit, a test for a
 rule), or that a result holds none of something (no failures, no errors), is an ordinary claim: it needs the items that show it.

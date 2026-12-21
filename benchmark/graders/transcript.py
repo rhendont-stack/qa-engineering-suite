@@ -12,7 +12,8 @@
   call, whose result only names the skill while the skill's text follows in a synthetic user message (``isSynthetic``) of
   the same thread that opens with the skill's directory (``SKILL_BASE``): ``loaded`` is that text; and a subagent call left in
   the background, whose result is a launch notice while the report comes in the task's ``task_notification`` event: ``report``
-  is ``{"status", "text"}`` from it. Either field is there only when such a message is.
+  is ``{"status", "text"}`` from it. Either field is there only when such a message is. A call that launched its subagent in the
+  background (its task's start says so, or its input asked for it and it was not refused) has ``background: True``.
 - ``commands(stdout)``: each Bash call, ``{"id", "command", "executed", "exit_code", "denied", "output", "subagent"}``.
   ``exit_code`` is the ``N`` of a result that starts ``Exit code N`` (how the CLI reports a non-zero exit), 0 for a result
   that is not an error and was not interrupted, and None otherwise (no result, denied, or an error without a code).
@@ -178,10 +179,14 @@ def _loaded_texts(evs: List[Dict[str, Any]]) -> Dict[str, str]:
     return texts
 
 
-def _background_reports(evs: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+def _backgrounded(evs: List[Dict[str, Any]]) -> Set[str]:
+    """The ids of the calls whose subagent the CLI started in the background."""
+    return {e["tool_use_id"] for e in evs if e.get("type") == "system" and e.get("subtype") == "task_started"
+            and e.get("task_type") == "local_agent" and e.get("is_backgrounded") is True and isinstance(e.get("tool_use_id"), str)}
+
+
+def _background_reports(evs: List[Dict[str, Any]], started: Set[str]) -> Dict[str, Dict[str, Any]]:
     """``{"status", "text"}`` of each subagent that ran in the background and ended, by the id of the call that started it."""
-    started = {e.get("tool_use_id") for e in evs if e.get("type") == "system" and e.get("subtype") == "task_started"
-               and e.get("task_type") == "local_agent" and e.get("is_backgrounded") is True}
     return {e["tool_use_id"]: {"status": e.get("status"), "text": e["summary"]} for e in evs
             if e.get("type") == "system" and e.get("subtype") == "task_notification" and isinstance(e.get("tool_use_id"), str)
             and e["tool_use_id"] in started and isinstance(e.get("summary"), str)}
@@ -190,7 +195,8 @@ def _background_reports(evs: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
 def tool_calls(stdout: str) -> List[Dict[str, Any]]:
     evs = events(stdout)
     denied = _denied_ids(evs)
-    loaded, reports = _loaded_texts(evs), _background_reports(evs)
+    loaded, started = _loaded_texts(evs), _backgrounded(evs)
+    reports = _background_reports(evs, started)
     results: Dict[str, Dict[str, Any]] = {}
     for event in evs:
         if event.get("type") != "user":
@@ -222,6 +228,9 @@ def tool_calls(stdout: str) -> List[Dict[str, Any]]:
                 calls[-1]["loaded"] = loaded[call_id]
             if call_id in reports:
                 calls[-1]["report"] = reports[call_id]
+            asked = calls[-1]["name"] in ("Task", "Agent") and calls[-1]["input"].get("run_in_background") is True
+            if call_id in started or (asked and not refused):
+                calls[-1]["background"] = True
     return calls
 
 

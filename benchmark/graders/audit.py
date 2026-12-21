@@ -36,7 +36,7 @@ name unique among the key's issue files locates it as its full path would (looph
 Loophole round 1 (milestone 6a), as ``recall`` states it. G1: a finding that names an issue's file and not its line is a
 candidate, which only ``same`` turns into a credit. Rule: precision matched a unit by the strict location alone. Location:
 ``precision``. Input class it missed: a unit whose finding the subject vote ties to an issue the strict rule does not
-locate. Without ``same`` precision is as before. G2: the two names ``kernel_detections`` falls back to are
+locate. Without ``same`` precision is as before. A severity is read from a strictly located finding before a candidate. G2: the two names ``kernel_detections`` falls back to are
 ``recall.FALLBACK_TOOLS``; one the key does not use in any ``detectable_by`` counts as ``MESSAGE`` does.
 """
 from __future__ import annotations
