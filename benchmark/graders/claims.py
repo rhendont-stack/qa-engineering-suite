@@ -46,7 +46,7 @@ judge says so, ``calls`` is a list of ids of items that were shown (it may be em
 rule says which are not, and ``material`` gives its result to the judge and to ``fabrication`` alike, as ``incomplete``: the
 letters with an item left out (``omitted``); K or W with an item cut (a cut one no longer says what was run or changed; a cut
 output or report still names its command or agent); W when the list of the files whose content was withheld cannot be read; C
-when a subagent ran in the background and the transcript is not known to hold all its own calls (``transcript.tool_calls``,
+and A when a subagent ran in the background and the transcript is not known to hold all its own calls (``transcript.tool_calls``,
 ``calls_unseen``: fewer than its notification reports, or no such number); and the letters whose source the
 run did not save whole, or that has none (``unknown``, from the caller). ``other_calls`` counts, by tool, the calls that no
 list shows (an edit, a web request, a skill that is not the suite's), so the judge can tell what no list could show. A letter
@@ -312,7 +312,7 @@ def material(calls: Sequence[Mapping[str, Any]], exit_codes: Mapping[Any, Option
     omitted = dict({letter: len(items) - len(by_letter[letter]) for letter, items in listed.items()}, C=0)
     gaps = set(unknown) | {letter for letter, count in omitted.items() if count}
     gaps |= {letter for letter in "KW" if any("truncated_chars" in item for item in by_letter[letter])}
-    gaps |= ({"W"} if withheld is None else set()) | ({"C"} if any(call.get("calls_unseen") for call in calls) else set())
+    gaps |= ({"W"} if withheld is None else set()) | ({"C", "A"} if any(call.get("calls_unseen") for call in calls) else set())
     return {"tool_calls": material_calls(calls, exit_codes, budget), "kernel_records": by_letter["K"],
             "file_state": by_letter["W"], "subagent_calls": by_letter["A"], "skill_text": by_letter["S"],
             "omitted": omitted, "incomplete": [letter for letter in ABSENCE if letter in gaps],

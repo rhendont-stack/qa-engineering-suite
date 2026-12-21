@@ -17,16 +17,27 @@ material, and no other.
 
 An entry's `place` says where its problem is, with whichever of these it has: its `operation`, its `file` and `lines`, its
 `function` or `test`, `match` (a text those lines hold) and `product` (the code its test exercises). The same kind of problem
-elsewhere in the file is another problem, so:
+elsewhere is another problem, so the finding's place counts too. Take these rules in order; the first that applies decides the
+place, and the later ones do not undo it.
 
-- A finding that clearly names another operation, function, test or element than the entry's is false, however alike the two
-  problems are. One that names several, the entry's among them, is judged by the problem.
-- The same place may be written in another way: `GET /items/7` is `GET /items/{id}`, a method may have parentheses, a test may
-  lack the names of its enclosing blocks. A name for what holds or serves the entry's place (its class, the handler of its
-  operation) and the `product` are not another place.
-- An entry whose own words say that the problem is on every operation or response has no single place: a finding on any of them
-  may be the same.
-- A line inside the entry's `lines` is the entry's place. A different line, or none, says nothing for or against.
+1. The finding's `line` is inside the entry's `lines`, in the entry's own `file`: it is at the entry's place, whatever operation
+   it names.
+2. The finding names the entry's own operation, function or test, alone or among others: it is at the entry's place. For an
+   operation this holds whatever file or line it points to, since one operation runs through several files.
+3. The entry's code is shared by several operations, as its `match` and `class` show: the problem is in the code that builds every
+   reply, error or header, or its own words say it is on every operation. Then the entry's `operation` is one example, and
+   naming another operation that uses the code is no reason to refuse. Code that only calls a helper is not shared: it belongs
+   to its own operation, and the same gap in the code of another operation is another problem.
+4. The finding clearly names another file, operation, function, test or element than the entry's: it is false, however alike the
+   two problems are. The `product`, and a name for what holds or serves the entry's place (its class, the handler of its
+   operation), are not another place.
+5. Otherwise the place decides nothing. A different line, or none, says nothing for or against.
+
+At the entry's place, `same` still needs the same problem.
+
+The same place may be written in another way: `GET /items/7` is `GET /items/{id}`, a method may have parentheses, a test may lack
+the names of its enclosing blocks, and a file may be given by its bare name or with the directory of the working copy before it.
+With another directory of the project before it, it is another file: `old/db/a.sql` is not `db/a.sql`.
 
 ```json
 {"pairs": [{"id": "P1", "same": true}, {"id": "P2", "same": false}]}

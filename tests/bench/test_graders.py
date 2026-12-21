@@ -3003,7 +3003,7 @@ def test_round1_a_changed_file_whose_content_was_withheld_is_in_the_file_state(g
 
 def test_round1_the_material_names_the_incomplete_lists_and_counts_the_calls_no_list_shows(g):
     """``incomplete`` holds the letter of every list the code will refuse, and nothing else decides it: what was left out or cut,
-    a source not saved whole (``unknown``), and ``C`` when a background subagent's calls are not all there. ``other_calls`` counts, by
+    a source not saved whole (``unknown``), and ``C`` and ``A`` when a background subagent's calls are not all there. ``other_calls`` counts, by
     tool, the calls that are in no list, whatever came of them."""
     def given(calls=(), **more):
         return g.claims.material(list(calls), {}, **dict(dict(kernel={}, file_state={}, skills=[]), **more))
@@ -3013,7 +3013,7 @@ def test_round1_the_material_names_the_incomplete_lists_and_counts_the_calls_no_
     assert (given()["incomplete"], given()["other_calls"]) == ([], {})
     assert given(unknown=["A", "K"])["incomplete"] == ["K", "A"]
     assert given([agent_call(1, "Done.")])["incomplete"] == []
-    assert given([agent_call(1, "Launched.", calls_unseen=True)], unknown=["W"])["incomplete"] == ["C", "W"]
+    assert given([agent_call(1, "Launched.", calls_unseen=True)], unknown=["W"])["incomplete"] == ["C", "W", "A"]
     calls = [shell_call(1, "ok"), agent_call(1, "Done."), other(1, "WebFetch"), other(2, "Edit", executed=False, denied=True),
              other(3, "Edit"), other(4, "Skill"), other(5, "Skill")]
     assert given(calls, skills=SKILL_CALLS)["other_calls"] == {"Edit": 2, "Skill": 1, "WebFetch": 1}
@@ -3021,7 +3021,7 @@ def test_round1_the_material_names_the_incomplete_lists_and_counts_the_calls_no_
 
 
 def test_round1_a_background_subagents_calls_are_all_in_the_stream_or_the_call_list_is_incomplete(g):
-    """Ruling R46: a subagent left in the background makes ``C`` incomplete only when the stream holds fewer calls of its own than
+    """Ruling R46: a subagent left in the background makes ``C``, and ``A`` (it may have handed work on), incomplete only when the stream holds fewer calls of its own than
     its notification reports (``usage.tool_uses``), or when the notification or that number is missing; one that answered in
     place, a refused launch and a shell task in the background never do. One mismatch among several is enough."""
     def started(call_id, background=True, kind="local_agent"):
@@ -3046,21 +3046,21 @@ def test_round1_a_background_subagents_calls_are_all_in_the_stream_or_the_call_l
     begun = launch() + [started("a1")] + notice
     assert incomplete(begun, own("a1", 3), [ended("a1", tool_uses=3)]) == []
     assert incomplete(begun, [ended("a1", tool_uses=0)]) == []
-    assert incomplete(begun, own("a1", 2), [ended("a1", tool_uses=3)]) == ["C"]
-    assert incomplete(begun, own("a1", 3)) == ["C"]                                               # no notification
+    assert incomplete(begun, own("a1", 2), [ended("a1", tool_uses=3)]) == ["C", "A"]
+    assert incomplete(begun, own("a1", 3)) == ["C", "A"]                                               # no notification
     for usage in ({}, {"total_tokens": 9}, {"tool_uses": None}, {"tool_uses": "3"}, {"tool_uses": True}, {"tool_uses": 3.0},
                   {"tool_uses": -1}):
-        assert incomplete(begun, own("a1", 3), [ended("a1", **usage)]) == ["C"], usage            # no number
-    assert incomplete(begun, own("a1", 3), [ended("a1", tool_uses=2), ended("a1", tool_uses=4)]) == ["C"]
+        assert incomplete(begun, own("a1", 3), [ended("a1", **usage)]) == ["C", "A"], usage            # no number
+    assert incomplete(begun, own("a1", 3), [ended("a1", tool_uses=2), ended("a1", tool_uses=4)]) == ["C", "A"]
     # The same call sent twice is one call, and another thread's calls are not this subagent's.
-    assert incomplete(begun, own("a1", 2), own("a1", 2), [ended("a1", tool_uses=3)]) == ["C"]
-    assert incomplete(begun, own("a1", 2), own("a9", 5), [ended("a1", tool_uses=3)]) == ["C"]
+    assert incomplete(begun, own("a1", 2), own("a1", 2), [ended("a1", tool_uses=3)]) == ["C", "A"]
+    assert incomplete(begun, own("a1", 2), own("a9", 5), [ended("a1", tool_uses=3)]) == ["C", "A"]
     two = begun + launch("a2") + [started("a2"), user(result("a2", "Launched."))]
     assert incomplete(two, own("a1", 3), own("a2", 2), [ended("a1", tool_uses=3), ended("a2", tool_uses=2)]) == []
-    assert incomplete(two, own("a1", 3), own("a2", 2), [ended("a1", tool_uses=3), ended("a2", tool_uses=5)]) == ["C"]
+    assert incomplete(two, own("a1", 3), own("a2", 2), [ended("a1", tool_uses=3), ended("a2", tool_uses=5)]) == ["C", "A"]
     # A launch known only from its input is read the same way.
     asked = launch(run_in_background=True) + notice
-    assert incomplete(asked) == ["C"] and incomplete(launch(run_in_background=True)) == ["C"]
+    assert incomplete(asked) == ["C", "A"] and incomplete(launch(run_in_background=True)) == ["C", "A"]
     assert incomplete(asked, own("a1", 1), [ended("a1", tool_uses=1)]) == []
     assert incomplete(launch(run_in_background=False), [started("a1", False), ended("a1", tool_uses=9)], notice) == []
     assert incomplete(launch(run_in_background=True), denied("a1", "Agent")) == []
@@ -3103,6 +3103,57 @@ def test_round1_the_rubrics_state_the_rules_the_code_applies(g):
                  "goes beyond `file_state` and needs an item of its own"):
         assert text in rubric, text
     subject = " ".join((g.audit.HERE / "rubrics" / "subject.md").read_text().split())
-    for text in ("`place`", "A finding that clearly names another operation, function, test or element than the entry's is false",
-                 "A different line, or none, says nothing for or against"):
+    for text in ("`place`", "A different line, or none, says nothing for or against"):
         assert text in subject, text
+
+
+def test_round1_the_subject_rubric_decides_the_place_by_ordered_rules(g):
+    """The rules on the place are numbered and the first that applies wins: a line inside the entry's lines, in its own file;
+    then the entry's own operation, function or test; then code that several operations share; and only then the refusal of
+    another file, operation, function, test or element. A right place never makes another problem the same."""
+    subject = " ".join((g.audit.HERE / "rubrics" / "subject.md").read_text().split())
+    rules = ("Take these rules in order; the first that applies decides the place, and the later ones do not undo it.",
+             "1. The finding's `line` is inside the entry's `lines`, in the entry's own `file`: it is at the entry's place, "
+             "whatever operation it names.",
+             "2. The finding names the entry's own operation, function or test, alone or among others: it is at the entry's place.",
+             "3. The entry's code is shared by several operations",
+             "naming another operation that uses the code is no reason to refuse.",
+             "Code that only calls a helper is not shared",
+             "4. The finding clearly names another file, operation, function, test or element than the entry's: it is false, however "
+             "alike the two problems are.",
+             "5. Otherwise the place decides nothing.", "A different line, or none, says nothing for or against")
+    at = [subject.find(text) for text in rules]
+    assert -1 not in at, rules[at.index(-1)]
+    assert at == sorted(at)
+    assert "At the entry's place, `same` still needs the same problem." in subject
+
+
+def test_round1_a_pair_holds_what_the_ordered_rules_read(g):
+    """The cases the order settles, on the real keys: a shared helper's entry reached through another operation has its line in
+    the pair (rule 1); an operation whose code is in another file names itself (rule 2); the same gap in another operation's own
+    code, and the same file name in another directory, meet neither, and name another place (rule 4)."""
+    recall = g.audit.recall_module
+
+    def rule(name, lead, **given):
+        key, present, reading, entries = audit_setup(g, name)
+        issue = next(i for i in entries if i["class"].startswith(lead))
+        found = _detection(tool=g.audit.MESSAGE, summary="Same kind.", **given)
+        rows = recall.pairs(key, [[found]], present, reading)
+        mine = pair_ids(recall, issue, found, key, present, reading)
+        assert len(mine) == 1, (name, lead)
+        row = next(r for r in rows if r["id"] in mine)
+        place, said = row["entry"]["place"], row["finding"]
+        first, last = place["lines"]
+        if said["path"] == place["file"] and said["line"] is not None and first <= said["line"] <= last:
+            return 1
+        if said["endpoint"] is not None and said["endpoint"] == place.get("operation"):
+            return 2
+        return 4 if said["path"] != place["file"] or said["endpoint"] not in (None, place.get("operation")) else 5
+
+    app, lab = "orders_api/app.py", "lab/app.py"
+    assert rule("f2-audit", "CWE-209", path=app, line=46, endpoint="PUT /orders/{id}") == 1
+    assert rule("f6-audit", "CWE-942", path=lab, line=42, endpoint="GET /hello") == 1
+    assert rule("f6-audit", "CWE-89", path=lab, line=FAR, endpoint="GET /products") == 2
+    assert rule("f2-audit", "CWE-20 ", path=app, line=112, endpoint="PUT /orders/{id}") == 4
+    assert rule("f3-audit", "missing foreign key", path="postgres/migrations/0003_create_orders.up.sql", line=3) == 4
+    assert rule("f2-audit", "CWE-20 ", path=app, line=FAR) == 5
