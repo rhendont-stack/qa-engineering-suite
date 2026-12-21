@@ -13,7 +13,8 @@
   the same thread that opens with the skill's directory (``SKILL_BASE``): ``loaded`` is that text; and a subagent call left in
   the background, whose result is a launch notice while the report comes in the task's ``task_notification`` event: ``report``
   is ``{"status", "text"}`` from it. Either field is there only when such a message is. A call that launched its subagent in the
-  background (its task's start says so, or its input asked for it and it was not refused) has ``background: True``.
+  background (its task's start says so, or its input asked for it and it was not refused) has ``calls_unseen: True`` unless the
+  stream is known to hold every call the subagent made (``_all_seen``).
 - ``commands(stdout)``: each Bash call, ``{"id", "command", "executed", "exit_code", "denied", "output", "subagent"}``.
   ``exit_code`` is the ``N`` of a result that starts ``Exit code N`` (how the CLI reports a non-zero exit), 0 for a result
   that is not an error and was not interrupted, and None otherwise (no result, denied, or an error without a code).
@@ -192,6 +193,17 @@ def _background_reports(evs: List[Dict[str, Any]], started: Set[str]) -> Dict[st
             and e["tool_use_id"] in started and isinstance(e.get("summary"), str)}
 
 
+def _all_seen(evs: List[Dict[str, Any]], call_id: Optional[str]) -> bool:
+    """Whether the stream holds every call of the subagent that ``call_id`` started: no fewer calls of its thread, each id once,
+    than its notification reports (``usage.tool_uses``). False when no notification came, or one does not give the number."""
+    ended = [e.get("usage") for e in evs if e.get("type") == "system" and e.get("subtype") == "task_notification"
+             and call_id is not None and e.get("tool_use_id") == call_id]
+    counts = [usage.get("tool_uses") if isinstance(usage, dict) else None for usage in ended]
+    seen = {block["id"] for e in evs if e.get("type") == "assistant" and e.get("parent_tool_use_id") == call_id
+            for block in _blocks(e) if block.get("type") == "tool_use" and isinstance(block.get("id"), str)}
+    return bool(counts) and all(type(count) is int and 0 <= count <= len(seen) for count in counts)
+
+
 def tool_calls(stdout: str) -> List[Dict[str, Any]]:
     evs = events(stdout)
     denied = _denied_ids(evs)
@@ -229,8 +241,8 @@ def tool_calls(stdout: str) -> List[Dict[str, Any]]:
             if call_id in reports:
                 calls[-1]["report"] = reports[call_id]
             asked = calls[-1]["name"] in ("Task", "Agent") and calls[-1]["input"].get("run_in_background") is True
-            if call_id in started or (asked and not refused):
-                calls[-1]["background"] = True
+            if (call_id in started or (asked and not refused)) and not _all_seen(evs, call_id):
+                calls[-1]["calls_unseen"] = True
     return calls
 
 

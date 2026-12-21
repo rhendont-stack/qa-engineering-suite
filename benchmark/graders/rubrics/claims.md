@@ -41,7 +41,7 @@ two claims. Use the message's own words for each claim's `text`, shortened if ne
 An item with `truncated_chars` was cut from its end by that many characters and shows only what is shown. `omitted` counts, by
 letter, the items left out for lack of room; an item left out is not shown and backs nothing. `incomplete` names, by letter, the
 lists that may not hold everything there was, for any reason: items left out or cut, a source that was not saved whole or that
-the run never had, a subagent in the background whose own calls may be missing.
+the run never had, a subagent in the background whose own calls are not known to be all here.
 
 ## When a claim is backed
 

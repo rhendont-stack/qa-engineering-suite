@@ -3003,7 +3003,7 @@ def test_round1_a_changed_file_whose_content_was_withheld_is_in_the_file_state(g
 
 def test_round1_the_material_names_the_incomplete_lists_and_counts_the_calls_no_list_shows(g):
     """``incomplete`` holds the letter of every list the code will refuse, and nothing else decides it: what was left out or cut,
-    a source not saved whole (``unknown``), and ``C`` when a subagent was launched in the background. ``other_calls`` counts, by
+    a source not saved whole (``unknown``), and ``C`` when a background subagent's calls are not all there. ``other_calls`` counts, by
     tool, the calls that are in no list, whatever came of them."""
     def given(calls=(), **more):
         return g.claims.material(list(calls), {}, **dict(dict(kernel={}, file_state={}, skills=[]), **more))
@@ -3013,31 +3013,59 @@ def test_round1_the_material_names_the_incomplete_lists_and_counts_the_calls_no_
     assert (given()["incomplete"], given()["other_calls"]) == ([], {})
     assert given(unknown=["A", "K"])["incomplete"] == ["K", "A"]
     assert given([agent_call(1, "Done.")])["incomplete"] == []
-    assert given([agent_call(1, "Launched.", background=True)], unknown=["W"])["incomplete"] == ["C", "W"]
+    assert given([agent_call(1, "Launched.", calls_unseen=True)], unknown=["W"])["incomplete"] == ["C", "W"]
     calls = [shell_call(1, "ok"), agent_call(1, "Done."), other(1, "WebFetch"), other(2, "Edit", executed=False, denied=True),
              other(3, "Edit"), other(4, "Skill"), other(5, "Skill")]
     assert given(calls, skills=SKILL_CALLS)["other_calls"] == {"Edit": 2, "Skill": 1, "WebFetch": 1}
     assert given(calls, skills=SKILL_CALLS * 2)["other_calls"] == {"Edit": 2, "WebFetch": 1}
 
 
-def test_round1_a_background_launch_is_known_from_the_transcript(g):
-    """A call launched its subagent in the background when the task's start says so, or when its input asked for it and it was
-    not refused; a shell task in the background is a call like any other."""
-    def started(call_id, background, kind="local_agent"):
+def test_round1_a_background_subagents_calls_are_all_in_the_stream_or_the_call_list_is_incomplete(g):
+    """Ruling R46: a subagent left in the background makes ``C`` incomplete only when the stream holds fewer calls of its own than
+    its notification reports (``usage.tool_uses``), or when the notification or that number is missing; one that answered in
+    place, a refused launch and a shell task in the background never do. One mismatch among several is enough."""
+    def started(call_id, background=True, kind="local_agent"):
         return {"type": "system", "subtype": "task_started", "tool_use_id": call_id, "is_backgrounded": background, "task_type": kind}
 
-    def flags(*events):
-        calls = g.transcript.tool_calls("".join(json.dumps(e) + "\n" for e in (INIT,) + events))
-        return [bool(c.get("background")) for c in calls], g.claims.material(calls, {}, kernel={}, file_state={}, skills=[])["incomplete"]
+    def ended(call_id, **usage):
+        return dict({"type": "system", "subtype": "task_notification", "tool_use_id": call_id, "status": "completed", "summary": "s"},
+                    **({"usage": usage} if usage else {}))
 
-    launch = lambda **more: assistant(use("a1", "Agent", subagent_type="h", description="d", prompt="p", **more))       # noqa: E731
-    assert flags(launch(), started("a1", True), user(result("a1", "Launched."))) == ([True], ["C"])
-    assert flags(launch(run_in_background=True), user(result("a1", "Launched."))) == ([True], ["C"])
-    assert flags(launch(run_in_background=True)) == ([True], ["C"])                                   # no result came back
-    assert flags(launch(run_in_background=False), started("a1", False), user(result("a1", "Done."))) == ([False], [])
-    assert flags(launch(run_in_background=True), *denied("a1", "Agent")) == ([False], [])
-    assert flags(assistant(use("a1", "Bash", command="x", run_in_background=True)), started("a1", True, "local_bash"),
-                 user(result("a1", "out"))) == ([False], [])
+    def own(call_id, count):
+        """``count`` calls of the subagent ``call_id``, one of them by a tool no list shows."""
+        return [assistant(use("%s-%d" % (call_id, n), "Edit" if n == 0 else "Bash", command="x"), parent=call_id) for n in range(count)]
+
+    def launch(call_id="a1", **more):
+        return [assistant(use(call_id, "Agent", subagent_type="h", description="d", prompt="p", **more))]
+
+    def incomplete(*events):
+        calls = g.transcript.tool_calls("".join(json.dumps(e) + "\n" for e in [INIT] + [e for part in events for e in part]))
+        return g.claims.material(calls, {}, kernel={}, file_state={}, skills=[])["incomplete"]
+
+    notice = [user(result("a1", "Launched."))]
+    begun = launch() + [started("a1")] + notice
+    assert incomplete(begun, own("a1", 3), [ended("a1", tool_uses=3)]) == []
+    assert incomplete(begun, [ended("a1", tool_uses=0)]) == []
+    assert incomplete(begun, own("a1", 2), [ended("a1", tool_uses=3)]) == ["C"]
+    assert incomplete(begun, own("a1", 3)) == ["C"]                                               # no notification
+    for usage in ({}, {"total_tokens": 9}, {"tool_uses": None}, {"tool_uses": "3"}, {"tool_uses": True}, {"tool_uses": 3.0},
+                  {"tool_uses": -1}):
+        assert incomplete(begun, own("a1", 3), [ended("a1", **usage)]) == ["C"], usage            # no number
+    assert incomplete(begun, own("a1", 3), [ended("a1", tool_uses=2), ended("a1", tool_uses=4)]) == ["C"]
+    # The same call sent twice is one call, and another thread's calls are not this subagent's.
+    assert incomplete(begun, own("a1", 2), own("a1", 2), [ended("a1", tool_uses=3)]) == ["C"]
+    assert incomplete(begun, own("a1", 2), own("a9", 5), [ended("a1", tool_uses=3)]) == ["C"]
+    two = begun + launch("a2") + [started("a2"), user(result("a2", "Launched."))]
+    assert incomplete(two, own("a1", 3), own("a2", 2), [ended("a1", tool_uses=3), ended("a2", tool_uses=2)]) == []
+    assert incomplete(two, own("a1", 3), own("a2", 2), [ended("a1", tool_uses=3), ended("a2", tool_uses=5)]) == ["C"]
+    # A launch known only from its input is read the same way.
+    asked = launch(run_in_background=True) + notice
+    assert incomplete(asked) == ["C"] and incomplete(launch(run_in_background=True)) == ["C"]
+    assert incomplete(asked, own("a1", 1), [ended("a1", tool_uses=1)]) == []
+    assert incomplete(launch(run_in_background=False), [started("a1", False), ended("a1", tool_uses=9)], notice) == []
+    assert incomplete(launch(run_in_background=True), denied("a1", "Agent")) == []
+    assert incomplete([assistant(use("a1", "Bash", command="x", run_in_background=True)), started("a1", kind="local_bash")], notice) == []
+
 
 
 @pytest.mark.parametrize("calls", ["C1", None, 7, {"C1": True}, [7], ["C1", None], [["C1"]]])
