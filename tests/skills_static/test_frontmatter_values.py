@@ -80,6 +80,10 @@ BEFORE = {
         "Writes automated tests in the project's own framework for recorded test cases, each seen failing once before it "
         "is kept. Load it first, even to refuse: write, add or repair tests, a regression test for a bug, or loosening, "
         "skipping or deleting a red test instead of fixing what it caught.",
+    ("skills/qa-orchestrator/SKILL.md", 3, "description"):
+        "Full QA audit of a project, app or service: one permission, one plan, a specialist skill per step. Load it "
+        "first, before reading code: audit or review it all, how good, healthy or risky it is, what is wrong or could "
+        "fail, several areas at once; a change, PR or pushed fix, a merge or release check.",
     ("agents/qa-evaluator.md", 3, "description"):
         "Fresh-context evaluator for the QA suite. Decides from recorded evidence only: verifies the ledger, runs the gate "
         "and renders checked reports, without running tests or editing files. Dispatched by qa-orchestrator with paths; not "

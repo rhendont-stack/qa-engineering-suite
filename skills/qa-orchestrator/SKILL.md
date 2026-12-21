@@ -1,6 +1,6 @@
 ---
 name: qa-orchestrator
-description: Plans and coordinates a QA review of a change, PR, pushed fix or project. It asks one authorization question, records a plan, dispatches the specialist skills and tracks completion by recorded outputs. Use for 'review this change', 'verify the fix', merge or release checks, or multi-area QA.
+description: "Full QA audit of a project, app or service: one permission, one plan, a specialist skill per step. Load it first, before reading code: audit or review it all, how good, healthy or risky it is, what is wrong or could fail, several areas at once; a change, PR or pushed fix, a merge or release check."
 license: Apache-2.0
 compatibility: Requires python3 3.9+. Writes only under .qa/ (workspace, plan, authorizations, approved settings). Runs no project code itself, installs nothing and needs no network. Subagents are optional; without them it runs the steps in its own context.
 metadata:
