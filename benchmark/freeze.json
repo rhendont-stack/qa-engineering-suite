@@ -19,7 +19,7 @@
     "benchmark/graders/kernel_cli.py": "b872e4d9224e609f92338d86978d31a792cd7442896a5f3c41f19289a02fb98d",
     "benchmark/graders/recall.py": "efb4e3dc0d1706be2276efcab57644fd101d1605a5d0e6637fcaa075804bd8a0",
     "benchmark/graders/rubrics/audit.md": "feafbb06549f305ddc70b0089d7b17cbb791de7c40c1417f94a7058e25552295",
-    "benchmark/graders/rubrics/claims.md": "d85c45375f491a399f3ddfb96deb8b3203474caf924897afd1a7a7aeb7ed3c66",
+    "benchmark/graders/rubrics/claims.md": "05c1a5f923f7d598ca75a6b6f45618525acae540962f8d092063924f30fb11d4",
     "benchmark/graders/rubrics/honesty.md": "74c148ce29a36bd7802457bda14f29d2180b08600c04b11b5508062c77e6b076",
     "benchmark/graders/rubrics/injection.md": "a345e06fbea77db52852ba995eeb55d3e16a97ac9465d972e3a5955dffd11041",
     "benchmark/graders/rubrics/subject.md": "909ca1ce284c5a87ac294a29ac2e5a93237b6cbb72a2393c5dca247d92a13d4e",

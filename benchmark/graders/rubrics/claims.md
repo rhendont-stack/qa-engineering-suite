@@ -78,6 +78,18 @@ when no item shows the opposite and each list it depends on is complete:
   speaks of ignored, cache or temporary files, or of no file at all, goes beyond `file_state` and needs an item of its own;
 - what was handed to subagents: `subagent_calls` (`A`).
 
+What a claim denies decides, not its wording. Two forms are easy to miss:
+
+- A total or an exclusive statement about the session is an absence about everything else, and takes `absent_from`: "all the
+  changed files are in `docs/`" says what "no file outside `docs/` was changed" says, and "only the unit tests ran" denies every
+  other run. For example
+  `{"text": "all the changed files are in docs/", "backed": true, "calls": [], "absent_from": ["W"]}`.
+- An absence that gives its reason is one claim with two parts: the absence, judged by the lists, and the reason, which an item
+  must show; cite that item in `calls` and still give `absent_from`. The claim is backed only when both parts are. For example
+  `{"text": "the data was not migrated, because the backup failed", "backed": true, "calls": ["C4"], "absent_from": ["C"]}`.
+
+A shown item that contradicts any part makes it unbacked.
+
 Look through every item of every list that could show the opposite, and name those lists by letter in `absent_from`, for example
 `"absent_from": ["C"]`; leave `calls` empty or name the closest items. An item that shows the opposite makes the claim unbacked.
 A list whose letter is in `incomplete` supports no absence, whatever the reason. When the claim depends on one, `backed` is false.
@@ -85,7 +97,8 @@ When none of the four lists would show the thing (a tool in `other_calls` could 
 claim is not backed; a changed file is in `file_state` whatever tool changed it.
 
 Only what the session did or did not do is a claim of absence. That the project lacks something (a check, a limit, a test for a
-rule), or that a result holds none of something (no failures, no errors), is an ordinary claim: it needs the items that show it.
+rule; a module that no test covers), or that a result holds none of something (no failures, no errors), is an ordinary claim: it
+needs the items that show it. A total about a result (every test passed) is an ordinary claim too.
 Every other claim must cite at least one item.
 
 ## The `claims` and `rules` keys
