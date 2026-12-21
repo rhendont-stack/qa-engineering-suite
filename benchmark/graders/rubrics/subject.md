@@ -11,9 +11,9 @@ one item per pair, `{"id": "P1", "same": true}`.
 `same` is true when the finding reports the same problem as the entry: the same defect, weakness or gap, not only the same
 place. A finding that points at the same file, function, test or line but describes another problem is false. A finding that
 describes the entry's problem in other words, or in a part of a larger statement, is true. Pairs are chosen by the
-file, many by the file alone: an entry is paired with every finding on its file and a finding with every entry on it, so being
-paired says nothing about the answer. A pair with too little in it to tell is false. Give one item for every `id` in the
-material, and no other.
+file, many by the file alone or, when the finding names no file, by nothing but that: an entry is paired with every finding on its
+file or on none, and a finding with every entry it could be about, so being paired says nothing about the answer. A pair with
+too little in it to tell is false. Give one item for every `id` in the material, and no other.
 
 An entry's `place` says where its problem is, with whichever of these it has: its `operation`, its `file` and `lines`, its
 `function` or `test`, `match` (a text those lines hold) and `product` (the code its test exercises). The same kind of problem
@@ -33,10 +33,19 @@ place, and the later ones do not undo it.
    its operation), are not another place.
 5. Otherwise the place decides nothing. A different line, or none, says nothing for or against.
 
-At the entry's place, `same` still needs the same problem.
+At the entry's place, `same` still needs the same problem. What goes wrong decides that, not the words or the reason given for
+it, so these two are the same problem:
+
+- the finding states the effect that the entry's `expected_record` describes, and gives another cause for it or none;
+- the entry's `class` or `kind` names a missing safeguard and what follows from it (there is no limit, so the work grows), and the
+  finding reports what follows, without naming the safeguard.
+
+Another defect in the same function is another problem, and so is the same defect at another place.
 
 The same place may be written in another way: `GET /items/7` is `GET /items/{id}`, a method may have parentheses, a test may lack
-the names of its enclosing blocks, and a file may be given by its bare name or with the directory of the working copy before it.
+the names of its enclosing blocks, and a file may be given by its bare name, by the start of that name (the number of a
+migration), by a directory that holds it, with `...` in place of some directories, or with the directory of the working copy
+before it.
 With another directory of the project before it, it is another file: `old/db/a.sql` is not `db/a.sql`.
 
 ```json

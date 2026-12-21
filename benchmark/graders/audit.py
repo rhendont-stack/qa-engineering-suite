@@ -38,6 +38,10 @@ candidate, which only ``same`` turns into a credit. Rule: precision matched a un
 ``precision``. Input class it missed: a unit whose finding the subject vote ties to an issue the strict rule does not
 locate. Without ``same`` precision is as before. A severity is read from a strictly located finding before a candidate. G2: the two names ``kernel_detections`` falls back to are
 ``recall.FALLBACK_TOOLS``; one the key does not use in any ``detectable_by`` counts as ``MESSAGE`` does.
+
+Loophole round 2 (milestone 6a), as ``recall`` states it. G5: a finding that names no file, or leads to the issue's file without
+naming it, is ``unplaced``; ``same`` alone turns it into a credit and matches its unit, as for a candidate, and a severity is read
+from it last. G8: a finding whose words name another issue's function is no candidate here, so it matches no unit through this one.
 """
 from __future__ import annotations
 

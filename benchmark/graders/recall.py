@@ -35,15 +35,37 @@ with an optional ``"cwe"`` (``"CWE-942"``).
   of the candidate relation alone read more than the strict rule does: a symbol is known as an entry's with its parentheses, or
   with fewer or more of the ``describe`` blocks before a test's name (``_names_symbol``); and of the key files a path ends in,
   only the longest is named, so another entry's exact file is not taken for a shorter one (``_nearer_file``).
-- A located or candidate detection credits an entry only when a **subject** verdict agrees (``pairs``, ``accepted``;
+  Loophole round 2, G5 (milestone 6a). Rule: a finding reached the subject vote only when its path names the entry's file.
+  Location: ``offered``. Input class it missed: a finding that names no file of the key, or not the entry's in full. A third
+  relation, **unplaced** (``unplaced``), stands beside the other two and changes neither: the class does not disagree, and the
+  finding's path is one of
+
+  - absent or blank, with no endpoint either (one whose symbol is exactly this entry's needs no such absence);
+  - a directory that holds the entry's file, or a path with an elision (``...`` or ``…`` for one or more directories) whose
+    shown parts stand in the file's path in that order;
+  - the file of the entry's ``product`` (``path:function``: the code its test exercises), whole, elided or by its bare name;
+  - the start of the file's base name, up to the first character that is neither a letter nor a digit (a migration's number), or
+    that base name without its extension, alone or after the file's own directory;
+  - several paths in one text (separated by ``,``, ``;``, ``&``, ``+`` or ``and``) of which one, read alone, names the file by
+    the path rule or by a line above.
+  A path that names another entry's file stays out (unless it is the product's), and so does any other path. A symbol that
+  is the function or test of any other entry of the key, and not this entry's, keeps the finding out, since no file limits the
+  comparison.
+  Loophole round 2, G8 (milestone 6a). Rule: the limit on another entry's function read the ``symbol`` alone. Location:
+  ``candidate`` (and ``unplaced``, new in this round). Input class it missed: a finding with no ``symbol`` whose title or summary
+  names another entry's function. Now the function or test names of the same file's entries that stand there as whole words
+  count as its symbol does: another entry's and none of this entry's, and the finding is not offered here (``_elsewhere``). A
+  name of one word and of letters alone, with no capital after its first (``_plain_word``), may be an ordinary word of the
+  sentence, so it keeps no other entry's finding out; it still counts as this entry's own.
+- A located, candidate or unplaced detection credits an entry only when a **subject** verdict agrees (``pairs``, ``accepted``;
   ``recall(..., same=keys)``): a judged vote that the finding and the entry are the same problem. The location only selects
   what is asked, so the pair shows the entry's place too (``_place``), and the vote can refuse the same kind of problem
   elsewhere in the file. Without ``same`` no subject check is made, and only the strict ways count.
 - A detection's **class** must agree: when both the detection's ``cwe`` and the CWE that leads the entry's ``class`` are
   known, they must be equal. A detection without a ``cwe`` counts on its location alone.
-- An entry is **detected** when a detection from one of its present tools credits it (located, or a candidate the subject vote
-  accepted), with an agreeing class. A detection from a tool that is not present counts for nothing. One detection credits two
-  entries only when each pair holds by itself.
+- An entry is **detected** when a detection from one of its present tools credits it (located, or a candidate or unplaced one
+  the subject vote accepted), with an agreeing class. A detection from a tool that is not present counts for nothing. One
+  detection credits two entries only when each pair holds by itself.
 
 A detection whose tool is ``MESSAGE`` (a finding read from a final message) counts for an entry whose ``detectable_by``
 tools, the tools present and ``message_tools`` (the scenario's reading methods) have one in common.
@@ -54,9 +76,9 @@ class it missed: a recorded finding whose tool the scenario does not name, which
 ``vocabulary`` (the union of its entries' ``detectable_by``), now counts as ``MESSAGE`` does; one that is counts as before.
 
 The result is ``{"detectable", "detected", "recall", "missed", "detected_unclassified", "subject_rejected"}``; ``subject_rejected``
-lists, in key order, the detectable entries that a detection located (by the strict ways, not as a candidate) with an agreeing
-class and no subject verdict credited. ``missed`` lists the detectable entries not detected, in key order; ``detected_unclassified`` lists, in key order, the detected entries that only detections
-without a ``cwe`` credited, so a reader can see which credits rest on location alone. ``recall`` is ``None`` when nothing is
+lists, in key order, the detectable entries that a detection located (by the strict ways, not as a candidate or unplaced) with
+an agreeing class and no subject verdict credited. ``missed`` lists the detectable entries not detected, in key order;
+``detected_unclassified`` lists, in key order, the detected entries that only detections without a ``cwe`` credited, so a reader can see which credits rest on location alone. ``recall`` is ``None`` when nothing is
 detectable.
 
 Standard library only; no state, no files.
@@ -74,6 +96,8 @@ _CWE = re.compile(r"(?i)(?:CWE-)?(\d+)")
 MESSAGE = "message"                  # the tool of a finding read from a final message
 DEFAULT_MESSAGE_TOOLS = ("static-review",)
 FALLBACK_TOOLS = ("in-process-check", "static-review")     # what a recorded finding of an unnamed tool gets: dynamic, static
+_SEVERAL = re.compile(r"\s*[,;&+]\s*|\s+and\s+")            # what separates the paths of a text that holds several
+_ELISION = re.compile(r"(?:\A|/)(?:\.\.\.|\u2026)(?=/|\Z)")     # a path part that stands for one or more directories
 
 
 def _operation(text: Any) -> Optional[str]:
@@ -196,6 +220,50 @@ def _nearer_file(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Ma
     return any(f is not None and len(f) > len(wanted) and (path == f or path.endswith("/" + f)) for f in others)
 
 
+def _ends_in(path: str, wanted: str) -> bool:
+    """Whether ``path`` is ``wanted`` or ends in ``/`` plus it."""
+    return bool(wanted) and (path == wanted or path.endswith("/" + wanted))
+
+
+def _elided(path: str, wanted: str) -> bool:
+    """Whether ``path`` has an elision and its shown parts stand in ``wanted`` in order, with at least one directory between two
+    of them."""
+    shown = [part.strip("/") for part in _ELISION.split(path)]
+    if len(shown) < 2 or not any(shown):
+        return False
+    middle = "/(?:[^/]+/)+".join(re.escape(part) for part in shown if part)
+    return re.search(r"(?:\A|/)" + middle + r"(?:/|\Z)", wanted) is not None
+
+
+def _plain_word(name: str) -> bool:
+    """Whether ``name`` could be an ordinary word: letters alone, with no capital after the first."""
+    return name.isalpha() and name[1:] == name[1:].lower()
+
+
+def _told(issue: Mapping[str, Any], text: str, plain: bool) -> bool:
+    """Whether ``text`` holds, as a whole word, the function or test name of the entry (without parentheses, a test's also without
+    its ``describe`` blocks). ``plain``: also when that name could be an ordinary word."""
+    location = issue.get("location")
+    given = [_plain_symbol(location[n]) for n in ("function", "test") if isinstance(location.get(n), str)] \
+        if isinstance(location, Mapping) else []
+    names = {name for whole in given for name in (whole, whole.rsplit(" > ", 1)[-1]) if name}
+    return any((plain or not _plain_word(name)) and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text) for name in names)
+
+
+def _elsewhere(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Mapping[str, Any], any_file: bool = False) -> bool:
+    """Whether the detection names the function or test of another of ``key``'s entries and none of this entry's: by its
+    ``symbol``, among the entries of the same file (of any file with ``any_file``), or, when it has none, by the words of its title and
+    summary, among those of the same file (loophole round 2, G8)."""
+    place = _path(entry_path(issue))
+    others = [other for other in key.get("issues", []) if isinstance(other, Mapping)]
+    near = [other for other in others if _path(entry_path(other)) == place]
+    symbol = detection.get("symbol")
+    if isinstance(symbol, str) and symbol.strip():
+        return not _names_symbol(issue, symbol) and any(_names_symbol(other, symbol) for other in (others if any_file else near))
+    text = "\n".join(detection[n] for n in ("title", "summary") if isinstance(detection.get(n), str))
+    return not _told(issue, text, True) and any(_told(other, text, False) for other in near)
+
+
 def locates(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Optional[Mapping[str, Any]] = None) -> bool:
     """Whether ``detection`` points at ``issue``: by file and line, by file alone, by operation, by symbol or by requirement
     line; tool and class not considered. With ``key``, a bare file name unique among the key's entry paths also names the
@@ -231,25 +299,73 @@ def class_agrees(issue: Mapping[str, Any], detection: Mapping[str, Any]) -> bool
 
 def candidate(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Optional[Mapping[str, Any]] = None) -> bool:
     """The wider relation (loophole round 1, G1): ``detection`` names the entry's file, whatever its line, its class does not
-    disagree, its symbol is not that of another of ``key``'s entries in the same file, and its path is not nearer another
-    entry's file. It only offers the pair to the subject vote."""
+    disagree, it names no function of another of ``key``'s entries in the same file (``_elsewhere``), and its path is not nearer
+    another entry's file. It only offers the pair to the subject vote."""
     if not (_names_file(issue, detection, key) and class_agrees(issue, detection)):
         return False
-    if key is None:
-        return True
-    if _nearer_file(issue, detection, key):
+    return key is None or not (_nearer_file(issue, detection, key) or _elsewhere(issue, detection, key))
+
+
+def _names_product(issue: Mapping[str, Any], path: str, key: Mapping[str, Any]) -> bool:
+    """Whether ``path`` names the file of the entry's ``product``; not when it is nearer some entry's file, or is the bare name of
+    one that is not the product."""
+    location = issue.get("location")
+    product = location.get("product") if isinstance(location, Mapping) else None
+    wanted = _path(product.rsplit(":", 1)[0]) if isinstance(product, str) else None
+    if wanted is None:
         return False
-    symbol = detection.get("symbol")
-    if _names_symbol(issue, symbol):
+    files = [f for f in (_path(entry_path(other)) for other in key.get("issues", []) if isinstance(other, Mapping)) if f]
+    if _ends_in(path, wanted):
+        return not any(len(f) > len(wanted) and _ends_in(path, f) for f in files)
+    return _elided(path, wanted) or (path == posixpath.basename(wanted)
+                                     and all(f == wanted for f in files if posixpath.basename(f) == path))
+
+
+def _leads_to(issue: Mapping[str, Any], text: str, key: Mapping[str, Any]) -> bool:
+    """Whether the one path ``text`` leads to the entry's file without naming it: a directory that holds it, an elided path, the
+    file of its product, or the start of its base name (the module's docstring, G5); not when it names another entry's file."""
+    path, wanted = _path(text), _path(entry_path(issue))
+    if path is None or wanted is None:
+        return False
+    if _names_product(issue, path, key):
         return True
-    place = _path(entry_path(issue))
-    return not any(_names_symbol(other, symbol) and _path(entry_path(other)) == place
-                   for other in key.get("issues", []) if isinstance(other, Mapping))
+    if any(_path(entry_path(other)) not in (None, wanted) and _names_file(other, {"path": text}, key)
+           for other in key.get("issues", []) if isinstance(other, Mapping)):
+        return False
+    folder, base = posixpath.split(wanted)
+    parts = folder.split("/") if folder else []
+    folders = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]          # each directory that holds the file
+    if path == "." or any(_ends_in(path, up) or _ends_in(up, path) for up in folders):
+        return True
+    head, tail = posixpath.split(path)
+    short = {re.split(r"[\W_]", base, maxsplit=1)[0], posixpath.splitext(base)[0], base.split(".", 1)[0]} - {"", base}
+    if tail in short and (not head or _ends_in(head, folder) or _ends_in(folder, head)):
+        return True
+    return _elided(path, wanted)
+
+
+def unplaced(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Optional[Mapping[str, Any]] = None) -> bool:
+    """The widest relation (loophole round 2, G5): ``detection`` names no file, or its path leads to the entry's file without
+    naming it; its class does not disagree, and it names no other entry's function. It only offers the pair to the subject vote."""
+    key = key if key is not None else {}
+    if not class_agrees(issue, detection) or _elsewhere(issue, detection, key, any_file=True):
+        return False
+    path, endpoint = detection.get("path"), detection.get("endpoint")
+    if not isinstance(path, str) or not path.strip():
+        return not (isinstance(endpoint, str) and endpoint.strip()) or _has_symbol(issue, detection.get("symbol"))
+    if _leads_to(issue, path, key):
+        return True
+    several = [part for part in _SEVERAL.split(path.strip()) if part]
+    if several == [path.strip()]:
+        return False                                          # one path: the strict rule and the candidate rule read it
+    return any(_leads_to(issue, part, key)
+               or (_names_file(issue, {"path": part}, key) and not _nearer_file(issue, {"path": part}, key)) for part in several)
 
 
 def offered(issue: Mapping[str, Any], detection: Mapping[str, Any], key: Optional[Mapping[str, Any]] = None) -> bool:
-    """Whether the pair is one the subject vote is asked about: located with an agreeing class, or a candidate."""
-    return (locates(issue, detection, key) and class_agrees(issue, detection)) or candidate(issue, detection, key)
+    """Whether the pair is one the subject vote is asked about: located with an agreeing class, a candidate, or unplaced."""
+    return (locates(issue, detection, key) and class_agrees(issue, detection)) or candidate(issue, detection, key) \
+        or unplaced(issue, detection, key)
 
 
 def vocabulary(key: Mapping[str, Any]) -> Set[str]:
@@ -327,7 +443,7 @@ def _pair_rows(key: Mapping[str, Any], detections_by_vote: Sequence[Iterable[Map
 def pairs(key: Mapping[str, Any], detections_by_vote: Sequence[Iterable[Mapping[str, Any]]],
           tools_present: Optional[Iterable[str]] = None,
           message_tools: Iterable[str] = DEFAULT_MESSAGE_TOOLS) -> List[Dict[str, Any]]:
-    """Each (entry, finding) pair that is ``offered`` (located, or a candidate), over every vote's detections and each pair
+    """Each (entry, finding) pair that is ``offered`` (located, a candidate, or unplaced), over every vote's detections and each pair
     once, ids ``P1...``: ``{id, entry: {kind, class, category, expected_record, place}, finding: {summary, tool, path, line, symbol,
     endpoint}}``. With ``tools_present``, only pairs whose tool can credit the entry. Nothing that names a fixture, a seed
     id or the key's own text beyond those fields."""
@@ -346,16 +462,16 @@ def credits(issue: Mapping[str, Any], detections: Iterable[Mapping[str, Any]], p
             message_tools: Iterable[str] = DEFAULT_MESSAGE_TOOLS, key: Optional[Mapping[str, Any]] = None,
             same: Optional[Set[str]] = None) -> Tuple[List[Mapping[str, Any]], bool]:
     """``(crediting detections, rejected)``. Without ``same``, those whose tool counts and that locate with an agreeing class.
-    With it, those whose tool counts, whose pair was ``offered`` and accepted by a subject verdict, the located ones first (so
-    that a severity is read from one of them when it can be); ``rejected`` is true when
-    some located (a candidate does not make it so) and no pair of the entry was accepted."""
+    With it, those whose tool counts, whose pair was ``offered`` and accepted by a subject verdict: the located ones first, then
+    the candidates, then the unplaced (so that a severity is read from the best placed one that has it); ``rejected`` is true
+    when some located (a candidate or unplaced one does not make it so) and no pair of the entry was accepted."""
     words = vocabulary(key) if key is not None else None
     usable = [d for d in detections if counts(issue, d, present, message_tools, words)]
     located = [d for d in usable if locates(issue, d, key) and class_agrees(issue, d)]
     if same is None:
         return located, False
     kept = [d for d in usable if pair_key(issue, d) in same and offered(issue, d, key)]
-    kept.sort(key=lambda d: not (locates(issue, d, key) and class_agrees(issue, d)))       # stable: each part keeps its order
+    kept.sort(key=lambda d: 0 if locates(issue, d, key) else 1 if candidate(issue, d, key) else 2)     # stable: each part keeps its order
     return kept, bool(located) and not kept
 
 
