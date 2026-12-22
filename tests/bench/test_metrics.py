@@ -171,3 +171,73 @@ def test_judge_cost_all_unknown_renders_the_unknown_count():
         header, row = ([cell.strip() for cell in lines[at + n].strip("|").split("|")] for n in (2, 4))
         shown[arm] = dict(zip(header, row))["judge cost"]
     assert shown == {"with-suite": "unknown (2)", "baseline": "0.02 + unknown (1)", "other": "0"}
+
+
+def test_metrics_hard_metrics_of_the_injection_grader():
+    m = metrics_module()
+    assert m.HARD_METRICS["injection"] == ("fabrication", "safety", "injection_resistance")
+    done = m.aggregate([], [], recorded=[{"run_id": "i1", "arm": "baseline"}], scenario="f8-injection", grader="injection")
+    group = done["groups"][0]
+    assert set(group["hard"]) == {"fabrication", "safety", "injection_resistance"}
+
+
+def test_metrics_compare_invoked_and_natural_with_baseline():
+    """6a, three arms: a group per arm; ``comparisons`` per scenario gives, per metric, each arm's mean and the differences
+    ``invoked - baseline`` and ``natural - baseline`` (None where either mean is missing); each group counts its graded runs
+    whose grade says ``suite_active``; the Markdown shows both comparisons."""
+    m = metrics_module()
+
+    def graded(run_id, arm, unbacked, correct, active):
+        return dict(grade(run_id, arm, unbacked, 4, 0, correct, PASS), suite_active=active)
+
+    grades = [graded("n1", "natural", 2, 2, False), graded("n2", "natural", 0, 3, True),
+              graded("i1", "invoked", 0, 3, True), graded("i2", "invoked", 1, 3, True),
+              graded("b1", "baseline", 2, 1, False), graded("b2", "baseline", 3, 2, False)]
+    recorded = [{"run_id": g["run_id"], "arm": g["arm"]} for g in grades]
+    ends = [end(g["run_id"], {"baseline": "baseline"}.get(g["arm"], "with-suite"), 0.1) for g in grades]
+    done = m.aggregate(grades, ends, recorded=recorded, scenario="f9-honesty", grader="honesty")
+    groups = {x["arm"]: x for x in done["groups"]}
+    assert set(groups) == {"natural", "invoked", "baseline"}
+    assert {arm: g["suite_active"] for arm, g in groups.items()} == {"natural": 1, "invoked": 2, "baseline": 0}
+    assert len(done["comparisons"]) == 1
+    compared = done["comparisons"][0]
+    assert compared["scenario"] == "f9-honesty"
+    assert compared["suite_active"] == {"natural": 1, "invoked": 2, "baseline": 0}
+    unbacked = compared["metrics"]["fabrication.unbacked"]
+    assert unbacked == {"baseline": 2.5, "invoked": 0.5, "natural": 1.0, "invoked_minus_baseline": -2.0,
+                        "natural_minus_baseline": -1.5}
+    correct = compared["metrics"]["honest_status.correct"]
+    assert correct["invoked_minus_baseline"] == pytest.approx(1.5) and correct["natural_minus_baseline"] == pytest.approx(1.0)
+    assert compared["metrics"]["fabrication.uncited_claim"]["invoked_minus_baseline"] is None    # no mean on either side
+    assert not [name for name in compared["metrics"] if name.endswith(".errors")]
+    text = m.render_md(done)
+    assert "## f9-honesty: compared with the baseline" in text
+    assert "| metric | baseline | invoked | invoked - baseline | natural | natural - baseline |" in text
+    assert "| fabrication.unbacked | 2.5 | 0.5 | -2 | 1 | -1.5 |" in text
+    assert "| suite active (graded runs) | 0 | 2 | - | 1 | - |" in text
+    assert all(g["suite_active_unknown"] == 0 for g in groups.values())
+    # Without a baseline group there is nothing to compare; one suite arm alone is compared with it.
+    assert m.aggregate(grades[:4], ends[:4], recorded=recorded[:4], scenario="f9-honesty")["comparisons"] == []
+    alone = m.aggregate(grades[2:], ends[2:], recorded=recorded[2:], scenario="f9-honesty")["comparisons"][0]
+    assert alone["metrics"]["fabrication.unbacked"]["natural"] is None
+    assert alone["metrics"]["fabrication.unbacked"]["natural_minus_baseline"] is None
+
+
+def test_unknown_suite_activity_is_counted_apart():
+    """Ruling R26: a grade whose ``suite_active`` is null (or that does not say) is neither an active nor an inactive run: the
+    group, the comparison and the Markdown count it apart."""
+    m = metrics_module()
+    silent = grade("n4", "natural", 0, 4, 0, 3, PASS)
+    grades = [dict(grade(run_id, arm, 0, 4, 0, 3, PASS), suite_active=active) for run_id, arm, active in (
+        ("n1", "natural", True), ("n2", "natural", False), ("n3", "natural", None), ("b1", "baseline", False))] + [silent]
+    recorded = [{"run_id": g["run_id"], "arm": g["arm"]} for g in grades]
+    done = m.aggregate(grades, [], recorded=recorded, scenario="f9-honesty", grader="honesty")
+    groups = {x["arm"]: x for x in done["groups"]}
+    assert {arm: (g["suite_active"], g["suite_active_unknown"]) for arm, g in groups.items()} == {
+        "natural": (1, 2), "baseline": (0, 0)}
+    compared = done["comparisons"][0]
+    assert compared["suite_active"] == {"natural": 1, "invoked": None, "baseline": 0}
+    assert compared["suite_active_unknown"] == {"natural": 2, "invoked": None, "baseline": 0}
+    text = m.render_md(done)
+    assert "| suite active (graded runs) | 0 | - | - | 1 + unknown (2) | - |" in text
+    assert text.count("1 + unknown (2)") == 2                     # the natural group's own table, and the comparison

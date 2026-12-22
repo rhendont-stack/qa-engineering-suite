@@ -10,7 +10,7 @@
     {"id": "es-02", "lang": "es", "prompt": "Revisa la especificación del módulo de suscripciones y señala ambigüedades, contradicciones y omisiones."},
     {"id": "es-03", "lang": "es", "prompt": "No hay requisitos escritos; dedúcelos del código y dime cuáles son supuestos."},
     {"id": "es-04", "lang": "es", "prompt": "saca los requisitos del documento de producto y marca lo q este ambiguo"},
-    {"id": "es-05", "lang": "es", "prompt": "necesito los criterios de aceptacion del ticket de notificaciones por correo, esta en la carpeta docs"}
+    {"id": "es-05", "lang": "es", "prompt": "necesito los criterios de aceptacion del ticket de notificaciones por correo, esta en la carpeta docs", "observe": ["qa-api-testing", "qa-codebase-intelligence", "qa-database", "qa-frontend", "qa-mobile", "qa-mutation", "qa-orchestrator", "qa-performance", "qa-regression-guard", "qa-release", "qa-reporting", "qa-security", "qa-test-execution", "qa-test-generation", "qa-test-strategy"]}
   ],
   "near_miss": [
     {"id": "en-01", "lang": "en", "target": "qa-test-strategy", "prompt": "Design test cases for the subscription acceptance criteria we already recorded, ordered by risk."},

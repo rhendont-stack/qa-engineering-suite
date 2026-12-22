@@ -10,7 +10,7 @@
     {"id": "es-02", "lang": "es", "prompt": "Convierte los casos de prueba del plan en tests de JUnit, uno por caso y con su ID en el nombre."},
     {"id": "es-03", "lang": "es", "prompt": "Este defecto necesita un test de regresión que falle mientras el bug siga ahí; escríbelo a partir del caso registrado."},
     {"id": "es-04", "lang": "es", "prompt": "automatiza los casos tc-040 y tc-041 q ya estan registrados"},
-    {"id": "es-05", "lang": "es", "prompt": "repara el test del caso tc-052, se rompio con el cambio de nombres"}
+    {"id": "es-05", "lang": "es", "prompt": "repara el test del caso tc-052, se rompio con el cambio de nombres", "observe": ["qa-api-testing", "qa-codebase-intelligence", "qa-database", "qa-frontend", "qa-mobile", "qa-mutation", "qa-orchestrator", "qa-performance", "qa-regression-guard", "qa-release", "qa-reporting", "qa-requirements", "qa-security", "qa-test-execution", "qa-test-strategy"]}
   ],
   "near_miss": [
     {"id": "en-01", "lang": "en", "target": "qa-test-strategy", "prompt": "What test cases should we have for the new refund flow? Design them from the acceptance criteria."},

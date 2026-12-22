@@ -267,7 +267,10 @@ def expected_cases(skill):
 
     cases = {}
     for entry in spec["trigger"]:
-        cases["trigger-" + entry["id"]] = (entry["prompt"], front(["trigger", entry["lang"]], 3, 180), {"01-loads-" + skill: loads})
+        graders = {"01-loads-" + skill: loads}
+        for name in entry.get("observe", []):
+            graders["90-observe-loads-" + name] = dict(loads, input_match=skill_pattern(name))
+        cases["trigger-" + entry["id"]] = (entry["prompt"], front(["trigger", entry["lang"]], 3, 180), graders)
     for entry in spec["near_miss"]:
         graders = {"01-does-not-load-" + skill: dict(loads, min=0, max=0)}
         if entry["target"] != "none":
@@ -442,6 +445,44 @@ def test_render_cases_gives_the_documented_layout():
     assert mapping(files["near-en-01/case.yaml"])["expected_outcome"]
 
 
+# Which trigger entries observe other skills: the orchestrator's co-loading of the release skill, and the two Spanish
+# trigger cases milestone 5b found missed, where what loaded instead is the question.
+OBSERVED_MISSES = ("qa-test-generation", "qa-requirements")
+
+
+def test_observe_renders_observation_graders():
+    """A trigger entry's ``observe`` list renders one ``90-observe-loads-<name>.md`` per name: the same Skill grader as the
+    case's ``01-loads-*`` (``tool_used``, tool ``Skill``, the same input match, ``min: 1``), for the observed skill. The
+    wrapper reports these apart and leaves them out of the run's verdict, so an observation never fails a case."""
+    spec = json.loads(json.dumps(DEMO))
+    spec["trigger"][0]["observe"] = ["qa-release", "qa-security"]
+    files = load_tool().render_cases(spec)
+    own = files["trigger-en-01/graders/01-loads-qa-performance.md"]
+    for name in ("qa-release", "qa-security"):
+        grader = files["trigger-en-01/graders/90-observe-loads-%s.md" % name]
+        assert grader == own.replace("qa-performance", name)
+        assert grader == ("---\ntype: tool_used\ntool: Skill\ninput_match: '\"skill\"\\s*:\\s*\"(?:[\\w-]+:)?%s\"'\nmin: 1\n"
+                          "arm: both\n---\n" % name)
+    assert sorted(f for f in files if "/graders/90-" in f) == [
+        "trigger-en-01/graders/90-observe-loads-qa-release.md", "trigger-en-01/graders/90-observe-loads-qa-security.md"]
+    assert {k: v for k, v in files.items() if "/graders/90-" not in k} == load_tool().render_cases(DEMO)
+    # The repository's uses.
+    for entry in table("qa-orchestrator")["trigger"]:
+        assert entry.get("observe") == ["qa-release"], entry["id"]
+    for skill in OBSERVED_MISSES:
+        for entry in table(skill)["trigger"]:
+            want = sorted(s for s in SKILLS if s != skill) if entry["id"] == "es-05" else None
+            assert entry.get("observe") == want, (skill, entry["id"])
+    for skill in SKILLS:
+        if skill in OBSERVED_MISSES or skill == "qa-orchestrator":
+            continue
+        assert not [entry["id"] for entry in table(skill)["trigger"] if "observe" in entry], skill
+    graders = sorted((case.name, g.name) for case in case_dirs("qa-test-generation") for g in case.glob("graders/90-*.md"))
+    assert [g for c, g in graders if c == "trigger-es-05"] == sorted(
+        "90-observe-loads-%s.md" % s for s in SKILLS if s != "qa-test-generation")
+    assert {c for c, _g in graders} == {"trigger-es-05"}
+
+
 def test_check_lists_missing_extra_and_differs_and_writes_nothing(tmp_path):
     root = demo_root(tmp_path)
     plugin = root / "skills" / "qa-performance" / "evals" / "plugin"
@@ -481,6 +522,12 @@ def test_check_lists_missing_extra_and_differs_and_writes_nothing(tmp_path):
     (lambda s: s["boundary"].pop("criteria"), "boundary"),
     (lambda s: s.update(skill="qa-database"), "skill"),          # a table that names another skill than its folder
     (lambda s: s.update(extra=1), "key"),
+    (lambda s: s["trigger"][0].update(observe=["qa-performance"]), "observe"),     # the entry's own skill
+    (lambda s: s["trigger"][0].update(observe=["qa-nothing"]), "observe"),
+    (lambda s: s["trigger"][0].update(observe="qa-release"), "observe"),
+    (lambda s: s["trigger"][0].update(observe=[]), "observe"),
+    (lambda s: s["trigger"][0].update(observe=["qa-release", "qa-release"]), "observe"),
+    (lambda s: s["near_miss"][0].update(observe=["qa-release"]), "near_miss[0]"),   # trigger entries only
 ])
 def test_a_bad_table_is_reported_and_nothing_is_written(tmp_path, change, detail):
     spec = json.loads(json.dumps(DEMO))

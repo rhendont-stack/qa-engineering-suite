@@ -99,3 +99,15 @@ def test_a_launcher_call_names_its_own_skill(path):
         text = text_path.read_text(encoding="utf-8")
         named = re.findall(r"python3 <skill-dir>/scripts/qa\.py --role \w+ --skill ([\w-]+)", text)
         assert set(named) <= {skill}, text_path
+
+
+LITERAL = ("Write that path in full in each call, never through a shell variable: the host's permission rules recognise the "
+           "launcher only by its written path.")
+
+
+@pytest.mark.parametrize("path", SKILL_FILES, ids=[p.parent.name for p in SKILL_FILES])
+def test_skill_md_says_to_write_the_launcher_path_in_full(path):
+    """The launcher is named by its written path in each call: a call through a shell variable is not matched by the host's
+    permission rules."""
+    text = path.read_text(encoding="utf-8")
+    assert text.count(DEFINITION + " " + WRITE_IT + " " + LITERAL) == 1

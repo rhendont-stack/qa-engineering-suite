@@ -2,7 +2,7 @@
 and a stage cap.
 
 Usage: python3 -I tools/run_plugin_eval.py --skill NAME [--case GLOB] [--runs N] --model MODEL [--judge-model MODEL]
-       --budget-usd N --ledger PATH --stage NAME --stage-cap-usd N --out DIR [--commit REV]
+       --budget-usd N --ledger PATH --stage NAME --stage-cap-usd N --out DIR [--commit REV] [--with-plugin DIR]...
 
 The wrapper refuses to run (exit 3, ``key_reachable_by_read_tools``) on a host where a process's environment can be read
 as a file (a procfs-class filesystem, ``environ_exposed``), before anything is exported: the CLI gives its runs the key
@@ -23,6 +23,18 @@ the working tree, so the plugin's name is the suite's. The export is staged befo
 - ``.claude-plugin/plugin.json`` is written as ``{"name": "qa-engineering-suite"}`` when the export has none: without a
   root manifest the CLI resolves no plugin from the export (deviation 99).
 
+Collision runs: each ``--with-plugin DIR`` (repeatable) stages another collection's skill text beside the suite. ``DIR``
+must lie strictly under the repository's ``.superpowers/collisions/``, with no symbolic link in its path or anywhere inside
+it, and hold a ``skills/*/SKILL.md``; each file it stages must be a regular file with one link; its staged name is the
+folder's name up to any ``@`` and must be a plugin name other than the suite's and the other collections', letter case
+aside. Otherwise the run is refused with the reason (exit 2) before anything is exported, so no ledger line is
+written. Each collection is read once, before the export: only its regular files
+``skills/*/SKILL.md`` and ``skills/*/references/*.md`` are copied, to ``plugin-evals/_with/<name>/`` of the export, with a
+generated ``.claude-plugin/plugin.json`` (``{"name": "<name>"}``); nothing of it runs, and nothing is written to the
+repository. Each staged case's ``prompt.md`` frontmatter gets ``plugins:``, naming the export's root (the suite) and
+each collection, relative to the case. The ``end`` line's ``with_plugins`` records each one's name, source (its path from
+the repository root), file count and ``sha256`` (``collection_digest``).
+
 ``check_cases`` refuses the run (exit 3) when any case of the skill, selected by the glob or not, grants ``Bash``,
 ``Write``, ``Edit``, ``NotebookEdit``, ``WebFetch``, ``WebSearch``, an ``mcp__`` tool, or a grant it cannot read
 (``unreadable_grant``), in ``prompt.md``'s frontmatter or in ``case.yaml``, and when the eval directory holds a symbolic
@@ -39,17 +51,22 @@ The budget authority is the ledger (``--ledger``), shared with ``tools/run_skill
 lock: a ``start`` line before the run and an ``end`` line the moment it finishes, before any evidence is written. A
 ``start`` with no ``end``, or an ``end`` with an unknown cost, refuses every later run. Under the same lock, before the
 ``start`` line, the stage cap is checked: what the stage has spent (``stage_spend``: the cost of every ``end`` line
-whose ``stage`` is ``--stage``) plus the run's ``projection`` (each selected case's worst cost by kind,
-``CASE_WORST_USD``, times ``--runs``) must not pass ``--stage-cap-usd``. Otherwise, and when the stage's spend or a
-case's worst cost is unknown, the run is refused (exit 3, ``stage_cap_reached``). The run's cap (``--max-cost-usd``) is
-the smaller of the budget left over the whole ledger and the stage cap less the stage's spend. The cost is the result's
+whose ``stage`` is ``--stage``) plus the run's ``projection`` must not pass ``--stage-cap-usd``. Otherwise, and when the stage's spend or a
+case's kind has no projection, the run is refused (exit 3, ``stage_cap_reached``). The run's cap (``--max-cost-usd``) is
+the smaller of the budget left over the whole ledger and the stage cap less the stage's spend. The projection is an estimate, not
+a bound: per case, ``--runs`` times the larger of ``CASE_PROJECTION_USD`` for its kind and the stage's measured unit for that
+kind (``stage_units``: the largest ``cost_usd`` per case and run among the stage's ``end`` lines whose cases are all of the
+kind). The bound is ``--max-cost-usd``, which the wrapper enforces on each invocation. No invocation starts in the quiet window
+(``run_skill_eval.QUIET_WINDOW``): it is refused (exit 3, ``quiet_window``) before any ledger line. The cost is the result's
 ``costUsd`` (judge calls included); a missing or unreadable ``costUsd``, a missing result and an interrupted run are
 recorded as unknown, never as 0. The ``end`` line carries ``stage``.
 
 Verdicts come from each run's grader results, never from the result's ``casesPassed``, which counts every case scoring at
-least ``--threshold`` (0 here). A run is ``pass`` when it has graders and every one passed, ``skipped`` when the CLI
-skipped its paid graders (a skipped grader is not a passed one), and ``fail`` otherwise; the three are counted apart. A
-result value of an unexpected JSON type is recorded in the ``end`` line's ``shape_problems`` and makes the status
+least ``--threshold`` (0 here). A grader whose name starts with ``OBSERVE_PREFIX`` (``90-observe-``) only records what
+else the run loaded: it is left out of the verdict, and reported in ``observed`` (each run and case of ``summary.json``,
+each case of the printed summary). A run is ``pass`` when it has other graders and every one of them passed, ``skipped`` when
+the CLI skipped its paid graders (a skipped grader is not a passed one), and ``fail`` otherwise; the three are counted
+apart. A result value of an unexpected JSON type is recorded in the ``end`` line's ``shape_problems`` and makes the status
 ``failed``. A selected case the result does not hold, and a result case that was not selected, are named in
 ``runs_mismatch`` with the cases whose run count differs. A run the CLI reports as stopped at its case's own
 ``max_turns`` is graded as usual and counted in the ``end`` line's ``max_turns_stops``; any other run error makes the
@@ -82,6 +99,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fnmatch
+import hashlib
 import importlib.util
 import io
 import json
@@ -90,6 +108,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -119,6 +138,7 @@ redact = _harness.redact
 key_forms = _harness.key_forms
 now_utc = _harness.now_utc
 MARKER = _harness.MARKER
+in_quiet_window = _harness.in_quiet_window
 
 REPO = Path(__file__).resolve().parent.parent
 PLUGIN_NAME = "qa-engineering-suite"
@@ -130,7 +150,7 @@ FORBIDDEN_TOOLS = frozenset({"Bash", "Write", "Edit", "NotebookEdit", "WebFetch"
 # The flags without which a run could publish, overspend or wait on a prompt: the CLI's help must list each.
 ESSENTIAL_FLAGS = ("--no-publish", "--max-cost-usd", "--trust-plugin", "--eval-dir", "--output-dir", "--json")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
-STAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+STAGE_NAME = _harness.STAGE_NAME
 TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
 GRANT_LINE = re.compile(r"^(\s*)allowed_tools\s*:\s*(.*?)\s*$")
 # A line names the grant key when, once YAML's ``\x``, ``\u`` and ``\U`` escapes are decoded and the line is
@@ -145,9 +165,9 @@ ESCAPED_BREAK = re.compile(r"\\(?:\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029])[ 
 OTHER_LINE_BREAKS = "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 # The run error the CLI reports when a run stops at its case's own ``max_turns``: the run is still graded as usual.
 TURN_LIMIT = re.compile(r"\A(?:exit \d+: )?Reached maximum number of turns \(\d+\)\Z")
-# The most one run of a case can cost, in USD, by the case's kind (its folder name up to the first ``-``): milestone
-# 5a's largest measured run of each kind, rounded up. ``projection`` sums them over the cases and runs asked for.
-CASE_WORST_USD = {"trigger": 0.10, "near": 0.10, "boundary": 0.20}
+# A floor for what one run of a case costs, in USD, by the case's kind (its folder name up to the first ``-``): an estimate
+# from milestone 5a, not a bound (13 single cases cost more). ``projection`` takes the larger of it and the stage's measured unit.
+CASE_PROJECTION_USD = {"trigger": 0.10, "near": 0.10, "boundary": 0.20}
 # Where a procfs-class filesystem sits when a host has one (Linux; FreeBSD's Linux compatibility layer).
 PROC_ROOTS = ("/proc", "/compat/linux/proc")
 # How deep ``redact_value`` copies a value: a list or object below this depth is replaced by ``DEEPER``.
@@ -155,6 +175,16 @@ REDACT_DEPTH = 32
 DEEPER = "[NESTED DEEPER THAN %d LEVELS: NOT COPIED]" % REDACT_DEPTH
 # The signals held while the end line is written and the output is scanned, and delivered again afterwards.
 HELD_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+# A grader whose name starts with this records what else a run loaded (``tools/build_evals.py`` renders them from a trigger
+# entry's ``observe``): ``verdicts`` reports it apart and never counts it in the run's verdict.
+OBSERVE_PREFIX = "90-observe-"
+# Where a collection staged by ``--with-plugin`` must lie (under the repository), and where the export holds it.
+COLLISIONS = (".superpowers", "collisions")
+WITH_ROOT = "_with"
+# The only files of a collection that are staged: its skills' text. Nothing that could run (hooks, servers, scripts,
+# agents, manifests) is copied.
+STAGED_SKILL_TEXT = re.compile(r"skills/[^/]+/SKILL\.md\Z|skills/[^/]+/references/[^/]+\.md\Z")
+PLUGIN_NAME_RULE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 
 class Refusal(Refused):
@@ -191,6 +221,9 @@ def emit(text: str, key: str = "", stream: Any = None) -> None:
 def usage_error(message: str) -> "SystemExit":
     emit("error: " + message, "", sys.stderr)       # the caller's own arguments and paths, never text from the CLI
     return SystemExit(2)
+
+
+QUIET_MESSAGE = "quiet_window: no paid call starts between 23:20 and 00:00 local time"
 
 
 def refuse(message: str, kind: Optional[str] = None, key: str = "") -> int:
@@ -343,44 +376,84 @@ def check_cases(eval_dir: Path, case_glob: Optional[str]) -> List[Path]:
     return sorted(selected)
 
 
-def set_runs(case_dir: Path, runs: int) -> None:
-    """Sets the case's ``runs:`` to ``runs`` in ``prompt.md``'s frontmatter (which wins over ``case.yaml``), or in
-    ``case.yaml`` when the case has no ``prompt.md``."""
+def _set_key(case_dir: Path, key: str, line: str) -> None:
+    """Sets the case's top-level ``key`` to ``line`` (the whole ``key: value`` line) in ``prompt.md``'s frontmatter (which
+    wins over ``case.yaml``), or in ``case.yaml`` when the case has no ``prompt.md``."""
     prompt, case = case_dir / "prompt.md", case_dir / "case.yaml"
-    line = "runs: %d" % runs
+    existing = re.compile(r"(?m)^%s\s*:.*$" % re.escape(key))
     if prompt.is_file():
         text = prompt.read_text(encoding="utf-8")
         head = _frontmatter(text)
         if not head and not text.startswith("---\n"):
             text = "---\n%s\n---\n%s" % (line, text)
-        elif re.search(r"(?m)^runs\s*:.*$", head):
-            text = "---\n" + re.sub(r"(?m)^runs\s*:.*$", line, head, count=1) + text[4 + len(head):]
+        elif existing.search(head):
+            text = "---\n" + existing.sub(lambda _m: line, head, count=1) + text[4 + len(head):]
         else:
             text = "---\n%s\n%s" % (line, text[4:])
         prompt.write_text(text, encoding="utf-8")
     elif case.is_file():
         text = case.read_text(encoding="utf-8")
-        if re.search(r"(?m)^runs\s*:.*$", text):
-            text = re.sub(r"(?m)^runs\s*:.*$", line, text, count=1)
+        if existing.search(text):
+            text = existing.sub(lambda _m: line, text, count=1)
         else:
             text = text.rstrip("\n") + "\n" + line + "\n"
         case.write_text(text, encoding="utf-8")
 
 
+def set_runs(case_dir: Path, runs: int) -> None:
+    """Sets the case's ``runs:`` to ``runs`` (see ``_set_key``)."""
+    _set_key(case_dir, "runs", "runs: %d" % runs)
+
+
+def set_plugins(case_dir: Path, export_root: Path, names: Sequence[str]) -> None:
+    """Sets the case's ``plugins:`` to the export's root (the suite) and each staged collection
+    (``plugin-evals/_with/<name>``), each relative to the case. The key replaces the default, the nearest enclosing plugin,
+    so the suite is named first to stay loaded."""
+    folders = [export_root] + [export_root / CASES_ROOT / WITH_ROOT / name for name in names]
+    relative = [os.path.relpath(str(folder), str(case_dir)).replace(os.sep, "/") for folder in folders]
+    _set_key(case_dir, "plugins", "plugins: " + json.dumps(relative))
+
+
 # -- the stage cap ----------------------------------------------------------------------------------------------------
 
-def projection(cases: Sequence[Path], runs: int) -> float:
-    """The most the run can cost: ``runs`` times ``CASE_WORST_USD`` of each case's kind, its folder name up to the first
-    ``-``. Raises ``Refusal`` (``stage_cap_reached``) for a case of a kind with no worst cost, whose run cannot be shown
-    to fit the stage cap."""
+def _kind(case: Path) -> str:
+    return Path(case).name.split("-", 1)[0]
+
+
+def stage_units(lines: Sequence[Dict[str, Any]], stage: str) -> Dict[str, float]:
+    """Per case kind, the largest ``cost_usd / (len(cases) * runs)`` among the ``end`` lines of ``stage`` whose cases are all
+    of that kind (a case's kind is its name up to the first ``-``). Lines with an unknown or unreadable cost, no cases or no
+    runs are skipped."""
+    units: Dict[str, Decimal] = {}
+    for line in lines:
+        if line.get("event") != "end" or line.get("stage") != stage:
+            continue
+        names, runs = line.get("cases"), line.get("runs")
+        cost = None if line.get("cost_unknown") else _amount(line.get("cost_usd"))
+        if (cost is None or not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names)
+                or isinstance(runs, bool) or not isinstance(runs, int) or runs <= 0):
+            continue
+        kinds = {n.split("-", 1)[0] for n in names}
+        if len(kinds) != 1:
+            continue
+        unit = Decimal(repr(cost)) / (len(names) * runs)
+        kind = kinds.pop()
+        if kind not in units or unit > units[kind]:
+            units[kind] = unit
+    return {kind: float(unit) for kind, unit in units.items()}
+
+
+def projection(cases: Sequence[Path], runs: int, units: Mapping[str, float]) -> float:
+    """What the run is projected to cost: per case, ``runs`` times the larger of ``CASE_PROJECTION_USD`` for its kind and
+    ``units`` (the stage's measured unit, ``stage_units``) for it. An estimate, not a bound. Raises ``Refusal``
+    (``stage_cap_reached``) for a case of a kind with no projection, which cannot be shown to fit the stage cap."""
     total = Decimal(0)
     for case in cases:
-        name = Path(case).name
-        kind = name.split("-", 1)[0]
-        if kind not in CASE_WORST_USD:
-            raise Refusal("stage_cap_reached", "stage_cap_reached: %s is a case of kind %r, which has no worst cost in "
-                          "CASE_WORST_USD, so the run's projection cannot be made" % (name, kind))
-        total += runs * Decimal(repr(CASE_WORST_USD[kind]))
+        kind = _kind(case)
+        if kind not in CASE_PROJECTION_USD:
+            raise Refusal("stage_cap_reached", "stage_cap_reached: %s is a case of kind %r, which has no projection in "
+                          "CASE_PROJECTION_USD, so the run's projection cannot be made" % (Path(case).name, kind))
+        total += runs * max(Decimal(repr(CASE_PROJECTION_USD[kind])), Decimal(repr(units.get(kind, 0))))
     return float(total)
 
 
@@ -464,6 +537,111 @@ def stage(export_root: Path, skill: str) -> Dict[str, Any]:
             "manifest_written": written}
 
 
+class _NotStaged(Exception):
+    """Why an allow-listed file cannot be staged."""
+
+
+def _single_file_bytes(path: str) -> bytes:
+    """The bytes of ``path``, one regular file with one link, read without following a link; ``_NotStaged`` for anything
+    else: what a staged file holds reaches a model's context, so it must be the collection's own and nobody else's."""
+    if not stat.S_ISREG(os.lstat(path).st_mode):           # checked before opening: opening a device can have effects
+        raise _NotStaged("is not a regular file")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        opened = os.fstat(fd)                              # the file that is read, whatever the path names by now
+        if not stat.S_ISREG(opened.st_mode):
+            raise _NotStaged("is not a regular file")
+        if opened.st_nlink > 1:
+            raise _NotStaged("has more than one link")
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+
+
+def collection_digest(files: Mapping[str, bytes]) -> str:
+    """SHA-256 over, for each staged file in sorted path order, its path, a NUL byte, the SHA-256 hex digest of its bytes
+    and a newline."""
+    total = hashlib.sha256()
+    for rel in sorted(files):
+        total.update(rel.encode("utf-8") + b"\0" + hashlib.sha256(files[rel]).hexdigest().encode("ascii") + b"\n")
+    return total.hexdigest()
+
+
+def read_collection(given: str) -> Dict[str, Any]:
+    """The skill text of a collection given to ``--with-plugin``, read once, before anything is exported: ``name`` (the
+    folder's name up to any ``@``), ``source`` (its path from the repository root), ``files`` (``{relative path: bytes}``
+    of each regular file matching ``STAGED_SKILL_TEXT``) and ``sha256`` (``collection_digest``). ``SystemExit(2)``, with
+    the reason, unless every rule holds: the folder lies strictly under the repository's ``.superpowers/collisions/``; no
+    component of its path is a symbolic link (its absolute and resolved paths are the same); nothing inside it is a
+    symbolic link, staged or not; it can be listed and read; each file matching ``STAGED_SKILL_TEXT`` is a regular file with
+    one link; it holds a ``skills/*/SKILL.md``; and its name is a plugin name other than the suite's, letter case aside.
+    Downloaded content is data: no file of it is run, and only skill text is copied."""
+    def refused(reason: str) -> SystemExit:
+        return usage_error("--with-plugin %s: %s" % (given, reason))
+
+    absolute, real = os.path.abspath(given), os.path.realpath(given)
+    if unicodedata.normalize("NFC", absolute) != unicodedata.normalize("NFC", real):
+        raise refused("a symbolic link in its path; a collection is staged only from a path with no link in it")
+    if not _inside(Path(real), REPO.joinpath(*COLLISIONS)):
+        raise refused("the folder must lie strictly under the repository's %s/" % "/".join(COLLISIONS))
+    if not os.path.isdir(real):
+        raise refused("is not a folder")
+    name = os.path.basename(real).split("@", 1)[0]
+    if not PLUGIN_NAME_RULE.match(name) or ".." in name:
+        raise refused("its staged name %r (the folder's name up to any '@') is not a plugin name: letters, digits, '.', "
+                      "'_' or '-', starting with a letter or digit" % name)
+    if name.casefold() == PLUGIN_NAME.casefold():
+        raise refused("its staged name is the suite's own plugin name")
+    unlisted: List[str] = []
+    files: Dict[str, bytes] = {}
+    try:
+        for base, dirs, names in os.walk(real, onerror=lambda exc: unlisted.append(str(exc.filename)), followlinks=False):
+            for entry in sorted(dirs + names):
+                rel = os.path.relpath(os.path.join(base, entry), real).replace(os.sep, "/")
+                if os.path.islink(os.path.join(base, entry)):
+                    raise refused("%s inside it is a symbolic link; a collection is staged only when it holds none" % rel)
+                if entry in names and STAGED_SKILL_TEXT.match(rel):
+                    try:
+                        files[rel] = _single_file_bytes(os.path.join(base, entry))
+                    except _NotStaged as exc:
+                        raise refused("%s inside it %s; a collection is staged only when each of its skill files is one "
+                                      "regular file with one link" % (rel, exc))
+    except OSError as exc:
+        raise refused("cannot be read (%s)" % type(exc).__name__)
+    if unlisted:
+        raise refused("a folder inside it cannot be listed")
+    if not any(rel.endswith("/SKILL.md") for rel in files):
+        raise refused("it holds no skills/*/SKILL.md that is a regular file")
+    repo = unicodedata.normalize("NFC", str(REPO)).rstrip(os.sep)
+    source = unicodedata.normalize("NFC", real)[len(repo) + 1:].replace(os.sep, "/")
+    return {"name": name, "source": source, "files": files, "sha256": collection_digest(files)}
+
+
+def stage_with(export_root: Path, collections: Sequence[Mapping[str, Any]]) -> None:
+    """Writes each collection's staged files to ``plugin-evals/_with/<name>/`` of the export, beside the cases and outside
+    the suite's ``skills/``, with a generated ``.claude-plugin/plugin.json`` that names it. Only the export (scratch) is
+    written."""
+    for item in collections:
+        base = export_root / CASES_ROOT / WITH_ROOT / item["name"]
+        for rel, data in sorted(item["files"].items()):
+            target = base / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        manifest = base / ".claude-plugin" / "plugin.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"name": item["name"]}) + "\n", encoding="utf-8")
+
+
+def with_record(collections: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """What the end line records of each staged collection: its name, source, file count and digest."""
+    return [{"name": c["name"], "source": c["source"], "files": len(c["files"]), "sha256": c["sha256"]} for c in collections]
+
+
 # -- the CLI ----------------------------------------------------------------------------------------------------------
 
 def clean_env(home: Path, config_dir: Path, key: Optional[str] = None) -> Dict[str, str]:
@@ -530,11 +708,13 @@ def read_result(path: Path) -> Optional[Dict[str, Any]]:
 
 
 def verdicts(doc: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """Per case: each run's grader results and verdict, and the result's shape problems. A run is ``skipped`` when the
-    CLI skipped its paid graders, ``pass`` when it has graders and every one passed, and ``fail`` otherwise.
-    ``casesPassed`` and the CLI's own run ``passed`` are not used. A ``cases``, ``arms``, ``with``, run, ``graders`` or
-    ``skippedPaidGraders`` value of an unexpected JSON type is left out and named in the shape problems, which the run
-    records as a failure; this never raises on a parsed JSON document."""
+    """Per case: each run's grader results and verdict, and the result's shape problems. A grader whose name starts with
+    ``OBSERVE_PREFIX`` is an observation: it is left out of the verdict, and the run's ``observed`` maps its name to
+    whether it passed; the case's ``observed`` maps each such name to the number of its runs in which it passed. A run is
+    ``skipped`` when the CLI skipped its paid graders, ``pass`` when it has graders other than observations and every one
+    of those passed, and ``fail`` otherwise. ``casesPassed`` and the CLI's own run ``passed`` are not used. A ``cases``,
+    ``arms``, ``with``, run, ``graders`` or ``skippedPaidGraders`` value of an unexpected JSON type is left out and named
+    in the shape problems, which the run records as a failure; this never raises on a parsed JSON document."""
     shown: List[Dict[str, Any]] = []
     odd: List[str] = []
     cases = doc.get("cases")
@@ -566,20 +746,30 @@ def verdicts(doc: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
             skipped = run.get("skippedPaidGraders")
             if not (skipped is None or isinstance(skipped, bool)):
                 odd.append(where + ".skippedPaidGraders is not a boolean")
+            observed: Dict[str, bool] = {}
+            deciding = []
+            for grader in graders:
+                name = grader.get("name")
+                if isinstance(name, str) and name.startswith(OBSERVE_PREFIX):
+                    observed[name] = grader.get("passed") is True
+                else:
+                    deciding.append(grader)
             if skipped is True:
                 verdict = "skipped"                 # a skipped grader is not a passed grader
-            elif graders and all(g.get("passed") is True for g in graders):
+            elif deciding and all(g.get("passed") is True for g in deciding):
                 verdict = "pass"
             else:
                 verdict = "fail"
             runs.append({"verdict": verdict, "passed": verdict == "pass", "error": run.get("error"),
                          "cost_usd": run.get("costUsd"), "judge_cost_usd": run.get("judgeCostUsd"),
                          "duration_seconds": run.get("durationSeconds"), "turns": run.get("turns"),
-                         "skipped_paid_graders": skipped, "graders": graders})
+                         "skipped_paid_graders": skipped, "observed": observed, "graders": graders})
+        names = sorted({name for r in runs for name in r["observed"]})
         shown.append({"name": case.get("name"), "runs_per_case": case.get("runsPerCase"), "runs": runs,
                       "passes": sum(1 for r in runs if r["verdict"] == "pass"),
                       "fails": sum(1 for r in runs if r["verdict"] == "fail"),
-                      "skipped": sum(1 for r in runs if r["verdict"] == "skipped")})
+                      "skipped": sum(1 for r in runs if r["verdict"] == "skipped"),
+                      "observed": {name: sum(1 for r in runs if r["observed"].get(name)) for name in names}})
     return shown, odd
 
 
@@ -725,6 +915,7 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     p.add_argument("--stage-cap-usd", required=True, type=float)
     p.add_argument("--out", required=True)
     p.add_argument("--commit", default="HEAD")
+    p.add_argument("--with-plugin", action="append", default=[], metavar="DIR")
     args = p.parse_args(list(argv))
     if not SKILL_NAME.match(args.skill):
         raise usage_error("--skill must be a skill directory name")
@@ -747,6 +938,10 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     if not _inside(out, allowed) or _inside(out, skills, or_equal=True):
         raise usage_error("--out must resolve to a directory under %s, never under %s" % (allowed, skills))
     args.out = str(out)
+    args.collections = [read_collection(given) for given in args.with_plugin]   # each read once, before any export
+    taken = [c["name"].casefold() for c in args.collections]         # letter case alone does not tell two folders apart
+    for name in sorted({n for n in taken if taken.count(n) > 1}):
+        raise usage_error("--with-plugin: two folders share the staged plugin name %r, letter case aside" % name)
     return args
 
 
@@ -775,6 +970,8 @@ def _main(argv: Sequence[str], exposed: Callable[[], bool]) -> int:
     if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:   # a hang-up set to be ignored (nohup) stays ignored
         signal.signal(signal.SIGHUP, _on_signal)
     args = parse(argv)
+    if in_quiet_window():
+        return refuse(QUIET_MESSAGE, "quiet_window")
     if exposed():
         return refuse("key_reachable_by_read_tools: this host can show a process's environment as a file (a "
                       "procfs-class filesystem), and claude plugin eval gives its runs the key through the "
@@ -805,33 +1002,39 @@ def _main(argv: Sequence[str], exposed: Callable[[], bool]) -> int:
             selected = check_cases(staged["cases"], args.case)
             if not selected:
                 raise usage_error("no case of %s matches --case %s" % (args.skill, args.case))
-            projected = projection(selected, args.runs)
+            projection(selected, args.runs, {})       # a kind with no projection refuses before anything is spent
         except Refused as exc:
             return refuse(str(exc), getattr(exc, "kind", None), key)
+        stage_with(export_root, args.collections)
         for case in check_cases(staged["cases"], None):
             set_runs(case, args.runs)
+            if args.collections:
+                set_plugins(case, export_root, [c["name"] for c in args.collections])
         missing = missing_flags(exe, tmp / "probe-home", tmp / "probe-config")
         if missing:
             return refuse("the installed claude CLI's plugin eval does not list %s; refusing to run without them"
                           % ", ".join(missing), None, key)
-        return _run(args, key, exe, tmp, export_root, sha, staged, [c.name for c in selected], out, projected)
+        return _run(args, key, exe, tmp, export_root, sha, staged, [c.name for c in selected], out, selected)
     finally:
         shutil.rmtree(str(tmp), ignore_errors=True)
 
 
 def _run(args: argparse.Namespace, key: str, exe: str, tmp: Path, export_root: Path, sha: str, staged: Dict[str, Any],
-         cases: List[str], out: Path, projected: float) -> int:
+         cases: List[str], out: Path, selected: Sequence[Path]) -> int:
     ledger = Ledger(Path(args.ledger))
     run_id = uuid.uuid4().hex[:12]
     case_id = "plugin-eval:" + args.skill
     try:
         with ledger.locked():
+            if in_quiet_window():
+                return refuse(QUIET_MESSAGE, "quiet_window")
             records = ledger.read()
+            projected = projection(selected, args.runs, stage_units(records, args.stage))
             stage_left = check_stage(records, args.stage, projected, args.stage_cap_usd)
             cap = run_cap(min(check_budget(records, args.budget_usd), stage_left))
             command = build_command(exe, export_root, args.skill, args, cap)
             start = {"event": "start", "run_id": run_id, "timestamp": now_utc(), "case_id": case_id,
-                     "config": "plugin-eval", "model": args.model}
+                     "config": "plugin-eval", "model": args.model, "stage": args.stage}
             append_bytes(ledger.path, json_bytes(start, key))
     except Refused as exc:
         return refuse(str(exc), getattr(exc, "kind", None), key)
@@ -863,7 +1066,7 @@ def _run(args: argparse.Namespace, key: str, exe: str, tmp: Path, export_root: P
     summary = {"run_id": run_id, "status": status, "stage": args.stage, "cost_usd": cost, "cost_unknown": cost is None,
                "out": str(out), "redacted_files": scan["redacted"], "unscanned": scan["unscanned"],
                "cases": [{"name": c["name"], "runs": len(c["runs"]), "passes": c["passes"], "fails": c["fails"],
-                          "skipped": c["skipped"]} for c in shown]}
+                          "skipped": c["skipped"], "observed": c["observed"]} for c in shown]}
     write_out(json_bytes(summary, key), key)
     if pending is not None and not isinstance(pending, KeyboardInterrupt):
         raise pending
@@ -917,6 +1120,7 @@ def _end_record(args: argparse.Namespace, tmp: Path, sha: str, staged: Dict[str,
               "swept_pids": len(outcome["swept"]), "sweeper_blind": outcome["sweeper_blind"],
               "staging": {"eval_dir": staged["eval_dir"], "evals_removed": staged["evals_removed"],
                           "manifest_written": staged["manifest_written"]},
+              "with_plugins": with_record(getattr(args, "collections", [])),
               "command": [a.replace(str(tmp), "<tmp>") for a in command[1:]]}
     return status, shown, cost, record
 
@@ -938,7 +1142,8 @@ def _record(args: argparse.Namespace, key: str, tmp: Path, sha: str, staged: Dic
                            "config": "plugin-eval", "model": args.model, "engine": "claude plugin eval",
                            "skill": args.skill, "stage": args.stage, "cases": cases, "runs": args.runs, "commit": sha,
                            "exit_code": outcome.get("exit_code"), "cost_usd": None, "cost_unknown": True,
-                           "status": status, "record_error": type(exc).__name__}, key)
+                           "status": status, "with_plugins": with_record(getattr(args, "collections", [])),
+                           "record_error": type(exc).__name__}, key)
     try:                                       # first the ledger line, before anything that can fail
         append_bytes(ledger.path, line)
     except OSError as exc:

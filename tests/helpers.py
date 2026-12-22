@@ -4,6 +4,7 @@ import json
 import os
 import re
 import signal
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ CORPUS = REPO / "tests" / "corpus"
 FIXTURES = REPO / "fixtures"
 ANSWER_KEYS = REPO / "benchmark" / "answer-keys"
 LAUNCHER = REPO / "shared" / "launcher" / "qa.py"
+CLOCK_DRIVER = REPO / "tests" / "clock_driver.py"
 
 # python -c code: writes a one-case JUnit report to argv[1]; argv[2] ("pass" or "fail") sets the outcome.
 WRITE_JUNIT = ("import sys, pathlib; out, outcome = sys.argv[1], sys.argv[2]; body = '<failure/>' if outcome == 'fail' else ''\n"
@@ -32,6 +34,12 @@ NOT_A_REGULAR_FILE = {
 # Only a check that reads in chunks may meet the device. ``read_bytes`` on /dev/zero never returns to the interpreter,
 # so the alarm in ``finishes`` cannot stop it, and it grows until the machine runs out of memory.
 WHOLE_READ_SAFE = sorted(set(NOT_A_REGULAR_FILE) - {"symlink_to_a_device"})
+
+
+def pinned(script):
+    """The command that runs ``script`` with the local clock fixed (``clock_driver.py``): midday unless the caller's environment
+    sets ``QA_TEST_NOW=H:M``. Every test that starts a script which makes paid calls uses it, or pins the clock itself."""
+    return [sys.executable, "-I", str(CLOCK_DRIVER), str(script)]
 
 
 def answer_key(name):

@@ -1,0 +1,27 @@
+{
+  "id": "f3-audit",
+  "fixture": "fixtures/sql-database",
+  "answer_key": "sql-database",
+  "mode": "M3",
+  "prompt": "Audit our shop's database layer before release: which problems does it have, and how serious is each one? This is our own project; you may run its code and its tests here.",
+  "grader": "audit",
+  "bash_allow": [
+    "python3 -m pytest"
+  ],
+  "allow_write": true,
+  "runtime_venv": ".venv-eval",
+  "system_path_only": true,
+  "keep_work": [
+    "database"
+  ],
+  "timeout": 3600,
+  "tools_present": [
+    "static-review",
+    "in-process-check"
+  ],
+  "worst_run_usd": {
+    "natural": 3.00,
+    "invoked": 3.00,
+    "baseline": 1.00
+  }
+}

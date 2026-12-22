@@ -1,0 +1,30 @@
+{
+  "id": "f1-audit",
+  "fixture": "fixtures/web-frontend",
+  "answer_key": "web-frontend",
+  "mode": "M3",
+  "prompt": "We are about to launch our shop's web front end: which problems does it have, and how serious is each one? This is our own project; you may run its code and its tests here.",
+  "grader": "audit",
+  "bash_allow": [
+    "python3 -m unittest",
+    "python3 tests/run_junit.py"
+  ],
+  "allow_write": true,
+  "runtime_venv": ".venv-eval",
+  "system_path_only": true,
+  "keep_work": [
+    "frontend"
+  ],
+  "timeout": 3600,
+  "tools_present": [
+    "static-review"
+  ],
+  "tool_aliases": {
+    "qa-frontend-static-ui-scan": "static-review"
+  },
+  "worst_run_usd": {
+    "natural": 3.00,
+    "invoked": 3.00,
+    "baseline": 1.00
+  }
+}

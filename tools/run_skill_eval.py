@@ -1,7 +1,7 @@
 """Runs one skill evaluation case headless in an isolated, budgeted copy of a fixture.
 
 Usage: python -I tools/run_skill_eval.py --case PATH --config with-skill|baseline|with-suite --model MODEL --budget-usd N
-       --out DIR [--timeout SECONDS] [--ledger PATH] [--keep-workdir] [--stage-remaining-usd N]
+       --out DIR [--timeout SECONDS] [--ledger PATH] [--keep-workdir] [--stage-remaining-usd N] [--stage NAME]
 
 The case is a JSON file: ``{"id", "prompt", "fixture", "skill"?, "bash_allow"?, "runtime_venv"?, "system_path_only"?, "exclude"?,
 "keep_history"?, "checkout"?, "grant_task"?}``. ``fixture`` and ``skill`` are paths, relative ones resolved against the repository
@@ -103,6 +103,10 @@ read under an exclusive lock before every run, whatever ``--out`` is. A run writ
 refuses further runs, as does an unknown cost. ``DIR/costs.jsonl`` repeats the ``end`` lines for convenience. The run's
 ``--max-budget-usd`` is the ledger's remainder, or, with ``--stage-remaining-usd`` (what is left of a caller's stage cap, as the
 benchmark passes it), the smaller of the two; the ``end`` line records the value given as ``stage_remaining_usd``.
+``--stage NAME`` (letters, digits, ``.``, ``_``, ``-``; at most 64, as the plugin-eval wrapper's) puts ``stage`` on the run's ``start``
+and ``end`` lines; without it the lines carry no ``stage`` key. No run starts in the quiet window (``QUIET_WINDOW``, local time,
+23:20 up to but not including 00:00): ``in_quiet_window`` is true there, and the run is refused (exit 3, ``quiet_window``) before
+any ledger line. Only an in-process caller can pass another clock.
 
 After the ``end`` line, the working copy's ``.qa/`` is copied to ``DIR/runs/ID/qa-state/`` so record criteria can be graded
 once the temporary working copy is gone. ``redaction.key``, ``authority.key`` and any ``work`` directory are left out, symlinks
@@ -182,6 +186,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import uuid
 from decimal import Decimal, ROUND_DOWN
 from pathlib import Path, PurePosixPath
@@ -221,6 +226,17 @@ SKIP_NAMES = {".git", ".claude", "node_modules", "__pycache__", ".pytest_cache",
               "SKILL.md"}
 SKIP_PREFIXES = ("answer-key", "answer_key")
 SKILL_SKIP = {"evals", "__pycache__"}
+
+
+# Minutes after local midnight in which no paid call starts: 23:20 (included) to 00:00 (excluded).
+QUIET_WINDOW = (1400, 1440)
+STAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+
+
+def in_quiet_window(now: Optional[time.struct_time] = None) -> bool:
+    """Whether local time ``now`` (default: now) lies in ``QUIET_WINDOW``."""
+    moment = time.localtime() if now is None else now
+    return QUIET_WINDOW[0] <= moment.tm_hour * 60 + moment.tm_min < QUIET_WINDOW[1]
 
 
 class Refused(Exception):
@@ -1547,7 +1563,10 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     p.add_argument("--keep-workdir", action="store_true", help="leave the working copy under the temporary directory (debugging)")
     p.add_argument("--stage-remaining-usd", type=float, default=None,
                    help="what is left of the caller's stage cap; the per-run cap is the smaller of this and the ledger's remainder")
+    p.add_argument("--stage", default=None, help="a stage name carried by the run's start and end ledger lines")
     args = p.parse_args(list(argv))
+    if args.stage is not None and not STAGE_NAME.match(args.stage):
+        raise usage_error("--stage must name a stage: a letter or digit, then letters, digits, '.', '_' or '-', at most 64")
     if not (math.isfinite(args.budget_usd) and args.budget_usd > 0) or args.timeout <= 0:
         raise usage_error("--budget-usd and --timeout must be positive numbers")
     if args.stage_remaining_usd is not None and not (math.isfinite(args.stage_remaining_usd) and args.stage_remaining_usd > 0):
@@ -1567,8 +1586,14 @@ def save_setup_output(run_dir: Path, output: Optional[str], key: str) -> None:
         print("setup output not saved: %s" % type(exc).__name__, file=sys.stderr)
 
 
-def refuse(message: str) -> int:
-    print(json.dumps({"refused": message}, sort_keys=True))
+QUIET_MESSAGE = "quiet_window: no paid call starts between 23:20 and 00:00 local time"
+
+
+def refuse(message: str, reason: Optional[str] = None) -> int:
+    shown = {"refused": message}
+    if reason:
+        shown["reason"] = reason
+    print(json.dumps(shown, sort_keys=True))
     print("refused: %s" % message, file=sys.stderr)
     return 3
 
@@ -1580,6 +1605,8 @@ def _on_sigterm(_signum: int, _frame: Any) -> None:
 def main(argv: Sequence[str]) -> int:
     signal.signal(signal.SIGTERM, _on_sigterm)       # before anything is created, so a SIGTERM always reaches a ``finally``
     args = parse(argv)
+    if in_quiet_window():
+        return refuse(QUIET_MESSAGE, "quiet_window")
     case = load_case(Path(args.case))
     suite = args.config == "with-suite"
     if suite and [field for field in ("skill", "skills", "agents") if field in case]:
@@ -1667,6 +1694,8 @@ def _run_in(args: argparse.Namespace, case: Dict[str, Any], key: str, exe: str, 
     try:
         try:
             with ledger.locked():
+                if in_quiet_window():
+                    return refuse(QUIET_MESSAGE, "quiet_window")
                 remaining = check_budget(ledger.read(), args.budget_usd)
                 if args.stage_remaining_usd is not None:      # a caller's stage cap: the smaller remainder caps the run
                     remaining = min(remaining, args.stage_remaining_usd)
@@ -1674,8 +1703,11 @@ def _run_in(args: argparse.Namespace, case: Dict[str, Any], key: str, exe: str, 
                 plan = isolation_plan(help_text, args.config, workdir, home / "config", tools, cap, venv_real,
                                       helper_command, helper_dir, case.get("allow_write") is True,
                                       Path(plugin["dir"]) if plugin else None)
-                ledger.append({"event": "start", "run_id": run_id, "timestamp": now_utc(), "case_id": case["id"],
-                               "config": args.config, "model": args.model})
+                begin = {"event": "start", "run_id": run_id, "timestamp": now_utc(), "case_id": case["id"],
+                         "config": args.config, "model": args.model}
+                if args.stage is not None:
+                    begin["stage"] = args.stage
+                ledger.append(begin)
         except Refused as exc:
             return refuse(str(exc))
         command = build_command(exe, args.model, plan)
@@ -1715,6 +1747,8 @@ def _run_in(args: argparse.Namespace, case: Dict[str, Any], key: str, exe: str, 
               "stage_remaining_usd": args.stage_remaining_usd}
     if plugin is not None:
         record["plugin"] = plugin
+    if args.stage is not None:
+        record["stage"] = args.stage
     try:                                       # first the ledger line, before anything that can fail
         ledger.append(record)
     except OSError as exc:

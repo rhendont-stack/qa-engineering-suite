@@ -5,12 +5,24 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List
 
 import pytest
 
 from helpers import FIXTURES, KERNEL, LAUNCHER, REPO, fake_engine  # noqa: F401 (a fixture, registered by being imported here)
+
+
+@pytest.fixture(autouse=True)
+def midday():
+    """The local clock every in-process caller reads is fixed at midday, so no test depends on whether the suite runs inside
+    the quiet window (``run_skill_eval.in_quiet_window``); a test of the window sets its own. A script started in a process
+    of its own gets its clock from ``helpers.pinned``."""
+    real = time.localtime
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(time, "localtime", lambda *a: real(*a) if a else time.struct_time((2026, 1, 1, 12, 0, 0, 3, 1, 0)))
+        yield
 
 
 class FrozenNow:

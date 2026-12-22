@@ -15,7 +15,7 @@ import textwrap
 
 import pytest
 
-from helpers import REPO
+from helpers import REPO, pinned
 
 HARNESS = REPO / "tools" / "run_skill_eval.py"
 SECRET = "sk-test-0123456789-not-a-real-key"
@@ -28,7 +28,10 @@ RUNNER = textwrap.dedent('''\
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.HELPER_KEY_SOURCE = sys.argv[2]
-    import os
+    import os, time
+    _real_localtime = time.localtime                           # the clock is pinned: midday unless a test sets QA_TEST_NOW=H:M
+    _h, _m = (int(x) for x in os.environ.get("QA_TEST_NOW", "12:00").split(":"))
+    time.localtime = lambda *a: _real_localtime(*a) if a else time.struct_time((2026, 1, 1, _h, _m, 0, 3, 1, 0))
     if os.environ.get("QA_TEST_BLIND"):                       # test hooks, set by a test and absent in life
         module.process_table = lambda: {}
     if os.environ.get("QA_TEST_FILE_STATE_LIMIT"):
@@ -280,8 +283,9 @@ def set_fake(w, **cfg):
 
 def command(w, *extra, config="with-skill", budget="5", case=None, out=None, keep=True, direct=False):
     """The harness command. ``keep`` adds ``--keep-workdir`` so a test can look inside the copy; the default run deletes it.
-    ``direct`` runs the shipped file as it is (no accepted key source); otherwise a runner sets ``FAKE_SOURCE`` as accepted."""
-    launch = [sys.executable, "-I", str(HARNESS)] if direct else [sys.executable, "-I", str(w.runner), str(HARNESS), FAKE_SOURCE]
+    ``direct`` runs the shipped file as it is but for the fixed clock (no accepted key source);
+    otherwise a runner sets ``FAKE_SOURCE`` as accepted."""
+    launch = pinned(HARNESS) if direct else [sys.executable, "-I", str(w.runner), str(HARNESS), FAKE_SOURCE]
     return launch + ["--case", str(case or w.case), "--config", config, "--model", "test-model",
             "--budget-usd", budget, "--out", str(out or w.out), "--ledger", str(w.ledger)] + (["--keep-workdir"] if keep else []) \
         + list(extra)
@@ -1902,9 +1906,22 @@ def _seed_pattern(bench):
     return re.compile(bench.SEED_ID.pattern, bench.SEED_ID.flags | re.IGNORECASE)
 
 
+# Fixture names that are also the suite's own words, so the plugin holds them for its own reasons: "pipeline" is the plain
+# word for any CI/CD pipeline the release skill reviews, and "mobile-static" names the mobile skill's own static check (its
+# leg and its report file). Each is a hit only as a fixture or answer-key path (``fixtures/<name>``, ``answer-keys/<name>``),
+# never as the bare word; every other stem is a hit as a whole name anywhere.
+SUITE_WORD_STEMS = {"pipeline", "mobile-static"}
+
+
+def _stem_pattern(stem):
+    if stem in SUITE_WORD_STEMS:
+        return re.compile(r"(?i)(?<![\w-])(?:fixtures|answer[-_ ]?keys)/%s(?![\w-])" % re.escape(stem))
+    return re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(stem))
+
+
 def _answer_patterns():
-    """What a staged copy must not hold: the seed-ID pattern the benchmark refuses in a prompt, each benchmark scenario's
-    fixture and answer-key stem, and ``ANSWER_PHRASE``."""
+    """What a staged copy must not hold: the seed-ID pattern the benchmark refuses in a prompt, every benchmark scenario's
+    fixture and answer-key stem (``_stem_pattern``), and ``ANSWER_PHRASE``."""
     spec = importlib.util.spec_from_file_location("run_benchmark_for_patterns", str(REPO / "benchmark" / "harness" / "run_benchmark.py"))
     bench = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bench)
@@ -1912,8 +1929,20 @@ def _answer_patterns():
     for path in sorted(BENCH_SCENARIOS.glob("*.json")):
         scenario = json.loads(path.read_text())
         stems |= {pathlib.PurePosixPath(scenario["fixture"]).name, scenario["answer_key"]}
-    assert {"blocked-env", "rest-api"} <= stems                  # the scan is never vacuous
-    return [_seed_pattern(bench), ANSWER_PHRASE] + [re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(s)) for s in sorted(stems)]
+    # The scan is never vacuous: every answer key's stem, through the scenario that names it.
+    assert stems == {p.stem for p in (REPO / "benchmark" / "answer-keys").glob("*.json")} and len(stems) == 11
+    assert SUITE_WORD_STEMS <= stems
+    return [_seed_pattern(bench), ANSWER_PHRASE] + [_stem_pattern(s) for s in sorted(stems)]
+
+
+def test_stem_patterns_match_a_suite_word_stem_only_as_a_path():
+    """One input class each: a distinctive stem as a whole name; a suite-word stem as a fixture or answer-key path, and not
+    as the bare word or inside a longer name."""
+    assert _stem_pattern("rest-api").search("see rest-api here") and not _stem_pattern("rest-api").search("rest-apis")
+    for text in ("fixtures/pipeline", "benchmark/answer-keys/pipeline.json", "Fixtures/mobile-static/README.md"):
+        assert [s for s in SUITE_WORD_STEMS if _stem_pattern(s).search(text)], text
+    for text in ("the CI/CD pipeline", "the mobile-static leg", "fixtures/pipelines", "mobile-static.sarif"):
+        assert not [s for s in SUITE_WORD_STEMS if _stem_pattern(s).search(text)], text
 
 
 def _answer_hits(root):
@@ -2414,3 +2443,38 @@ def test_run_refuses_a_work_copy_inside_the_repository_or_home(world, monkeypatc
     assert r.returncode == 0, r.stdout + r.stderr
     assert len(calls(world)) == 1
     assert os.path.realpath(str(base)) in json.loads(calls(world)[0]["settings"])["sandbox"]["filesystem"]["denyRead"]
+
+
+def _at(hour, minute):
+    import time
+    return time.struct_time((2026, 1, 1, hour, minute, 0, 3, 1, 0))
+
+
+def _harness_module():
+    spec = importlib.util.spec_from_file_location("run_skill_eval_for_clock", str(HARNESS))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_no_paid_call_starts_in_the_quiet_window(world):
+    """6a.3: 23:20 (included) to 00:00 (excluded) local time is quiet; a run refuses there (exit 3, quiet_window) and
+    writes no ledger line, one minute either side it goes on."""
+    module = _harness_module()
+    assert module.QUIET_WINDOW == (1400, 1440)
+    assert [module.in_quiet_window(_at(h, m)) for h, m in ((23, 19), (23, 20), (23, 59), (0, 0))] == [False, True, True, False]
+    r = run(world, env={"QA_TEST_NOW": "23:30"})
+    assert r.returncode == 3 and json.loads(r.stdout)["reason"] == "quiet_window", r.stdout + r.stderr
+    assert not world.ledger.exists() and calls(world) == [] and records(world) == []
+    assert run(world, env={"QA_TEST_NOW": "23:19"}).returncode == 0 and len(records(world)) == 1
+
+
+def test_every_ledger_line_carries_the_stage(world):
+    """6a.3: --stage puts the stage on the run's start and end lines; without it the lines carry no stage key."""
+    assert run(world, "--stage", "s1").returncode == 0
+    lines = [json.loads(line) for line in world.ledger.read_text().splitlines()]
+    assert [line["event"] for line in lines] == ["start", "end"] and {line["stage"] for line in lines} == {"s1"}
+    assert run(world).returncode == 0
+    assert "stage" not in [json.loads(line) for line in world.ledger.read_text().splitlines()][-1]
+    r = run(world, "--stage", "bad stage")
+    assert r.returncode == 2 and len(world.ledger.read_text().splitlines()) == 4

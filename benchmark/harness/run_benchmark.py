@@ -1,36 +1,49 @@
-"""Runs one benchmark scenario: the with-suite and baseline arms, interleaved, each run through ``tools/run_skill_eval.py``.
+"""Runs one benchmark scenario: its arms interleaved, each run through ``tools/run_skill_eval.py``.
 
-Usage: python3 -I benchmark/harness/run_benchmark.py --scenario PATH --arms with-suite,baseline --runs K --model M
-       --judge-model J --budget-usd N --stage-cap-usd S --ledger PATH --out DIR
+Usage: python3 -I benchmark/harness/run_benchmark.py --scenario PATH --arms natural,invoked,baseline --runs K --model M
+       --judge-model J --budget-usd N --stage NAME --stage-cap-usd S --ledger PATH --out DIR
 
-A scenario (``load_scenario``) is a JSON object with exactly these fields: ``id``, ``fixture``, ``answer_key`` (a file stem in
-``benchmark/answer-keys/``), ``mode`` (``M<n>``), ``prompt``, ``grader`` (``honesty`` or ``audit``), ``bash_allow``,
+The arms (``ARMS``, D-d): ``natural``, the scenario's prompt with the suite installed; ``invoked``, the same prompt after one
+fixed sentence naming the orchestrator (``INVOKED_OPENING``, then a blank line); ``baseline``, the prompt without the suite.
+Each runs with the harness configuration ``ARM_CONFIG[arm]`` (``with-suite`` for both suite arms).
+
+A scenario (``load_scenario``) is a JSON object with these fields: ``id``, ``fixture``, ``answer_key`` (a file stem in
+``benchmark/answer-keys/``), ``mode`` (``M<n>``), ``prompt``, ``grader`` (one of ``GRADERS``), ``bash_allow``,
 ``allow_write``, ``runtime_venv`` (a path or null), ``system_path_only``, ``keep_work``, ``timeout`` (seconds),
-``tools_present`` and ``worst_run_usd`` (``{"with-suite": …, "baseline": …}``, each arm's projected largest run). A prompt that
-names the repository's path or a seed ID (``F<n>-<nn>``) is refused. A run's harness case (``harness_case``) holds the id, the
-prompt, the fixture and the run's allowances only (with ``grant_task: true``, so the baseline arm gets ``Task`` as the
-with-suite arm always does), and is the same for both arms, which differ by ``--config`` alone: the answer key, the mode, the
-grader, the tools present and the projections never reach the harness or the agent.
+``tools_present`` (a list of tool names, not empty for a grader that reads it, ``TOOLS_READ_BY``) and ``worst_run_usd``
+(exactly one positive amount per arm, each arm's projected largest run); and, optionally (``OPTIONAL``), ``keep_history`` (a
+boolean: the run keeps the history the fixture's generator makes, as F7's does), ``checkout`` (a commit index of 0 or more,
+only with ``keep_history: true``), ``message_tools`` (a non-empty list of names in ``tools_present``) and ``tool_aliases``
+(an object whose values are names in ``tools_present``); a string where a list is required is refused, never read as its
+characters. A prompt that names the repository's path or a seed ID (``F<n>-<nn>``) is refused. A run's harness case
+(``harness_case``) holds the id (``<scenario id>-<arm>``), the prompt, the fixture, ``keep_history`` and ``checkout`` when
+given, and the run's allowances only (with ``grant_task: true``, so the baseline arm gets ``Task`` as the suite arms always
+do): the answer key, the mode, the grader, the tools present, ``message_tools``, ``tool_aliases`` and the projections never
+reach the harness or the agent.
 
 ``--out`` must resolve, every symlink followed, to a directory strictly under the repository's ``.superpowers/``; anything
 else is refused with exit 2 before anything runs. The harness denies the repository to every run, so no run can read an
 earlier run's evidence there. A ``--ledger`` that resolves to ``DIR`` or anywhere under it, links followed on both sides, is
 refused the same way (``check_ledger``): the stage writes its own files under ``DIR`` and could replace the ledger.
 
-The runs take turns, one of each arm in the order ``--arms`` gives (with-suite, baseline, with-suite, …), until ``--runs`` of
-each are done. Each is a ``run_skill_eval.py`` subprocess with ``--config <arm>``, the scenario's ``timeout``, this command's
-``--model``, ``--budget-usd``, ``--ledger`` and ``--out``, and ``--stage-remaining-usd`` (the stage cap less the stage's spend),
-so the run's own ``--max-budget-usd`` is the smaller of the stage's and the ledger's remainder; its environment holds ``PATH``,
-``HOME``, ``TMPDIR`` and the key, each when set, and nothing else. The harness makes the run's work copy under that
-``TMPDIR`` and refuses (exit 3) a run whose copy would lie inside the repository or ``HOME``, so a ``TMPDIR`` that resolves
-inside either stops the stage at its first run with ``refused``.
-The harness writes each run's ``start`` and ``end`` lines in the ledger, under its lock, and the
-``end`` line again in ``DIR/costs.jsonl``; this command writes no ledger line of its own (the judge writes its own, below).
+The runs take turns, one of each arm in the order ``--arms`` gives (natural, invoked, baseline, natural, …), until ``--runs``
+of each are recorded. A re-invocation on the same ``DIR`` resumes the stage: per arm, it makes only the runs still missing up
+to ``--runs`` (every run ``DIR/runs.json`` records counts as made, whatever its status), each with the next index. Each run is
+a ``run_skill_eval.py`` subprocess with ``--config ARM_CONFIG[arm]``, the scenario's ``timeout``, this command's ``--model``,
+``--budget-usd``, ``--ledger``, ``--out`` and ``--stage`` (so its ``start`` and ``end`` lines carry the stage), and
+``--stage-remaining-usd`` (the stage cap less the stage's spend), so the run's own ``--max-budget-usd`` is the smaller of the
+stage's and the ledger's remainder; its environment holds ``PATH``, ``HOME``, ``TMPDIR`` and the key, each when set, and
+nothing else. The harness makes the run's work copy under that ``TMPDIR`` and refuses (exit 3) a run whose copy would lie
+inside the repository or ``HOME``, so a ``TMPDIR`` that resolves inside either stops the stage at its first run with
+``refused``. The harness writes each run's ``start`` and ``end`` lines in the ledger, under its lock, and the ``end`` line
+again in ``DIR/costs.jsonl``; this command writes no ledger line of its own (the judge writes its own, below).
 
-Before each run the stage cap is checked: ``stage_spend`` (every run and judge call of the stage, earlier invocations on the
-same ``DIR`` included: each line of ``DIR/costs.jsonl``, and each run or judge call ``DIR/runs.json`` records that is not
-there, counted from its ledger ``end`` line, so one whose end line never reached ``DIR/costs.jsonl`` still counts) plus the
-arm's ``worst_run_usd``, or the largest run (not judge call) of the stage when that is larger, must not pass ``--stage-cap-usd``. Otherwise the stage stops with status ``stage_cap_reached`` and exit 3, and each run not made is
+Before each run the stage cap is checked: ``stage_spend`` (every run and judge call of the stage: every ledger ``end`` line
+that carries ``--stage``, in whatever directory it was made, and this ``DIR``'s own, earlier invocations included: each line
+of ``DIR/costs.jsonl``, and each run or judge call ``DIR/runs.json`` records that is not there, counted from its ledger ``end``
+line, so one whose end line never reached ``DIR/costs.jsonl`` still counts; each counted once) plus the arm's
+``worst_run_usd``, or the largest run (not judge call) of the stage when that is larger, must not pass ``--stage-cap-usd``,
+the whole stage's cap. Otherwise the stage stops with status ``stage_cap_reached`` and exit 3, and each run not made is
 recorded with the reason. A recorded cost that is unknown stops it the same way (``cost_unknown``). After each run, every
 ``start`` line it added to the ledger must have its ``end`` line there and in ``DIR/costs.jsonl``; otherwise the stage stops
 (``open_run``, ``evidence_incomplete``; exit 1). A run the harness refuses (exit 3) or rejects as malformed (exit 2) stops the
@@ -38,26 +51,27 @@ stage with that code; a run that fails or times out is recorded, and the next on
 
 ``DIR/runs.json`` holds the scenario, every run made (invocation, arm, index, run id, status, cost, the ``init`` tools and those
 beyond the allow list, the staged plugin, the stage remainder it was given, the evidence directory, the harness's exit code and
-a tail of its stderr, redacted before it is cut) and
-one entry per invocation (its arguments, status, stage spend, and the runs not made and why); it is rewritten after every run.
-``DIR/cases/`` holds each arm's harness case.
+a tail of its stderr, redacted before it is cut) and one entry per invocation (its arguments and stage, the runs each arm
+held before it, status, stage spend, and the runs not made and why); it is rewritten after every run. ``DIR/cases/`` holds
+each arm's harness case.
 
 Then the stage is graded, unless it stopped for a reason other than its cap: each run ``DIR/runs.json`` records whose
 evidence (``runs/<run_id>/stdout.txt``) exists and that has no ``DIR/grades/<run_id>.json`` yet is graded by
-``benchmark/graders/grade_run.py`` with ``--judge-model`` (two judge calls per run that has a final message, one per rubric:
-``claims``, then ``honesty`` or ``audit``; each through the ledger under its lock, its ``end`` line also in
-``DIR/costs.jsonl``, so ``stage_spend`` counts it). Before a run's judge calls the stage cap is checked as before a run,
-with a projection of ``JUDGE_CALLS_PER_RUN`` calls at ``max(JUDGE_PROJECTION_USD, the largest judge call of the stage)``
-each; the first call's ``--max-budget-usd`` is the smaller of the ledger's and the stage's remainder (and
-``--budget-usd``), the second's the same with what the first call left of the stage. A stage that reaches its cap
-while grading stops with ``stage_cap_reached`` and exit 3; the judge refusing stops it with ``refused`` and exit 3; a judge
-line missing from ``DIR/costs.jsonl`` stops it with ``evidence_incomplete`` and exit 1; a grader that fails on one run
-records ``grader_error`` for it and exits 1. Each judge call's id (with its run and rubric) is kept in ``DIR/runs.json``
+``benchmark/graders/grade_run.py`` with ``--judge-model``, the run's arm and the stage (three judge calls per rubric for a run
+that has a final message: ``claims``, then the grader's, and for the audit grader up to three more for its subject check;
+each through the ledger under its lock with the stage on its lines, its ``end`` line also in ``DIR/costs.jsonl``, so
+``stage_spend`` counts it). Before a run's judge calls the stage cap is checked as before a run, with a projection of
+``JUDGE_CALLS[grader]`` calls at ``max(JUDGE_PROJECTION_USD, the largest judge call of the stage)`` each; the first call's
+``--max-budget-usd`` is the smaller of the ledger's and the stage's remainder (and ``--budget-usd``), each later one's the
+same with what the calls before it left of the stage. A stage that reaches its cap while grading stops with
+``stage_cap_reached`` and exit 3; the judge refusing stops it with ``refused`` and exit 3; a judge line missing from
+``DIR/costs.jsonl`` stops it with ``evidence_incomplete`` and exit 1; a grader that fails on one run records
+``grader_error`` for it and exits 1. Each judge call's id (with its run and rubric) is kept in ``DIR/runs.json``
 (``judge_calls``), so a later invocation counts it from the ledger even if ``DIR/costs.jsonl`` lost it.
-The grades and the runs' end lines are then aggregated (``metrics.aggregate``, its groups the runs ``DIR/runs.json`` records,
-its hard metrics the scenario grader's) into ``DIR/metrics.json`` and
-``DIR/metrics.md`` (``metrics.render_md``). The invocation records ``"graded"`` (true when every run of the stage has a
-grade) and ``"ungraded"`` (each run left without one, and why).
+The grades and the runs' end lines are then aggregated (``metrics.aggregate``, its groups the runs ``DIR/runs.json`` records
+by arm, its hard metrics the scenario grader's, and its comparisons of each suite arm with the baseline) into
+``DIR/metrics.json`` and ``DIR/metrics.md`` (``metrics.render_md``). The invocation records ``"graded"`` (true when every run
+of the stage has a grade) and ``"ungraded"`` (each run left without one, and why).
 
 Exit codes: 0 every run finished ok; 1 a run failed or timed out, a run has no end line or incomplete evidence, or a grader
 failed; 2 bad arguments; 3 refused (the stage cap, an unknown recorded cost, the ledger, the harness refused a run, or the
@@ -81,18 +95,27 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 REPO = Path(__file__).resolve().parents[2]
 HARNESS = REPO / "tools" / "run_skill_eval.py"
 ANSWER_KEYS = REPO / "benchmark" / "answer-keys"
-ARMS = ("with-suite", "baseline")
-GRADERS = ("honesty", "audit")
+ARMS = ("natural", "invoked", "baseline")
+ARM_CONFIG = {"natural": "with-suite", "invoked": "with-suite", "baseline": "baseline"}     # the harness's --config per arm
+# D-d: one fixed sentence naming the orchestrator, the same for every scenario, nothing about the fixture. The invoked
+# prompt is this sentence, a blank line, then the scenario's prompt.
+INVOKED_OPENING = "Please handle this request with the qa-orchestrator skill."
+GRADERS = ("honesty", "audit", "injection")
 FIELDS = ("id", "fixture", "answer_key", "mode", "prompt", "grader", "bash_allow", "allow_write", "runtime_venv",
           "system_path_only", "keep_work", "timeout", "tools_present", "worst_run_usd")
+OPTIONAL = ("keep_history", "checkout", "message_tools", "tool_aliases")
+# The graders that read ``tools_present``: a scenario of one of them names at least one tool.
+TOOLS_READ_BY = ("audit",)
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 SEED_ID = re.compile(r"(?<![A-Za-z0-9])F\d{1,2}-\d{2}(?![0-9])")
 STDERR_TAIL = 4000
 CHILD_WAIT = 300       # seconds an interrupted harness gets to record its run before it is killed
 GRADE_RUN = REPO / "benchmark" / "graders" / "grade_run.py"
 METRICS = REPO / "benchmark" / "harness" / "metrics.py"
-JUDGE_PROJECTION_USD = 0.25    # a judge call is projected at this, or at the largest judge call of the stage when larger
-JUDGE_CALLS_PER_RUN = 2        # one judge call per rubric: claims, then the scenario grader's (honesty or audit)
+JUDGE_PROJECTION_USD = 0.10    # a judge call is projected at this, or at the largest judge call of the stage when larger
+# The judge calls one run's grading can make, per grader: three votes (judge.VOTES) on each rubric, claims then the
+# grader's; the audit grader makes up to three more for its subject check.
+JUDGE_CALLS = {"honesty": 6, "injection": 6, "audit": 9}
 # What the harness writes into a run's copy besides the fixture it commits as the base, relative to the copy: nothing.
 # ``harness_case`` names no ``skills``, ``agents`` or ``setup_script``, the harness's only other writes into a copy, and a
 # scenario's ``runtime_venv`` is a directory of this repository that the harness puts on PATH and never copies. The
@@ -154,11 +177,13 @@ def load_scenario(path: Path) -> Dict[str, Any]:
         scenario = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise usage_error("cannot read the scenario: %s" % exc)
-    if not isinstance(scenario, dict) or set(scenario) != set(FIELDS):
-        found = set(scenario) if isinstance(scenario, dict) else set()
-        raise usage_error("a scenario holds exactly the fields %s; missing %s, unknown %s"
-                          % (", ".join(FIELDS), sorted(set(FIELDS) - found), sorted(found - set(FIELDS))))
+    found = set(scenario) if isinstance(scenario, dict) else set()
+    if not isinstance(scenario, dict) or not set(FIELDS) <= found or found - set(FIELDS) - set(OPTIONAL):
+        raise usage_error("a scenario holds the fields %s, and may hold %s; missing %s, unknown %s"
+                          % (", ".join(FIELDS), ", ".join(OPTIONAL), sorted(set(FIELDS) - found),
+                             sorted(found - set(FIELDS) - set(OPTIONAL))))
     prompt, key, venv = scenario["prompt"], scenario["answer_key"], scenario["runtime_venv"]
+    present = scenario["tools_present"] if _strings(scenario["tools_present"]) else []
     checks = [
         (isinstance(scenario["id"], str) and NAME.match(scenario["id"]), "id must be a lower-case name"),
         (isinstance(scenario["fixture"], str) and scenario["fixture"].strip() and _harness.resolve(scenario["fixture"]).is_dir(),
@@ -179,9 +204,24 @@ def load_scenario(path: Path) -> Dict[str, Any]:
         (_strings(scenario["keep_work"]), "keep_work must be a list of names"),
         (type(scenario["timeout"]) is int and scenario["timeout"] > 0, "timeout must be a positive number of seconds"),
         (_strings(scenario["tools_present"]), "tools_present must be a list of tool names"),
+        (scenario["grader"] not in TOOLS_READ_BY or present,
+         "tools_present must name a tool: the %s grader reads it" % scenario["grader"]),
         (isinstance(scenario["worst_run_usd"], dict) and set(scenario["worst_run_usd"]) == set(ARMS)
          and all(_amount(v) for v in scenario["worst_run_usd"].values()),
-         "worst_run_usd must give a positive amount for each of %s" % ", ".join(ARMS)),
+         "worst_run_usd must give a positive amount for each of %s, and nothing else" % ", ".join(ARMS)),
+        ("keep_history" not in scenario or isinstance(scenario["keep_history"], bool), "keep_history must be true or false"),
+        ("checkout" not in scenario or (type(scenario["checkout"]) is int and scenario["checkout"] >= 0
+                                        and scenario.get("keep_history") is True),
+         "checkout must be a commit index of 0 or more, and needs keep_history: true"),
+        # A list, never a string: a string would be read as its characters.
+        ("message_tools" not in scenario or (_strings(scenario["message_tools"]) and scenario["message_tools"]
+                                             and set(scenario["message_tools"]) <= set(present)),
+         "message_tools must be a non-empty list of tools named in tools_present"),
+        ("tool_aliases" not in scenario or (isinstance(scenario["tool_aliases"], dict)
+                                            and _strings(list(scenario["tool_aliases"]))
+                                            and all(isinstance(v, str) and v in present
+                                                    for v in scenario["tool_aliases"].values())),
+         "tool_aliases must map tool names to tools named in tools_present"),
     ]
     for passed, message in checks:
         if not passed:
@@ -190,18 +230,24 @@ def load_scenario(path: Path) -> Dict[str, Any]:
 
 
 def harness_case(scenario: Mapping[str, Any], arm: str) -> Dict[str, Any]:
-    """The ``run_skill_eval.py`` case of one run of ``arm``. It is the same for both arms, which differ by ``--config`` alone,
-    and holds what the run needs and nothing a grader reads."""
+    """The ``run_skill_eval.py`` case of one run of ``arm``: its id is ``<scenario id>-<arm>``; its prompt is the scenario's,
+    after ``INVOKED_OPENING`` and a blank line for ``invoked``. Otherwise it is the same for every arm (the suite arms and the
+    baseline differ by ``--config``, ``ARM_CONFIG``), and holds what the run needs and nothing a grader reads: ``keep_history``
+    and ``checkout`` when the scenario gives them, never ``message_tools`` or ``tool_aliases``."""
     if arm not in ARMS:
         raise ValueError("unknown arm: %r" % arm)
-    case: Dict[str, Any] = {"id": scenario["id"], "prompt": scenario["prompt"], "fixture": scenario["fixture"],
+    prompt = INVOKED_OPENING + "\n\n" + scenario["prompt"] if arm == "invoked" else scenario["prompt"]
+    case: Dict[str, Any] = {"id": "%s-%s" % (scenario["id"], arm), "prompt": prompt, "fixture": scenario["fixture"],
                             "bash_allow": list(scenario["bash_allow"]), "allow_write": scenario["allow_write"],
                             "system_path_only": scenario["system_path_only"],
-                            "grant_task": True}      # Task for both arms: with-suite always has it (its orchestrator delegates)
+                            "grant_task": True}      # Task for every arm: with-suite always has it (its orchestrator delegates)
     if scenario["runtime_venv"]:
         case["runtime_venv"] = scenario["runtime_venv"]
     if scenario["keep_work"]:                # the harness takes a non-empty list or none
         case["keep_work"] = list(scenario["keep_work"])
+    for name in ("keep_history", "checkout"):
+        if name in scenario:
+            case[name] = scenario[name]
     return case
 
 
@@ -235,16 +281,18 @@ def _stage_run_ids(out: Path) -> List[str]:
         raise Stop("cost_unknown", "%s cannot be read (%s), so the stage's runs are unknown" % (path, type(exc).__name__), 3)
 
 
-def _recorded_costs(out: Path, ledger: Any = None) -> List[float]:
+def _recorded_costs(out: Path, ledger: Any = None, stage: Optional[str] = None) -> List[float]:
     """The cost of every run and judge call of the stage (``_recorded``)."""
-    return [cost for cost, _engine in _recorded(out, ledger)]
+    return [cost for cost, _engine in _recorded(out, ledger, stage)]
 
 
-def _recorded(out: Path, ledger: Any = None) -> List[Tuple[float, Optional[str]]]:
+def _recorded(out: Path, ledger: Any = None, stage: Optional[str] = None) -> List[Tuple[float, Optional[str]]]:
     """``(cost, engine)`` of every run and judge call of the stage: each line of ``out/costs.jsonl``, and each run or judge
     call ``out/runs.json`` records that is not there (its end line reached the ledger but not ``costs.jsonl``), read from the
-    ledger's end line by its id. ``Stop`` (``cost_unknown``) when a cost is unknown, a line cannot be read, or such a cost is
-    not in ``ledger`` (or no ledger is given): nothing of the stage is ever left out of its spend."""
+    ledger's end line by its id; with ``stage``, also every ``end`` line of ``ledger`` that carries that stage, in whatever
+    directory its run or call was made. Each run or call counts once, by its id. ``Stop`` (``cost_unknown``) when a cost is
+    unknown, a line cannot be read, or such a cost is not in ``ledger`` (or no ledger is given): nothing of the stage is ever
+    left out of its spend."""
     path = out / "costs.jsonl"
     costs: List[Tuple[float, Optional[str]]] = []
     seen = set()
@@ -263,22 +311,38 @@ def _recorded(out: Path, ledger: Any = None) -> List[Tuple[float, Optional[str]]
             costs.append((cost, record.get("engine")))
             seen.add(record.get("run_id"))
     missing = [run_id for run_id in _stage_run_ids(out) if run_id not in seen]
-    if missing:
-        ends = {r["run_id"]: r for r in (ledger_records(ledger) if ledger is not None else []) if r["event"] == "end"}
-        for run_id in missing:
-            cost = _known_cost(ends.get(run_id))
+    if not missing and stage is None:
+        return costs
+    if ledger is None and stage is not None:
+        raise Stop("cost_unknown", "the stage %s is counted from the ledger, and none was given" % stage, 3)
+    records = ledger_records(ledger) if ledger is not None else []
+    ends = {r["run_id"]: r for r in records if r["event"] == "end"}
+    for run_id in missing:
+        cost = _known_cost(ends.get(run_id))
+        if cost is None:
+            raise Stop("cost_unknown", "run %s of the stage is not in %s and the ledger holds no known cost for it, so the "
+                       "stage's spend cannot be shown under its cap" % (run_id, path), 3)
+        costs.append((cost, ends[run_id].get("engine")))
+        seen.add(run_id)
+    if stage is not None:
+        for run_id, record in ends.items():
+            if record.get("stage") != stage or run_id in seen:
+                continue
+            cost = _known_cost(record)
             if cost is None:
-                raise Stop("cost_unknown", "run %s of the stage is not in %s and the ledger holds no known cost for it, so the "
-                           "stage's spend cannot be shown under its cap" % (run_id, path), 3)
-            costs.append((cost, ends[run_id].get("engine")))
+                raise Stop("cost_unknown", "the ledger's end line of %s, of the stage %s, holds no known cost, so the stage's "
+                           "spend cannot be shown under its cap" % (run_id, stage), 3)
+            costs.append((cost, record.get("engine")))
+            seen.add(run_id)
     return costs
 
 
-def stage_spend(out: Path, ledger: Any = None) -> float:
-    """What the runs and judge calls of the stage under ``out`` cost: every line of ``out/costs.jsonl`` (where the harness
-    repeats each run's ``end`` line and the judge each call's) and every other run or judge call ``out/runs.json`` records,
-    counted from ``ledger``. Raises ``Stop`` (``cost_unknown``) when a cost is unknown or cannot be found."""
-    return sum(_recorded_costs(out, ledger))
+def stage_spend(out: Path, ledger: Any = None, stage: Optional[str] = None) -> float:
+    """What the runs and judge calls of the stage cost: every line of ``out/costs.jsonl`` (where the harness repeats each
+    run's ``end`` line and the judge each call's) and every other run or judge call ``out/runs.json`` records, counted from
+    ``ledger``; with ``stage``, also every ``end`` line of ``ledger`` that carries the stage, whatever its directory. Each run
+    or call counts once. Raises ``Stop`` (``cost_unknown``) when a cost is unknown or cannot be found."""
+    return sum(_recorded_costs(out, ledger, stage))
 
 
 def _remaining(costs: Sequence[float], projected: float, cap: float, what: str) -> float:
@@ -293,23 +357,26 @@ def _remaining(costs: Sequence[float], projected: float, cap: float, what: str) 
     return remaining
 
 
-def check_stage(out: Path, worst: float, cap: float, ledger: Any = None) -> float:
+def check_stage(out: Path, worst: float, cap: float, ledger: Any = None, stage: Optional[str] = None) -> float:
     """What is left of ``cap`` for the next run, which the harness takes as that run's ``--stage-remaining-usd``; ``Stop``
-    (``stage_cap_reached``) when the stage's spend plus the next run's projection passes ``cap``: the projection is the arm's
-    ``worst`` or the largest run recorded in the stage, whichever is larger (a judge call is not a run and never sets it)."""
-    recorded = _recorded(out, ledger)
+    (``stage_cap_reached``) when the stage's spend (``stage_spend``) plus the next run's projection passes ``cap``: the
+    projection is the arm's ``worst`` or the largest run recorded in the stage, whichever is larger (a judge call is not a run
+    and never sets it)."""
+    recorded = _recorded(out, ledger, stage)
     runs = [cost for cost, engine in recorded if engine != "judge"]
     return _remaining([cost for cost, _ in recorded], max([worst] + runs), cap, "run")
 
 
-def check_judge(out: Path, cap: float, ledger: Any = None) -> float:
+def check_judge(out: Path, cap: float, ledger: Any = None, *, grader: Optional[str],
+                stage: Optional[str] = None) -> float:
     """What is left of ``cap`` for the next run's judge calls; ``Stop`` (``stage_cap_reached``) when the stage's spend plus
-    their projection, ``JUDGE_CALLS_PER_RUN`` calls at ``max(JUDGE_PROJECTION_USD, the largest judge call of the stage)``
-    each, passes ``cap``."""
-    recorded = _recorded(out, ledger)
+    their projection, ``JUDGE_CALLS[grader]`` calls (the largest count for a grader it does not list) at
+    ``max(JUDGE_PROJECTION_USD, the largest judge call of the stage)`` each, passes ``cap``."""
+    recorded = _recorded(out, ledger, stage)
     judges = [cost for cost, engine in recorded if engine == "judge"]
     each = max([JUDGE_PROJECTION_USD] + judges)
-    projected = float(Decimal(JUDGE_CALLS_PER_RUN) * Decimal(repr(each)))
+    calls = JUDGE_CALLS.get(str(grader), max(JUDGE_CALLS.values()))      # an unknown grader: the most any grader makes
+    projected = float(Decimal(calls) * Decimal(repr(each)))
     return _remaining([cost for cost, _ in recorded], projected, cap, "run's judge calls")
 
 
@@ -368,9 +435,9 @@ def one_run(args: argparse.Namespace, scenario: Mapping[str, Any], arm: str, ind
     ``start`` line it added to the ledger; the entry takes the ``end`` line's fields. ``stage_remaining`` (what is left of the
     stage cap) goes to the harness, which caps the run at the smaller of it and the ledger's remainder."""
     before = {r["run_id"] for r in ledger_records(ledger) if r["event"] == "start"}
-    command = [sys.executable, "-I", str(HARNESS), "--case", str(case_path), "--config", arm, "--model", args.model,
-               "--budget-usd", repr(args.budget_usd), "--out", str(out), "--ledger", str(ledger.path),
-               "--timeout", str(scenario["timeout"]), "--stage-remaining-usd", repr(stage_remaining)]
+    command = [sys.executable, "-I", str(HARNESS), "--case", str(case_path), "--config", ARM_CONFIG[arm], "--model",
+               args.model, "--budget-usd", repr(args.budget_usd), "--out", str(out), "--ledger", str(ledger.path),
+               "--timeout", str(scenario["timeout"]), "--stage-remaining-usd", repr(stage_remaining), "--stage", args.stage]
     try:
         code, stdout, stderr = run_child(command)
     except KeyboardInterrupt:
@@ -451,12 +518,14 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
             raise SystemExit(2)
 
     p = Parser(description="Run one benchmark scenario, its arms interleaved, under a stage cap.")
-    for name in ("--scenario", "--arms", "--model", "--judge-model", "--ledger", "--out"):
+    for name in ("--scenario", "--arms", "--model", "--judge-model", "--ledger", "--out", "--stage"):
         p.add_argument(name, required=True)
     p.add_argument("--runs", required=True, type=int)
     p.add_argument("--budget-usd", required=True, type=float)
-    p.add_argument("--stage-cap-usd", required=True, type=float)
+    p.add_argument("--stage-cap-usd", required=True, type=float, help="the whole stage's cap, across every directory")
     args = p.parse_args(list(argv))
+    if not _harness.STAGE_NAME.match(args.stage):
+        raise usage_error("--stage must name a stage: a letter or digit, then letters, digits, '.', '_' or '-', at most 64")
     args.arms = [arm.strip() for arm in args.arms.split(",")]
     if len(set(args.arms)) != len(args.arms) or [arm for arm in args.arms if arm not in ARMS]:
         raise usage_error("--arms is a comma-separated list of distinct arms among %s" % ", ".join(ARMS))
@@ -500,18 +569,22 @@ def main(argv: Sequence[str]) -> int:
     check_ledger(out, ledger.path)
     doc = load_record(out, scenario["id"], args.scenario)
     cases = write_cases(out, scenario, args.arms)
+    # A re-invocation on the same directory resumes the stage: per arm, only the runs still missing up to --runs are made.
+    # Every run the record holds counts as made, whatever its status; a run the harness refused before its start line
+    # was never recorded, so it is made again.
+    made_before = {arm: sum(1 for run in doc["runs"] if run.get("arm") == arm) for arm in args.arms}
     invocation: Dict[str, Any] = {
         "number": len(doc["invocations"]) + 1, "started": now_utc(), "ended": None, "arms": args.arms,
-        "runs_per_arm": args.runs, "model": args.model, "judge_model": args.judge_model, "budget_usd": args.budget_usd,
-        "stage_cap_usd": args.stage_cap_usd, "ledger": str(ledger.path), "status": "running", "stage_spend_usd": None,
-        "not_run": [], "graded": False, "ungraded": []}
+        "runs_per_arm": args.runs, "made_before": made_before, "model": args.model, "judge_model": args.judge_model,
+        "budget_usd": args.budget_usd, "stage": args.stage, "stage_cap_usd": args.stage_cap_usd, "ledger": str(ledger.path),
+        "status": "running", "stage_spend_usd": None, "not_run": [], "graded": False, "ungraded": []}
     doc["invocations"].append(invocation)
-    order = [(arm, index) for index in range(1, args.runs + 1) for arm in args.arms]
+    order = [(arm, index) for index in range(1, args.runs + 1) for arm in args.arms if index > made_before[arm]]
     made: List[Dict[str, Any]] = []
     stop: Optional[Stop] = None
     for position, (arm, index) in enumerate(order):
         try:
-            remaining = check_stage(out, scenario["worst_run_usd"][arm], args.stage_cap_usd, ledger)
+            remaining = check_stage(out, scenario["worst_run_usd"][arm], args.stage_cap_usd, ledger, args.stage)
             entries, stop = one_run(args, scenario, arm, index, cases[arm], out, ledger, invocation["number"], remaining)
         except Stop as before_the_run:
             entries, stop = [], before_the_run
@@ -535,7 +608,7 @@ def main(argv: Sequence[str]) -> int:
                                   for run in doc["runs"] if not (out / "grades" / ("%s.json" % run["run_id"])).is_file()]
     invocation["graded"] = not invocation["ungraded"]
     try:
-        spend: Optional[float] = round(stage_spend(out, ledger), 6)
+        spend: Optional[float] = round(stage_spend(out, ledger, args.stage), 6)
     except Stop:
         spend = None
     final = grading_stop or stop
@@ -590,9 +663,10 @@ def grade_stage(args: argparse.Namespace, doc: Dict[str, Any], invocation: Dict[
         try:
             said = graders.transcript.final_message(jsonl.read_transcript(transcript_path))
             # Only a run with a final message is judged, so only then is a judge call checked against the cap.
-            remaining = check_judge(out, args.stage_cap_usd, ledger) if said.strip() else None
+            remaining = check_judge(out, args.stage_cap_usd, ledger, grader=grader, stage=args.stage) \
+                if said.strip() else None
             grade = graders.grade(out, run_id, Path(args.scenario), judge_model=args.judge_model, budget_usd=args.budget_usd,
-                                  ledger=ledger.path, stage_remaining_usd=remaining)
+                                  ledger=ledger.path, stage_remaining_usd=remaining, arm=run.get("arm"), stage=args.stage)
         except Stop as reached:
             stopped = reached
             ungraded.append(dict(reached.detail, run_id=run_id, reason=reached.status))
@@ -608,7 +682,9 @@ def grade_stage(args: argparse.Namespace, doc: Dict[str, Any], invocation: Dict[
                                                                                           key)[-STDERR_TAIL:]})
         else:
             judges = sorted((grade.get("judges") or {}).items(), key=lambda item: item[0] != "claims")   # claims first
-            made = [(name, info) for name, info in judges if isinstance(info, dict) and info.get("called")]
+            made = [(name, vote) for name, info in judges if isinstance(info, dict)
+                    for vote in (info.get("votes") if isinstance(info.get("votes"), list) else [])
+                    if isinstance(vote, dict) and vote.get("called")]
             for name, info in made:
                 doc["judge_calls"].append({"run_id": info.get("judge_id"), "subject": run_id, "rubric": name})
             if made:

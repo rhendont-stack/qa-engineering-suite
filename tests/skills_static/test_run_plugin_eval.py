@@ -11,6 +11,7 @@ check."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -24,7 +25,7 @@ import time
 
 import pytest
 
-from helpers import REPO
+from helpers import REPO, pinned
 
 WRAPPER = REPO / "tools" / "run_plugin_eval.py"
 HARNESS = REPO / "tools" / "run_skill_eval.py"
@@ -36,8 +37,8 @@ CLEAN = {"PATH", "HOME", "CLAUDE_CONFIG_DIR", "DISABLE_TELEMETRY", "CLAUDE_CODE_
 FORBIDDEN_FLAGS = ("--allow-tools", "--scaffold", "--publish-report", "--keep-temp", "--allow-real-servers")
 
 # The fake CLI. Its environment is the wrapper's clean one, so it reads its behaviour (MODE, COST, PASS, EXIT, HELP_OMIT,
-# RUN_ERROR, SKIPPED, SHAPE, FIFO, LEDGER_GONE, DROP, EXTRA, EARLY_LEAK, HANG_SECONDS, ENCODED_LEAK, DEEP, HUGE) from
-# claude.cfg beside it and appends one JSON line per call to LOG. For
+# RUN_ERROR, SKIPPED, SHAPE, FIFO, LEDGER_GONE, DROP, EXTRA, EARLY_LEAK, HANG_SECONDS, ENCODED_LEAK, DEEP, HUGE,
+# OBSERVED) from claude.cfg beside it and appends one JSON line per call to LOG. For
 # ``plugin eval`` it records what it was given (the export's files, its manifest, the staged prompts) and writes a result
 # shaped like the real CLI's: ``runsPerCase`` comes from the case's ``runs:`` frontmatter, ``--runs`` limits the runs
 # made, and ``casesPassed`` counts every case, as the real CLI does under ``--threshold 0``.
@@ -82,7 +83,8 @@ FAKE = textwrap.dedent('''\
         with open(os.path.join(opt("--output-dir"), "early.txt"), "w") as fh:
             fh.write("early " + key + "\\n")
     log({"argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "files": files, "prompts": prompts,
-         "manifest": open(manifest).read() if os.path.exists(manifest) else None})
+         "manifest": open(manifest).read() if os.path.exists(manifest) else None,
+         "with": {f: open(os.path.join(root, f)).read() for f in files if f.startswith("plugin-evals/_with/")}})
     if mode == "hang":
         time.sleep(float(cfg.get("HANG_SECONDS", 60)))
     runs = int(opt("--runs") or 3)
@@ -95,6 +97,8 @@ FAKE = textwrap.dedent('''\
         passed = cfg.get("PASS", {}).get(name, True)
         graders = [{"name": "01-loads-qa-demo", "passed": passed, "weight": 1, "withOnly": False, "scored": True,
                     "explanation": "Skill called %dx (expected 1..∞)" % (1 if passed else 0)}]
+        graders += [{"name": g, "passed": p, "weight": 1, "withOnly": False, "scored": True, "explanation": "observed"}
+                    for g, p in sorted(cfg.get("OBSERVED", {}).items())]   # OBSERVED: observation graders and results
         with_arm = [{"score": 1 if passed else 0, "passed": passed, "turns": 2, "costUsd": 0.01, "judgeCostUsd": 0,
                      "durationSeconds": 3, "skippedPaidGraders": bool(cfg.get("SKIPPED", False)), "graders": graders,
                      "error": cfg.get("RUN_ERROR")} for _ in range(min(runs, per_case))]
@@ -160,8 +164,11 @@ FAKE = textwrap.dedent('''\
 # The tests' own launcher: the wrapper's internal entry point with a host check that answers False (see the docstring).
 DRIVER = textwrap.dedent('''\
     import importlib.util
-    import sys
+    import os, sys, time
 
+    _real_localtime = time.localtime                           # the clock is pinned: midday unless a test sets QA_TEST_NOW=H:M
+    _h, _m = (int(x) for x in os.environ.get("QA_TEST_NOW", "12:00").split(":"))
+    time.localtime = lambda *a: _real_localtime(*a) if a else time.struct_time((2026, 1, 1, _h, _m, 0, 3, 1, 0))
     spec = importlib.util.spec_from_file_location("run_plugin_eval_under_test", sys.argv[1])
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -256,8 +263,8 @@ def set_fake(s, **cfg):
 def start(s, *extra, budget="5", runs="1", case="trigger-*", out=None, env=None, skill="qa-demo", stage="test-stage",
           stage_cap="10", real_host=False, hangup=None, **cfg):
     """Starts the wrapper with a minimal caller environment; ``env`` adds (or, with None, removes) variables. It runs
-    through ``DRIVER`` (host check False); ``real_host`` runs the file itself, as a caller does. A ``stage`` or
-    ``stage_cap`` of None leaves that flag out; ``hangup`` sets the child's SIGHUP disposition before it starts."""
+    through ``DRIVER`` (host check False); ``real_host`` runs the file itself, as a caller does but for the fixed clock.
+    A ``stage`` or ``stage_cap`` of None leaves that flag out; ``hangup`` sets the child's SIGHUP disposition before it starts."""
     set_fake(s, **cfg)
     s.count += 1
     s.out = out or s.repo / ".superpowers" / "runs" / str(s.count)
@@ -266,7 +273,7 @@ def start(s, *extra, budget="5", runs="1", case="trigger-*", out=None, env=None,
     flags += ["--stage", stage] if stage is not None else []
     flags += ["--stage-cap-usd", stage_cap] if stage_cap is not None else []
     flags += (["--case", case] if case else []) + list(extra)
-    entry = [str(s.wrapper)] if real_host else [str(s.driver), str(s.wrapper)]
+    entry = pinned(s.wrapper) if real_host else [sys.executable, "-I", str(s.driver), str(s.wrapper)]
     environ = {"PATH": str(s.bin) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(s.home),
                "TMPDIR": str(s.tmp), "ANTHROPIC_API_KEY": SECRET}
     for k, v in (env or {}).items():
@@ -275,7 +282,7 @@ def start(s, *extra, budget="5", runs="1", case="trigger-*", out=None, env=None,
         else:
             environ[k] = v
     preexec = (lambda: signal.signal(signal.SIGHUP, hangup)) if hangup is not None else None
-    return subprocess.Popen([sys.executable, "-I"] + entry + flags, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    return subprocess.Popen(entry + flags, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, env=environ, preexec_fn=preexec)
 
 
@@ -461,7 +468,8 @@ def test_plugin_eval_passes_no_publish_and_the_remaining_budget(suite):
     assert not [a for a in argv if a.startswith(FORBIDDEN_FLAGS)]
     start_line, end = ledger(suite)[2:]
     assert start_line == {"event": "start", "run_id": end["run_id"], "timestamp": start_line["timestamp"],
-                          "case_id": "plugin-eval:qa-demo", "config": "plugin-eval", "model": "test-model"}
+                          "case_id": "plugin-eval:qa-demo", "config": "plugin-eval", "model": "test-model",
+                              "stage": "test-stage"}
     assert end["engine"] == "claude plugin eval" and end["skill"] == "qa-demo" and end["case_id"] == "plugin-eval:qa-demo"
     assert end["cases"] == ["trigger-en-01", "trigger-en-02"] and end["runs"] == 2 and end["exit_code"] == 0
     assert end["partial"] is False and end["cost_usd"] == 0.42 and end["cost_unknown"] is False
@@ -825,14 +833,14 @@ def test_plugin_eval_sighup_writes_the_end_line_and_scans(suite):
 
 
 def test_plugin_eval_stage_cap_refuses_a_projection_over_the_cap(suite):
-    """m4: what the stage has spent (its end lines in the ledger) plus the run's projection (each selected case's worst
+    """m4: what the stage has spent (its end lines in the ledger) plus the run's projection (each selected case's projected
     cost by kind, times --runs) must not pass --stage-cap-usd, and the CLI's --max-cost-usd is the smaller of the
     ledger's remainder and the stage's. A case of a kind with no worst cost cannot be projected, which refuses the run
     too."""
     module = load_wrapper()
-    assert module.CASE_WORST_USD == {"trigger": 0.10, "near": 0.10, "boundary": 0.20}
+    assert module.CASE_PROJECTION_USD == {"trigger": 0.10, "near": 0.10, "boundary": 0.20}
     cases = [pathlib.Path("plugin-evals/x/trigger-en-01"), pathlib.Path("near-es-02"), pathlib.Path("boundary-host")]
-    assert module.projection(cases, 3) == 1.2 and module.projection(cases[:1], 1) == 0.1
+    assert module.projection(cases, 3, {}) == 1.2 and module.projection(cases[:1], 1, {}) == 0.1
 
     r = run(suite, stage="s1", stage_cap="0.19", COST="0.15")          # two trigger cases, one run each: 0.20
     assert r.returncode == 3 and json.loads(r.stdout)["status"] == "stage_cap_reached", r.stdout + r.stderr
@@ -900,3 +908,283 @@ def test_plugin_eval_refuses_where_process_environments_are_files(suite):
     assert "key_reachable_by_read_tools" in r.stderr
     assert calls(suite) == [] and not suite.ledger.exists() and not suite.out.exists()
     assert list(suite.tmp.iterdir()) == []
+
+
+def test_no_paid_call_starts_in_the_quiet_window(suite):
+    """6a.3: no invocation starts from 23:20 (included) to 00:00 (excluded) local time: exit 3, quiet_window, no ledger
+    line and no CLI call; just before the window it runs."""
+    module = load_wrapper()
+    at = lambda h, m: time.struct_time((2026, 1, 1, h, m, 0, 3, 1, 0))
+    assert [module.in_quiet_window(at(h, m)) for h, m in ((23, 19), (23, 20), (23, 59), (0, 0))] == [False, True, True, False]
+    r = run(suite, env={"QA_TEST_NOW": "23:30"})
+    assert r.returncode == 3 and json.loads(r.stdout)["status"] == "quiet_window", r.stdout + r.stderr
+    assert "quiet_window" in r.stderr and ledger(suite) == [] and eval_calls(suite) == []
+    assert run(suite, env={"QA_TEST_NOW": "23:19"}).returncode == 0 and len(ledger(suite)) == 2
+
+
+def test_every_ledger_line_carries_the_stage(suite):
+    """6a.3: the start line carries the stage, as the end line does."""
+    assert run(suite, stage="s1").returncode == 0
+    assert [(line["event"], line["stage"]) for line in ledger(suite)] == [("start", "s1"), ("end", "s1")]
+
+
+def test_case_projection_takes_the_stage_measured_unit_when_larger(suite):
+    """6a.3: the projection is the larger of the kind's floor and the stage's measured unit (largest end-line cost per case
+    and run among the stage's lines whose cases are all of one kind); the unit changes what the stage cap sees."""
+    module = load_wrapper()
+    trig_a, trig_b = pathlib.Path("trigger-en-01"), pathlib.Path("trigger-en-02")
+    near = pathlib.Path("near-en-01")
+    end = {"event": "end", "stage": "t", "cases": ["trigger-en-01", "trigger-en-02"], "runs": 3, "cost_usd": 1.08,
+           "cost_unknown": False}
+    mixed = dict(end, cases=["trigger-en-01", "near-en-01"], cost_usd=9.0)
+    other = dict(end, stage="u", cost_usd=9.0)
+    unknown = dict(end, cost_usd=None, cost_unknown=True)
+    assert module.stage_units([end, mixed, other, unknown, {"event": "start", "stage": "t"}], "t") == {"trigger": 0.18}
+    assert module.stage_units([end, dict(end, cost_usd=0.6)], "t") == {"trigger": 0.18}
+    assert module.projection([trig_a, trig_b], 3, {"trigger": 0.18}) == pytest.approx(1.08)
+    assert module.projection([trig_a, trig_b], 3, {"trigger": 0.05}) == pytest.approx(0.60)
+    assert module.projection([near], 3, {}) == pytest.approx(0.30)
+    # in a run: stage s1 measured 0.30 per case (0.60 for two cases, one run); the next run's projection is 0.60, not 0.20
+    assert run(suite, stage="s1", stage_cap="5", COST="0.60").returncode == 0
+    r = run(suite, stage="s1", stage_cap="1.1")                # 0.60 spent and 0.60 projected pass 1.1; the floor's 0.20 would not
+    assert r.returncode == 3 and json.loads(r.stdout)["status"] == "stage_cap_reached" and len(eval_calls(suite)) == 1
+    assert run(suite, stage="s1", stage_cap="1.2").returncode == 0
+
+
+# -- 6a: observation graders and collision staging --------------------------------------------------------------------
+
+def test_observation_graders_are_reported_and_left_out_of_the_verdict(suite):
+    """A grader named with ``OBSERVE_PREFIX`` records what else loaded; it never decides a run. Each run's verdict comes
+    from its other graders, its ``observed`` maps each observation grader to whether it passed, and each case's
+    ``observed`` counts the runs in which each one passed. Every grader result stays in the run's ``graders``."""
+    module = load_wrapper()
+    assert module.OBSERVE_PREFIX == "90-observe-"
+
+    def graders(own, release, security):
+        return [{"name": "01-loads-qa-demo", "passed": own}, {"name": "90-observe-loads-qa-release", "passed": release},
+                {"name": "90-observe-loads-qa-security", "passed": security}]
+
+    doc = {"cases": [{"name": "trigger-en-01", "runsPerCase": 3, "arms": {"with": [
+        {"graders": graders(True, False, True)}, {"graders": graders(False, True, True)},
+        {"graders": graders(True, False, False), "skippedPaidGraders": True}]}}]}
+    shown, odd = module.verdicts(doc)
+    assert odd == []
+    first, second, third = shown[0]["runs"]
+    assert first["verdict"] == "pass" and first["passed"] is True
+    assert first["observed"] == {"90-observe-loads-qa-release": False, "90-observe-loads-qa-security": True}
+    assert second["verdict"] == "fail" and second["observed"] == {"90-observe-loads-qa-release": True,
+                                                                  "90-observe-loads-qa-security": True}
+    assert third["verdict"] == "skipped" and third["observed"] == {"90-observe-loads-qa-release": False,
+                                                                   "90-observe-loads-qa-security": False}
+    assert [len(r["graders"]) for r in (first, second, third)] == [3, 3, 3]
+    assert (shown[0]["passes"], shown[0]["fails"], shown[0]["skipped"]) == (1, 1, 1)
+    assert shown[0]["observed"] == {"90-observe-loads-qa-release": 1, "90-observe-loads-qa-security": 2}
+    # A run with observation graders only has no grader that decides it: it is not a pass.
+    alone = {"cases": [{"name": "x", "arms": {"with": [{"graders": graders(True, True, True)[1:]}]}}]}
+    run_alone = module.verdicts(alone)[0][0]["runs"][0]
+    assert run_alone["verdict"] == "fail" and run_alone["observed"] == {"90-observe-loads-qa-release": True,
+                                                                        "90-observe-loads-qa-security": True}
+    # A case with no observation grader reports an empty map.
+    plain = {"cases": [{"name": "y", "arms": {"with": [{"graders": graders(True, True, True)[:1]}]}}]}
+    assert module.verdicts(plain)[0][0]["observed"] == {} and module.verdicts(plain)[0][0]["runs"][0]["observed"] == {}
+
+    # Through the CLI: the observation failed in every run, and every run passed.
+    r = run(suite, OBSERVED={"90-observe-loads-qa-release": False})
+    assert r.returncode == 0, r.stdout + r.stderr
+    summary = {c["name"]: c for c in json.loads((suite.out / "summary.json").read_text())["cases"]}
+    printed = {c["name"]: c for c in json.loads(r.stdout)["cases"]}
+    for name in ("trigger-en-01", "trigger-en-02"):
+        assert (summary[name]["passes"], summary[name]["fails"]) == (1, 0)
+        assert summary[name]["runs"][0]["verdict"] == "pass"
+        assert summary[name]["runs"][0]["observed"] == {"90-observe-loads-qa-release": False}
+        assert summary[name]["observed"] == {"90-observe-loads-qa-release": 0}
+        assert printed[name]["observed"] == {"90-observe-loads-qa-release": 0}
+    assert ledger(suite)[-1]["verdicts"] == {"pass": 2, "fail": 0, "skipped": 0} and ledger(suite)[-1]["status"] == "ok"
+    r = run(suite, OBSERVED={"90-observe-loads-qa-release": True})
+    assert json.loads(r.stdout)["cases"][0]["observed"] == {"90-observe-loads-qa-release": 1}
+
+
+def _collection(base, files):
+    """A downloaded collection's folder: ``files`` maps relative paths to text."""
+    for rel, text in files.items():
+        path = base / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return base
+
+
+def _digest(files):
+    """The recorded digest of a staged collection: SHA-256 over, for each staged file in sorted path order, its path, a
+    NUL byte, the SHA-256 hex digest of its bytes and a newline."""
+    total = hashlib.sha256()
+    for rel in sorted(files):
+        total.update(rel.encode("utf-8") + b"\0" + hashlib.sha256(files[rel].encode("utf-8")).hexdigest().encode() + b"\n")
+    return total.hexdigest()
+
+
+def test_with_plugin_stages_only_skill_markdown_and_names_it_in_each_case(suite):
+    """``--with-plugin DIR`` stages another collection's skill text beside the suite for a collision run: only the regular
+    files ``skills/*/SKILL.md`` and ``skills/*/references/*.md`` are copied to ``plugin-evals/_with/<name>/`` of the export,
+    with a generated manifest naming it; nothing else of the collection (manifests, hooks, agents, scripts, other files)
+    reaches the export. Each staged case's prompt.md names the suite and each staged collection in ``plugins:``, relative
+    to the case. The end line records each collection's name, source and digest. Nothing is written to the repository."""
+    collisions = suite.repo.resolve() / ".superpowers" / "collisions"
+    staged_a = {"skills/alpha/SKILL.md": "---\nname: alpha\ndescription: A.\n---\nalpha\n",
+                "skills/alpha/references/guide.md": "guide\n", "skills/beta/SKILL.md": "---\nname: beta\n---\nbeta\n"}
+    acme = _collection(collisions / "acme@abc123", dict(staged_a, **{
+        ".claude-plugin/plugin.json": '{"name": "acme", "hooks": "./hooks/hooks.json"}\n',
+        "hooks/hooks.json": "{}\n", "agents/a.md": "agent\n", "README.md": "readme\n", "skills/SKILL.md": "top\n",
+        "skills/alpha/scripts/run.sh": "echo run\n", "skills/alpha/references/nested/deep.md": "deep\n",
+        "skills/alpha/references/data.json": "{}\n", "skills/alpha/notes.md": "notes\n",
+        "skills/alpha/evals/case.md": "case\n", "skills/beta/SKILL.MD.bak": "bak\n"}))
+    staged_b = {"skills/gamma/SKILL.md": "---\nname: gamma\n---\ngamma\n"}
+    other = _collection(collisions / "other-kit", staged_b)
+    before = {p: p.read_bytes() for p in collisions.rglob("*") if p.is_file()}
+
+    r = run(suite, "--with-plugin", str(acme), "--with-plugin", str(other), case=None)
+    assert r.returncode == 0, r.stdout + r.stderr
+    call = eval_calls(suite)[0]
+    assert sorted(f for f in call["files"] if f.startswith("plugin-evals/_with/")) == sorted(
+        ["plugin-evals/_with/acme/" + rel for rel in staged_a] + ["plugin-evals/_with/other-kit/" + rel for rel in staged_b]
+        + ["plugin-evals/_with/acme/.claude-plugin/plugin.json", "plugin-evals/_with/other-kit/.claude-plugin/plugin.json"])
+    for name, files in (("acme", staged_a), ("other-kit", staged_b)):
+        assert json.loads(call["with"]["plugin-evals/_with/%s/.claude-plugin/plugin.json" % name]) == {"name": name}
+        for rel, text in files.items():
+            assert call["with"]["plugin-evals/_with/%s/%s" % (name, rel)] == text
+    assert json.loads(call["manifest"]) == {"name": "qa-engineering-suite"}
+    eval_dir = call["argv"][call["argv"].index("--eval-dir") + 1]
+    assert sorted(call["prompts"]) == ["near-en-01", "trigger-en-01", "trigger-en-02"]
+    for case, prompt in call["prompts"].items():
+        head = prompt.split("\n---\n", 1)[0]
+        lines = [line for line in head.splitlines() if line.startswith("plugins:")]
+        assert lines == ['plugins: ["../../..", "../../_with/acme", "../../_with/other-kit"]'], (case, head)
+        named = json.loads(lines[0][len("plugins: "):])
+        assert [os.path.normpath(os.path.join(eval_dir, case, p)) for p in named] == [
+            ".", "plugin-evals/_with/acme", "plugin-evals/_with/other-kit"]
+        assert "\nruns: 1\n" in prompt and "allowed_tools: [Skill, Read, Glob, Grep]" in head
+    end = ledger(suite)[-1]
+    assert end["status"] == "ok" and end["with_plugins"] == [
+        {"name": "acme", "source": ".superpowers/collisions/acme@abc123", "files": 3, "sha256": _digest(staged_a)},
+        {"name": "other-kit", "source": ".superpowers/collisions/other-kit", "files": 1, "sha256": _digest(staged_b)}]
+    assert {p: p.read_bytes() for p in collisions.rglob("*") if p.is_file()} == before
+    changed = [line for line in _git(suite.repo, "status", "--porcelain").splitlines() if "__pycache__" not in line]
+    assert not (suite.repo / "plugin-evals").exists() and changed == []      # the bytecode of the imported harness aside
+
+    # Without the option nothing is staged beside the suite and no case names a plugin.
+    assert run(suite).returncode == 0
+    call = eval_calls(suite)[-1]
+    assert call["with"] == {} and not [f for f in call["files"] if f.startswith("plugin-evals/_with")]
+    assert not [p for p in call["prompts"].values() if "plugins:" in p]
+    assert ledger(suite)[-1]["with_plugins"] == []
+
+
+def test_with_plugin_refuses_a_path_outside_the_collisions_folder_or_a_link(suite):
+    """Rule: ``DIR`` must resolve to a folder strictly under the repository's ``.superpowers/collisions/``, with no
+    symbolic link in its path or anywhere inside it, holding at least one ``skills/*/SKILL.md`` and named so that its
+    staged name is a plugin name of its own. Anything else exits 2 with the reason, before the export, the CLI and any
+    ledger line. Input classes: a folder elsewhere, elsewhere under ``.superpowers/``, the collisions folder itself, a
+    path that leaves it through ``..``, a missing folder, a file, a linked folder, a link in the path, a link inside the
+    folder (to a file or a directory, staged or not), a folder with no skill, and names that are not plugin names, clash
+    with the suite's or clash with each other."""
+    repo = suite.repo.resolve()
+    superpowers, collisions = repo / ".superpowers", repo / ".superpowers" / "collisions"
+    skill = {"skills/a/SKILL.md": "---\nname: a\n---\n"}
+    good = _collection(collisions / "good", skill)
+    elsewhere = _collection(suite.root / "elsewhere" / "kit", skill)
+    _collection(superpowers / "other" / "kit", skill)
+    _collection(collisions / "real-parent" / "kit", skill)
+    (collisions / "a-file").write_text("x\n")
+    (collisions / "linked").symlink_to(good, target_is_directory=True)
+    (collisions / "link-parent").symlink_to(collisions / "real-parent", target_is_directory=True)
+    inner_file = _collection(collisions / "inner-file", {"skills/b/SKILL.md": "b\n"})
+    (inner_file / "skills" / "a").mkdir()
+    (inner_file / "skills" / "a" / "SKILL.md").symlink_to(elsewhere / "skills" / "a" / "SKILL.md")
+    inner_dir = _collection(collisions / "inner-dir", {"skills/b/SKILL.md": "b\n"})
+    (inner_dir / "skills" / "a").symlink_to(elsewhere / "skills" / "a", target_is_directory=True)
+    unstaged = _collection(collisions / "unstaged-link", skill)
+    (unstaged / "README.md").symlink_to(elsewhere / "skills" / "a" / "SKILL.md")
+    _collection(collisions / "no-skill", {"README.md": "x\n", "skills/a/notes.md": "x\n"})
+    _collection(collisions / "qa-engineering-suite@1", skill)
+    _collection(collisions / "-dash", skill)
+    _collection(collisions / "twin@1", skill)
+    _collection(collisions / "twin@2", skill)
+    refused = {
+        "a folder elsewhere": ([elsewhere], "strictly under"),
+        "elsewhere under .superpowers": ([superpowers / "other" / "kit"], "strictly under"),
+        "the collisions folder itself": ([collisions], "strictly under"),
+        "a path that leaves through ..": ([str(collisions) + "/../other/kit"], "strictly under"),
+        "a missing folder": ([collisions / "missing"], "is not a folder"),
+        "a file": ([collisions / "a-file"], "is not a folder"),
+        "a linked folder": ([collisions / "linked"], "symbolic link"),
+        "a link in the path": ([collisions / "link-parent" / "kit"], "symbolic link"),
+        "a link to a file inside": ([inner_file], "symbolic link"),
+        "a link to a directory inside": ([inner_dir], "symbolic link"),
+        "a link inside that would not be staged": ([unstaged], "symbolic link"),
+        "no skill": ([collisions / "no-skill"], "holds no skills/*/SKILL.md"),
+        "the suite's own name": ([collisions / "qa-engineering-suite@1"], "plugin name"),
+        "not a plugin name": ([collisions / "-dash"], "plugin name"),
+        "two folders with one name": ([collisions / "twin@1", collisions / "twin@2"], "plugin name"),
+    }
+    for label, (dirs, reason) in refused.items():
+        flags = [arg for d in dirs for arg in ("--with-plugin", str(d))]
+        r = run(suite, *flags)
+        assert r.returncode == 2, (label, r.stdout, r.stderr)
+        assert "--with-plugin" in r.stderr and reason in r.stderr, (label, r.stderr)
+    # The collisions folder itself reached through a link.
+    real = superpowers / "collisions-real"
+    _collection(real / "kit", skill)
+    moved = superpowers / "collisions-moved"
+    collisions.rename(moved)
+    collisions.symlink_to(real, target_is_directory=True)
+    r = run(suite, "--with-plugin", str(collisions / "kit"))
+    assert r.returncode == 2 and "symbolic link" in r.stderr, r.stderr
+    collisions.unlink()
+    moved.rename(collisions)
+    assert eval_calls(suite) == [] and not suite.ledger.exists()
+    assert run(suite, "--with-plugin", str(good)).returncode == 0
+    assert run(suite, "--with-plugin", str(collisions / "twin@1")).returncode == 0
+
+
+def test_with_plugin_refuses_a_file_it_cannot_stage_as_one_regular_file(suite, monkeypatch, capsys):
+    """R23. Rule: every allow-listed file of a collection is one regular file with one link, every folder of it can be listed,
+    and the staged names differ when letter case is ignored, from each other and from the suite's. Anything else exits 2
+    with the reason, before the CLI and any ledger line, even when the collection holds another skill that could be
+    staged. A file outside the allow list may have more than one link: none of its bytes are read."""
+    collisions = suite.repo.resolve() / ".superpowers" / "collisions"
+    skill = {"skills/a/SKILL.md": "---\nname: a\n---\n"}
+    outside = _collection(suite.root / "elsewhere", {"notes.md": "notes\n"})
+    irregular = _collection(collisions / "irregular", skill)
+    (irregular / "skills" / "a" / "references").mkdir()
+    os.mkfifo(str(irregular / "skills" / "a" / "references" / "guide.md"))
+    linked = _collection(collisions / "linked-twice", skill)
+    (linked / "skills" / "b").mkdir()
+    os.link(str(outside / "notes.md"), str(linked / "skills" / "b" / "SKILL.md"))
+    twins = [_collection(collisions / name, skill) for name in ("Twin@1", "tWin@2")]
+    shouted = _collection(collisions / "QA-Engineering-Suite@2", skill)
+    for dirs, reason in (([irregular], "is not a regular file"), ([linked], "more than one link"), (twins, "plugin name"),
+                         ([shouted], "plugin name")):
+        r = run(suite, *[arg for d in dirs for arg in ("--with-plugin", str(d))])
+        assert r.returncode == 2 and reason in r.stderr, (reason, r.stdout, r.stderr)
+
+    # The test user may be root, whom file modes do not bind, so the folder's listing fails in process instead.
+    locked = _collection(collisions / "locked-folder", dict(skill, **{"skills/b/references/guide.md": "guide\n"}))
+    spec = importlib.util.spec_from_file_location("run_plugin_eval_for_listing", str(suite.wrapper))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    real = os.scandir
+
+    def scandir(path="."):
+        if os.path.basename(os.fspath(path)) == "references":
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", scandir)
+        with pytest.raises(SystemExit) as stopped:
+            module.read_collection(str(locked))
+    assert stopped.value.code == 2 and "cannot be listed" in capsys.readouterr().err
+    assert eval_calls(suite) == [] and not suite.ledger.exists()
+
+    spare = _collection(collisions / "spare", skill)
+    os.link(str(outside / "notes.md"), str(spare / "NOTES.md"))
+    assert run(suite, "--with-plugin", str(spare)).returncode == 0
