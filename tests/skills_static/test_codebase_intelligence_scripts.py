@@ -551,7 +551,7 @@ def test_the_tree_fingerprint_does_not_hang_on_a_changed_path_that_is_a_fifo(tmp
     os.remove(str(root / "app" / "pipe.py"))
     os.mkfifo(str(root / "app" / "pipe.py"))
     script = "import sys; sys.path.insert(0, %r); import _repo; print(_repo.tree_state(%r)['dirty'])" % (str(SCRIPTS), str(root))
-    done = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True, timeout=30)
+    done = subprocess.run([sys.executable, "-I", "-B", "-c", script], capture_output=True, text=True, timeout=30)  # -B: R30
     assert done.returncode == 0 and done.stdout.strip() == "True"
 
 

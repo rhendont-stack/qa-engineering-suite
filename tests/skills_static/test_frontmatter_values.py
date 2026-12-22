@@ -128,7 +128,8 @@ print(json.dumps(found))
 def test_every_vendored_kernel_reads_each_value_as_written_before():
     assert len(KERNEL_COPIES) == 17   # 16 skills and the guard plugin
     files = [[str(REPO / path), key] for path, _line, key in BEFORE]
-    done = subprocess.run([sys.executable, "-I", "-c", _READ_COPIES, json.dumps([str(c) for c in KERNEL_COPIES]), json.dumps(files)],
+    done = subprocess.run([sys.executable, "-I", "-B", "-c", _READ_COPIES,   # -B: it imports every shipped kernel (R30)
+                           json.dumps([str(c) for c in KERNEL_COPIES]), json.dumps(files)],
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     found = json.loads(done.stdout)

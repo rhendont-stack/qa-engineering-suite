@@ -313,7 +313,8 @@ def _shipped_skill(root):
     scripts = root / "skills" / "qa-shipped" / "scripts"
     scripts.mkdir(parents=True)
     shutil.copyfile(str(REPO / "shared" / "launcher" / "qa.py"), str(scripts / "qa.py"))
-    shutil.copytree(str(PLUGIN / "scripts" / "_kernel"), str(scripts / "_kernel"))
+    shutil.copytree(str(PLUGIN / "scripts" / "_kernel"), str(scripts / "_kernel"),   # as vendor_kernel writes it: never compiled
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))   # code, whatever a local run left in the source (R30)
     return scripts
 
 
@@ -460,3 +461,14 @@ def test_every_helper_turns_off_bytecode_before_it_loads_local_code():
         if flag < 0 or flag > load.start():
             problems.append("%s: loads local code at %r before turning bytecode off" % (path.relative_to(REPO), load.group(0).strip()))
     assert problems == []
+
+
+def test_the_test_session_writes_no_compiled_code():
+    """R30: tests/conftest.py turns bytecode writes off before it imports anything that could load a vendored kernel or a
+    helper, and fails the session when it leaves compiled code in a shipped tree; so one pytest process over the whole
+    suite (as CI runs it) leaves the hook's pass-through as a fresh install has it."""
+    text = (REPO / "tests" / "conftest.py").read_text(encoding="utf-8")
+    flag = text.find("\nsys.dont_write_bytecode = True\n")
+    assert 0 < flag < text.find("\nimport pytest") and flag < text.find("\nfrom helpers import")
+    assert "def pytest_sessionfinish" in text and "session.exitstatus = 1" in text
+    assert sys.dont_write_bytecode is True

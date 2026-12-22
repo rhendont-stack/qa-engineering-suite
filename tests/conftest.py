@@ -9,9 +9,37 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List
 
-import pytest
+# No test run leaves compiled code anywhere, above all in the shipped trees (skills/*/scripts, plugins/*/scripts): many tests
+# import a vendored kernel or a helper in this process, and the guard hook refuses its launcher pass-through while a
+# kernel holds compiled code (R17, fix round 1 I1). Set before anything below can import them (R30).
+sys.dont_write_bytecode = True
 
-from helpers import FIXTURES, KERNEL, LAUNCHER, REPO, fake_engine  # noqa: F401 (a fixture, registered by being imported here)
+import pytest  # noqa: E402
+
+from helpers import FIXTURES, KERNEL, LAUNCHER, REPO, fake_engine  # noqa: E402,F401 (a fixture, registered by being imported here)
+
+SHIPPED_TREES = ("skills/*/scripts", "plugins/*/scripts")
+
+
+def compiled_in_shipped_trees() -> List[str]:
+    """Every compiled-code entry (a ``__pycache__`` directory or a ``.pyc`` file) under the shipped script trees."""
+    found = []
+    for pattern in SHIPPED_TREES:
+        for base in sorted(REPO.glob(pattern)):
+            found += [p.relative_to(REPO).as_posix() for p in base.rglob("*") if p.name == "__pycache__" or p.suffix == ".pyc"]
+    return sorted(found)
+
+
+def pytest_sessionstart(session):
+    session.config.qa_compiled_before = set(compiled_in_shipped_trees())
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """The session fails when it left compiled code in a shipped tree that was not there when it started (R30)."""
+    left = sorted(set(compiled_in_shipped_trees()) - getattr(session.config, "qa_compiled_before", set()))
+    if left:
+        sys.stderr.write("compiled code left in the shipped trees by this test session:\n  %s\n" % "\n  ".join(left[:20]))
+        session.exitstatus = 1
 
 
 @pytest.fixture(autouse=True)
