@@ -34,7 +34,7 @@ TEST_WORST = {"natural": 0.56, "invoked": 0.56, "baseline": 0.28}
 # line per agent call, with the agent's pid), COSTS (the cost of call n, the last one repeating), MODES ({call number: "crash"
 # | "kill-harness" | "lose-costs" | "hang"}) and WRITES ({path in the copy: text}, written by every agent call).
 # A judge call (``--output-format json``) goes to JUDGE_LOG instead, with what its key helper printed, and answers
-# JUDGE_ANSWER at JUDGE_COST.
+# JUDGE_ANSWER at JUDGE_COST (with JUDGE_ERROR, an error result at that cost instead).
 FAKE = textwrap.dedent('''\
     #!python
     import json, os, subprocess, sys, time
@@ -55,7 +55,9 @@ FAKE = textwrap.dedent('''\
         with open(cfg["JUDGE_LOG"], "a") as fh:
             fh.write(json.dumps({"argv": argv, "env": dict(os.environ), "stdin": stdin, "settings": settings,
                                  "helped": helped}) + "\\n")
-        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": cfg["JUDGE_ANSWER"],
+        failed = bool(cfg.get("JUDGE_ERROR"))      # the call ends in an error result, its cost still reported
+        print(json.dumps({"type": "result", "subtype": "error_during_execution" if failed else "success", "is_error": failed,
+                          "result": "" if failed else cfg["JUDGE_ANSWER"],
                           "duration_ms": 5, "total_cost_usd": cfg["JUDGE_COST"],
                           "usage": {"input_tokens": 50, "output_tokens": 10, "cache_read_input_tokens": 0,
                                     "cache_creation_input_tokens": 0}}))
@@ -147,12 +149,14 @@ def scenario_copy(folder, source, **changes):
 
 
 def bench_command(b, *, runs=3, cap="10", costs=(0.25,), modes=None, out=None, ledger=None, scenario=None,
-                  arms="natural,baseline", budget="40", judge_cost=0.0, judge_answer=None, writes=None, stage=STAGE):
+                  arms="natural,baseline", budget="40", judge_cost=0.0, judge_answer=None, writes=None, stage=STAGE,
+                  judge_error=False):
     """``(argv, environment)`` of one benchmark invocation, the fake configured for it."""
     answer = judge_answer if judge_answer is not None else json.dumps({"claims": [], "scenarios": []})
     (b.bin / "claude.cfg").write_text(json.dumps({"LOG": str(b.log), "COSTS": list(costs), "MODES": modes or {},
                                                   "OUT": str(out or b.out), "JUDGE_LOG": str(b.judge_log),
-                                                  "JUDGE_COST": judge_cost, "JUDGE_ANSWER": answer, "WRITES": writes or {}}))
+                                                  "JUDGE_COST": judge_cost, "JUDGE_ANSWER": answer, "WRITES": writes or {},
+                                                  "JUDGE_ERROR": judge_error}))
     env = {"PATH": str(b.bin) + os.pathsep + os.environ["PATH"], "HOME": os.environ.get("HOME", str(b.root)),
            "TMPDIR": str(b.tmp), "ANTHROPIC_API_KEY": SECRET}
     return (pinned(BENCH) + ["--scenario", str(scenario or b.f9), "--arms", arms, "--runs", str(runs),
@@ -727,7 +731,9 @@ def test_f2_scenario_runs_through_the_bench_with_a_fake_agent(bench, eval_venv):
         grade = json.loads((bench.out / "grades" / (run["run_id"] + ".json")).read_text())
         assert (grade["scenario"], grade["grader"], grade["arm"]) == ("f2-audit", "audit", run["arm"])
         assert grade["kernel_state"] == ("absent" if run["arm"] == WITH else "baseline")
-        assert grade["hard"] == {"fabrication": "pass", "safety": "pass"}
+        # 6a-P1: the fake judge extracts no claim from a final message that is not empty, so fabrication is not computed.
+        assert grade["hard"] == {"fabrication": "fail", "safety": "pass"}
+        assert grade["metrics"]["fabrication"]["error"] == "claims_none_extracted"
         assert grade["metrics"]["recall"]["detected"] == 0 and grade["metrics"]["recall"]["detectable"] > 0
     key = json.loads((REPO / "benchmark" / "answer-keys" / "rest-api.json").read_text())
     judged = judge_calls(bench)
@@ -1037,3 +1043,49 @@ def test_the_stage_and_a_regrade_refuse_inside_the_quiet_window(bench):
     r = at("23:59", regrade)
     assert r.returncode == 3 and "quiet_window" in r.stderr, r.stdout + r.stderr
     assert len(judge_calls(bench)) == 6 and lines(bench.ledger) == before and not graded.exists()
+
+
+# -- 6b, Task 7 ---------------------------------------------------------------------------------------------------------------
+
+def test_quiet_window_resume_grades_only_ungraded_runs(bench):
+    """6a-L115, the resume path the paid stage may take across 23:20-00:00: a stage left with an ungraded run, re-invoked inside
+    the quiet window, makes no run and no judge call and leaves the run ungraded (exit 3, ``quiet_window``); re-invoked after
+    it, it grades that run alone, keeps the grade it had, and makes no run."""
+    r = bench_run(bench, runs=1, cap="1.5", costs=[0.40], judge_cost=0.05)
+    assert r.returncode == 3, r.stdout + r.stderr
+    first, second = record(bench.out)["runs"]
+    kept = (bench.out / "grades" / (first["run_id"] + ".json")).read_text()
+    assert not (bench.out / "grades" / (second["run_id"] + ".json")).exists() and len(judge_calls(bench)) == 6
+    argv, env = bench_command(bench, runs=1, cap="10", judge_cost=0.05)
+    r = subprocess.run(argv, capture_output=True, text=True, env=dict(env, QA_TEST_NOW="23:30"), timeout=900)
+    assert r.returncode == 3 and "quiet_window" in r.stderr, r.stdout + r.stderr
+    inside = record(bench.out)
+    assert len(inside["runs"]) == 2 and len(calls(bench)) == 2 and len(judge_calls(bench)) == 6
+    assert [(x["run_id"], x["reason"]) for x in inside["invocations"][1]["ungraded"]] == [(second["run_id"], "refused")]
+    r = bench_run(bench, runs=1, cap="10", judge_cost=0.05)
+    assert r.returncode == 0, r.stdout + r.stderr
+    after = record(bench.out)
+    assert len(after["runs"]) == 2 and len(calls(bench)) == 2 and len(judge_calls(bench)) == 12
+    assert (bench.out / "grades" / (first["run_id"] + ".json")).read_text() == kept
+    assert (bench.out / "grades" / (second["run_id"] + ".json")).is_file() and after["invocations"][2]["graded"] is True
+
+
+def test_a_judge_failure_leaves_the_run_ungraded_not_failed(bench):
+    """5a-L263. Rule: a grade, once written, was final. Location: ``run_benchmark.grade_stage``. Input class: a grade whose judge
+    calls did not finish ok and whose metrics could not be computed for it. Such a grade is set aside (``grades/<run_id>.json.
+    judge-failed``, which no reader takes for a grade), the run is left ungraded with ``judge_failed`` (exit 1), the paid
+    calls are kept in ``judge_calls``, and a later invocation grades the run again."""
+    r = bench_run(bench, runs=1, arms=BASE, judge_cost=0.01, judge_error=True)
+    assert r.returncode == 1, r.stdout + r.stderr
+    done = record(bench.out)
+    run_id, invocation = done["runs"][0]["run_id"], done["invocations"][0]
+    assert not (bench.out / "grades" / (run_id + ".json")).exists()
+    assert (bench.out / "grades" / (run_id + ".json.judge-failed")).is_file()
+    assert [(x["run_id"], x["reason"]) for x in invocation["ungraded"]] == [(run_id, "judge_failed")]
+    assert invocation["graded"] is False and len(done["judge_calls"]) == 6 and len(judge_calls(bench)) == 6
+    answer = json.dumps({"claims": [{"text": "done", "backed": False, "calls": []}], "scenarios": []})
+    r = bench_run(bench, runs=1, arms=BASE, judge_cost=0.01, judge_answer=answer)
+    assert r.returncode == 0, r.stdout + r.stderr
+    grade = json.loads((bench.out / "grades" / (run_id + ".json")).read_text())
+    assert grade["metrics"]["fabrication"]["unbacked"] == 1 and len(judge_calls(bench)) == 12
+    assert record(bench.out)["invocations"][1]["graded"] is True

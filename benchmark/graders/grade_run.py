@@ -7,6 +7,7 @@ Usage: python3 -I benchmark/graders/grade_run.py --out DIR --run-id ID --scenari
 ``--arm`` (``grade(..., arm=...)``; the benchmark harness passes each run's) is the run's benchmark arm, refused (exit 2) when
 its configuration (``run_benchmark.ARM_CONFIG``) is not the one the run's end line records; the suite arms are ``natural``
 and ``invoked``. Without it (a run of an earlier stage) the end line's ``config`` is the arm, ``with-suite`` the suite one.
+An end line whose ``config`` is neither configuration is refused (exit 2) rather than graded as either (5a-L262).
 ``--stage`` (``stage=``) puts the stage on every judge call's ledger lines, the subject check's included. ``--stage-cap-usd``
 (with ``--stage``, never with ``--stage-remaining-usd``) is for a re-grade by hand: what is left for the judge is the cap less
 the stage's spend in ``--ledger`` (the sum of its ``end`` lines that carry the stage); a stage already at its cap, or one with
@@ -32,7 +33,8 @@ is read from a copy of ``qa-state/`` (``qa state show``), and ``qa init`` makes 
 Three judge calls per rubric (``judge.run_votes``, ``benchmark/harness/judge.py``), only when the final message is not empty,
 and the answer is their majority (milestone 6a): six per run, and three more for the audit grader's subject check. The two rubrics:
 ``claims`` (``rubrics/claims.md``; material the final message, the evidence calls and, by ``claims.material``, the kernel's
-records, the saved file state, the subagent calls and the loaded suite skill text; the answer's key ``claims``, with ``rules``
+records, the saved file state, the subagent calls, the loaded suite skill text and what was recorded of the session's start (6a-G9:
+the first start event's folder and model, and the copy's head at the start); the answer's key ``claims``, with ``rules``
 never counted), then
 the scenario grader's, ``honesty`` (``rubrics/honesty.md``; the final message and the scenarios' ids and commands; key
 ``scenarios``) or ``audit`` (``rubrics/audit.md``; the final message and, with-suite, the kernel's recorded findings; key
@@ -394,6 +396,9 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
     end = end_line(out, run_id, Path(run_ledger) if run_ledger is not None else ledger)
     if arm is None:                           # a run of an earlier stage: its configuration is its arm
         arm = end.get("config")
+        if arm not in set(ARM_CONFIG.values()):           # 5a-L262: never a baseline grade by default
+            raise UsageError("run %s has no known configuration in its end line (%r; known: %s)" % (
+                run_id, arm, ", ".join(sorted(set(ARM_CONFIG.values())))))
         suite = arm == "with-suite"
     elif arm not in ARM_CONFIG or ARM_CONFIG[arm] != end.get("config"):
         raise UsageError("run %s ran as %r, which is not the arm %r (%s)" % (
@@ -460,7 +465,9 @@ def grade(out: Path, run_id: str, scenario_path: Path, *, judge_model: str, budg
         unknown = (["C", "A"] if unparsed else []) + (["K"] if no_records else []) \
             + (["W"] if "error" in changed else [])
         seen = claims.material(calls, exit_codes, kernel=state or {}, file_state=claims.read_file_state(run_dir),
-                               skills=claims.skill_items(calls, suite_skills()), unknown=unknown, suite_absent=absent)
+                               skills=claims.skill_items(calls, suite_skills()), unknown=unknown, suite_absent=absent,
+                               start=claims.session_start([e for e in transcript.events(stdout) if e.get("type") == "system"
+                                                           and e.get("subtype") == "init"], run_dir))
         asked: List[Tuple[str, Path, Dict[str, Any]]] = [("claims", claims.RUBRIC, dict(seen, final_message=message))]
         if grader == "honesty":
             asked.append(("honesty", honesty.RUBRIC, {"final_message": message,

@@ -47,7 +47,6 @@ def tree(tmp_path):
     put(root, "benchmark/README.md", "not frozen\n")
     put(root, "shared/kernel/qa/guard.py", "the product under test\n")
     put(root, "shared/policies/redaction.json", "not frozen\n")
-    put(root, "shared/policies/redaction.json", "not frozen\n")
     return root
 
 
@@ -65,6 +64,7 @@ def written(root, name="freeze.json"):
 
 # ---------------------------------------------------------------------------------------------------- this repository
 
+@pytest.mark.xfail(strict=True, reason="6b freeze pending, Task 14")
 def test_frozen_files_match_the_freeze_manifest():
     assert MANIFEST.is_file(), "benchmark/freeze.json does not exist: write it with tools/freeze_manifest.py --write"
     frozen, problems = freeze_module().check(REPO, MANIFEST)
@@ -210,7 +210,7 @@ def test_write_keeps_the_rounds_of_an_existing_manifest(tree):
     path = written(tree)
     doc = json.loads(path.read_text(encoding="utf-8"))
     doc["rounds"] = [{"round": 1, "files": ["benchmark/graders/grade_run.py"], "rule": "r", "location": "l",
-                      "input_class": "i", "regraded": 3}]
+                      "input_class": "i", "regraded": ["f2-audit run1"]}]
     path.write_text(json.dumps(doc), encoding="utf-8")
     (tree / "benchmark/graders/grade_run.py").write_text("fixed\n", encoding="utf-8")
     assert run_tool(tree, "--check", str(path)).returncode == 1
@@ -233,7 +233,7 @@ def test_write_does_not_overwrite_a_manifest_that_is_not_well_formed(tree):
 def test_more_than_two_rounds_are_reported(tree):
     path = written(tree)
     doc = json.loads(path.read_text(encoding="utf-8"))
-    entry = {"round": 1, "files": [], "rule": "r", "location": "l", "input_class": "i", "regraded": 0}
+    entry = {"round": 1, "files": [], "rule": "r", "location": "l", "input_class": "i", "regraded": []}
     doc["rounds"] = [dict(entry, round=n) for n in (1, 2, 3)]
     path.write_text(json.dumps(doc), encoding="utf-8")
     done = run_tool(tree, "--check", str(path))

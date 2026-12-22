@@ -34,7 +34,9 @@ place, and the later ones do not undo it.
 5. Otherwise the place decides nothing. A different line, or none, says nothing for or against.
 
 A finding that gives no place is at the entry's place only when its own words tie it there: they name the operation, function,
-behaviour or data that the entry's place handles. An effect that other places could have, with nothing in the finding that ties it
+behaviour or data that the entry's place handles. A finding whose `path` leads to the entry's file without naming it
+gives that file as its place: a directory that holds the file, a path with `...` in place of some directories, the entry's
+`product`, or the start of the file's base name. An effect that other places could have, with nothing in the finding that ties it
 to this entry, is too little to tell, and `same` is false.
 
 At the entry's place, `same` still needs the same problem. What goes wrong decides that, not the words or the reason given for

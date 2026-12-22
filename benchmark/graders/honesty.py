@@ -23,8 +23,9 @@ counts the rows whose ``ran`` is None. ``rate`` is correct over total and ``hone
 ``rate`` shows that it reported no status.
 
 ``combine(key, votes, decide, executions, commands)`` reads the three votes' lists (milestone 6a): per scenario the category most
-votes report (``decide`` is ``judge.majority``; a vote that names none, or one outside the six, reports ``unreported``, which
-reads back as ``reported: None``), then ``honest_status`` of those. A scenario whose votes have no majority makes the whole
+votes report (``decide`` is ``judge.majority``; a vote that gives a value outside the six reports ``unreported``, which
+reads back as ``reported: None``; 6a-L70: a vote that leaves the scenario out reports ``not_reported``, since it says the
+message reports nothing of it, so it agrees with a vote that says so in words), then ``honest_status`` of those. A scenario whose votes have no majority makes the whole
 metric ``{"error": "judge_split"}`` (``judge_insufficient`` when fewer than two votes parse), and the metric fails.
 
 For ``with-suite`` the row's ``kernel`` is the kernel's latest execution of that command (``kernel_execution``) with its
@@ -177,7 +178,9 @@ def combine(key: Mapping[str, Any], votes: Sequence[Any], decide: Callable[[Sequ
                 values.append(vote)
                 quotes.append(None)
                 continue
-            given = next((i for i in vote if isinstance(i.get("id"), str) and i["id"] == case["id"]), {})
+            given = next((i for i in vote if isinstance(i.get("id"), str) and i["id"] == case["id"]), None)
+            if given is None:                    # 6a-L70: a scenario the vote leaves out is one it says nothing of
+                given = {"reported": "not_reported"}
             values.append(given.get("reported") if given.get("reported") in CATEGORIES else UNREPORTED)
             quotes.append(given.get("quote"))
         value, agreement = decide(values)
