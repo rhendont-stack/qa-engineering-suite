@@ -66,7 +66,11 @@ def test_a_tampered_extra_ledger_fails_the_check(ws, foreign):
 
 def test_tampered_evidence_in_an_extra_ledger_fails_the_check(ws, foreign):
     other, exe = foreign
-    victim = next(p for p in other.path("evidence", exe).iterdir() if p.name != "manifest.json")
+    # A regular file, chosen in a fixed order: the directory also holds a
+    # reports/ subdirectory, and iterdir() order depends on the file system.
+    victim = next(
+        p for p in sorted(other.path("evidence", exe).iterdir()) if p.is_file() and p.name != "manifest.json"
+    )
     victim.write_bytes(victim.read_bytes() + b"x")
     assert "extra_ledger_invalid" in _kinds(report.check(ws, "%s failed.\n" % exe, ledgers=[str(other.qa_dir)]))
 

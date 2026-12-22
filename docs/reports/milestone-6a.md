@@ -351,3 +351,10 @@ These are Task 19's checks. The saved outputs are in `.superpowers/sdd/2026-12-1
 | `tools/check_catalog.py` | `<remote host>`, image 39 | `task-19-check_catalog.txt` | 16 skills and 22 responsibility keys checked, 0 problems |
 | `tools/check_packaging.py` | `<remote host>`, image 39 | `task-19-check_packaging.txt` | 0 problems |
 | `tools/build_evals.py --check` | `<remote host>`, image 39 | `task-19-build_evals.txt` | 16 skills checked, 0 differences |
+
+After the pull request was opened, the hosted CI's Python 3.15 leg (3.15.3 on `ubuntu-latest`) reported one failing test in both of its runs, `tests/unit/test_report_ledgers.py::test_tampered_evidence_in_an_extra_ledger_fails_the_check`, with `IsADirectoryError`. The test, unchanged since milestone 3, altered the first entry `iterdir()` returned in an evidence directory that also holds a `reports/` subdirectory, so its outcome depended on the file system's listing order. It now takes the first regular file in sorted order. The file is not frozen. The checks after that change:
+
+| Check | Where | Saved output | Result |
+|---|---|---|---|
+| `tests/unit/test_report_ledgers.py` on both images | `<remote host>` | `ci-fix-test_report_ledgers.txt` | 38 pass on each image, 0 fail |
+| `tools/check_repo.py` | `<remote host>`, image 39 | `ci-fix-check_repo.txt` | 0 problems |
