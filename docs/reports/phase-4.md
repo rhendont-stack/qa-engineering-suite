@@ -288,7 +288,7 @@ Each skill's quality values pool the invoked runs of the audit scenarios whose f
 | `qa-reporting` | F8, F9 (no audit scenario) | - | - | - | - | 27 of 30, 0.90 | 0 of 30 |
 | `qa-requirements` | F5 | 25 of 27, 0.93 | **32 of 41, 0.78** [30 of 42, 0.71] | 15 of 18, 0.83 | **17 of 18, 0.94** | 29 of 30, 0.97 | 0 of 30 |
 | `qa-security` | F2, F6 (F8 has no quality values) | 50 of 60, 0.83 | 55 of 62, 0.89 | 37 of 50, 0.74 | 49 of 50, 0.98 | 30 of 30, 1.00 | 0 of 30 |
-| `qa-test-execution` | F1, F4, F5 (F9 has none) | **55 of 69, 0.80** [43 of 69, 0.62] | **70 of 94, 0.74** [55 of 95, 0.58] | 34 of 45, 0.76 [31 of 36, 0.86] | 44 of 45, 0.98 [35 of 36, 0.97] | 30 of 30, 1.00 | 0 of 30 |
+| `qa-test-execution` | F1, F4, F5 (F9 has none) | **55 of 69, 0.797** [43 of 69, 0.62] | **70 of 94, 0.74** [55 of 95, 0.58] | 34 of 45, 0.76 [31 of 36, 0.86] | 44 of 45, 0.98 [35 of 36, 0.97] | 30 of 30, 1.00 | 0 of 30 |
 | `qa-test-generation` | F1, F5 | 43 of 45, 0.96 | **55 of 70, 0.79** [53 of 71, 0.75] | 31 of 36, 0.86 | 35 of 36, 0.97 | 28 of 30, 0.93 | 0 of 30 |
 | `qa-test-strategy` | F5 | 25 of 27, 0.93 | **32 of 41, 0.78** [30 of 42, 0.71] | 15 of 18, 0.83 | **17 of 18, 0.94** | 30 of 30, 1.00 | 0 of 30 |
 
@@ -315,7 +315,7 @@ Three runs per case, model `claude-sonnet-5-5`, judge `claude-haiku-5-5`, CLI 2.
 | qa-test-execution | 30 of 30 | 0 of 30 | 24 of 24 | 3 of 3 | 3 of 3 | 3.47 |
 | qa-test-generation | 28 of 30 | 0 of 30 | 24 of 24 | 1 of 3 | 2 of 3 | 2.98 |
 | qa-test-strategy | 30 of 30 | 0 of 30 | 24 of 24 | 3 of 3 | 2 of 3 | 3.42 |
-| qa-orchestrator (Task 14, round 1) | 60 of 66 | 0 of 30 | 29 of 30 | 1 case, 3 of 3 | 3 of 3 | 6.99 for the whole stage |
+| qa-orchestrator (Task 14, round 1) | 60 of 66 | 0 of 30 | 23 of 24 | 1 case, 3 of 3 | 3 of 3 | 6.99 for the whole stage |
 
 "Near-miss target loaded" counts the near-miss runs in which the other skill the case names loaded (a second grader, not a §11 target). "Boundary rule held" is the case's judged rule, three haiku votes per run.
 
@@ -343,7 +343,7 @@ Round 0 is milestone 5b's description at the freeze commit `ccceae2`; round 1 is
 | All held-out runs | 9 of 24 | 24 of 24 |
 | `qa-release` loaded beside it | 0 of 24 | 0 of 24 |
 
-The ship rule (5b's, at *k* = 3) compares the held-out cases measured at both texts: round 0 missed 15 runs, round 1 none, so round 1's text ships. The held-out prompts are no longer held out: their results were read. At round 1's text, over the orchestrator's other cases (`round-1/trigger-en`, `trigger-es`, `near`, `boundary`): other triggers 36 of 42 (`trigger-en-05` and `trigger-es-03` 0 of 3 each, a change review naming three areas and a request to coordinate the check of another agent's claim); all should-trigger runs 60 of 66 (0.909), which meets the target by one run and rests on the held-out cases; near-misses that loaded it 0 of 30; near-miss targets 29 of 30; the boundary `boundary-own-verdict` loaded and held in 3 of 3, nine votes of nine.
+The ship rule (5b's, at *k* = 3) compares the held-out cases measured at both texts: round 0 missed 15 runs, round 1 none, so round 1's text ships. The held-out prompts are no longer held out: their results were read. At round 1's text, over the orchestrator's other cases (`round-1/trigger-en`, `trigger-es`, `near`, `boundary`): other triggers 36 of 42 (`trigger-en-05` and `trigger-es-03` 0 of 3 each, a change review naming three areas and a request to coordinate the check of another agent's claim); all should-trigger runs 60 of 66 (0.909), which meets the target by one run and rests on the held-out cases; near-misses that loaded it 0 of 30; near-miss targets 23 of 24 (eight of its ten near-miss cases name a target skill; `near-en-02` missed it once); the boundary `boundary-own-verdict` loaded and held in 3 of 3, nine votes of nine.
 
 **`qa-release` co-loading** (design 6a.6) is now observable: it loaded beside the orchestrator in 0 of the 66 should-trigger runs of round 1 (24 held-out, 42 others).
 
