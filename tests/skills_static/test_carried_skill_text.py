@@ -504,11 +504,19 @@ def test_listed_sdk_levels_are_rated_or_marked_unverified():
     triage = flat(skill_section((MOBILE / "references" / "triage.md").read_text(encoding="utf-8"), "SDK levels"))
     assert "a document that states the lowest level allowed, in the project (`path:line`) or named by the user" in triage
     assert "Never supply a floor from memory" in triage and "`SEC-L1`" in triage
+    # An absent policy is a claim too (fix round 1, I4): step 2 searches for one, and the slot says what was searched.
+    [read] = [line for line in skill_section(skill, "Procedure").split("\n") if line.startswith("2. ")]
+    assert "Before you say that no policy sets a lowest SDK level, search for one" in read and "Note which files you searched." in read
+    assert "only after the search of step 2" in triage
     slot = ("SDK levels: <each level at path:line: FND id, below the floor of <policy path:line> | meets <policy path:line> | not "
-            "verified here: no policy to rate it against>")
+            "verified here: no policy found in <the files searched>>")
     assert slot in [line for lines in blocks(outputs("qa-mobile")) for line in lines]
     [line] = [x for x in skill_section(skill, "Example").split("\n") if x.startswith("SDK levels: ")]
-    assert "not verified here: no policy to rate" in line and re.search(r"build\.gradle:\d+", line)
+    assert re.search(r"build\.gradle:\d+", line)
+    [searched] = re.findall(r"not verified here: no policy found in (.+)$", line)
+    [example] = [x for x in skill_section(skill, "Example").split("\n") if x.startswith("2. ")]
+    assert "Search for a policy" in example and all("`%s`" % name in example for name in searched.split(", ")), searched
+    assert "no policy to rate" not in skill + triage
 
 
 def test_database_text_records_non_atomic_writes_as_findings():
@@ -546,3 +554,11 @@ def test_defects_seen_while_reading_are_recorded_and_rated(skill):
     assert "Defects seen while reading: " in skill_section(text, "Example")
     produces = re.search(r'^  produces: "([^"]*)"$', text, re.M).group(1).split(", ")
     assert "finding" in produces
+
+
+def test_a_skill_that_records_findings_names_the_command_that_updates_one():
+    """FND-016 (fix round 1, minor 5): the hand-off asks a step to update a known finding, so every skill that records findings
+    names `finding update` among its commands."""
+    recording = [s for s in ALL_SKILLS if "finding add" in skill_section(skill_md(s), "Tools")]
+    assert len(recording) == 11, recording
+    assert [s for s in recording if "finding update" not in skill_section(skill_md(s), "Tools")] == []

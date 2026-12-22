@@ -75,4 +75,6 @@ Write each finding with the Write tool under `.qa/work/database/`, then `python3
 
 - `probable_cause` must cite a `path:line`, an `EV-` or an `EXE-` id, or the kernel refuses it. `refs.location` holds a path, or `path::symbol` for a finding in code (the function or method it is in), with no line number.
 - `confirmed` needs the EXE of a run whose result shows the weakness in `evidence`. A lead from `schema_model.py` or from reading the code is `suspected`, and the description says no run showed it.
+- For `non-atomic-write` and `lost-update`, `refs.location` is always `path::symbol`, the function or method that holds the operation, so that two operations of one file stay two findings.
+- `created: false` from `finding add` means that the kernel matched a finding already on record (the same category, rule, place and `key_attributes`) and kept that record's text, not yours. Read it: update it by its ID (`finding update`) when it is the same weakness; otherwise add yours again with the place or the attribute that tells them apart.
 - One finding per weakness. If `finding add` refuses, read `error`, correct the JSON and retry once.

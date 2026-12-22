@@ -36,7 +36,7 @@ Answer "can this schema, these migrations and this code lose, duplicate, orphan 
 
 Every call below is written out in full and run from the project root, one call per Bash command, with no variables, loops, `cd`, pipes or heredocs.
 
-- Kernel: `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-database <command>`, with `init`, `config show`, `config set`, `authorize`, `run`, `ingest`, `finding add --json`, `state show`, `ledger verify`. Every command prints one JSON object. Read `status`, `reason` and `execution` from it.
+- Kernel: `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-database <command>`, with `init`, `config show`, `config set`, `authorize`, `run`, `ingest`, `finding add --json`, `finding update FND --json` (a problem already on record; its `evidence` replaces the old list, so repeat what is there), `state show`, `ledger verify`. Every command prints one JSON object. Read `status`, `reason` and `execution` from it.
 - Schema model: `python3 <skill-dir>/scripts/schema_model.py --migrations <dir> --code <package dir>` writes `.qa/work/database/schema-model.json` and prints the leads, each `approximate`, and the `unreadable` statements.
 - Roundtrip: `<skill-dir>/scripts/migration_roundtrip.py`, only inside `qa run --activity db-ephemeral` on the host, or inside the pinned Python container after `migration_roundtrip.py --copy-to-work` (`references/tools.md`).
 - Race tests and query traces: files you write with the Write tool under `.qa/work/database/`, from `assets/race_template.py` and `references/integrity-checks.md`, run through `qa run`.

@@ -51,7 +51,7 @@ Never put the path in a shell variable, an alias, a function or a loop, never sh
 - Reading: `state show`, `config show`, `changes list` (each recorded file, its sha256 now and whether it changed since), `catalog list`.
 - Trust: `config set project.trust trusted --approval "<the user's words>"`, only to record an approval the user gave in their own words (step 1).
 - Running tests: `run --report 'junit:{evidence}/junit.xml' -- python -m pytest '--junitxml={evidence}/junit.xml' <test file>` (other frameworks: `references/conventions.md`). Never run the test command directly.
-- Recording: `changes record <path> --kind created --tc TC-nnn` (after the file's last edit), `trace scan` (links each `TC-nnn` tag in a test name to its case), `trace link TC-nnn red_check EXE-...`, `finding add --json FILE`, `trace link FND-nnn violates AC-nnn.k`, `trace matrix`.
+- Recording: `changes record <path> --kind created --tc TC-nnn` (after the file's last edit), `trace scan` (links each `TC-nnn` tag in a test name to its case), `trace link TC-nnn red_check EXE-...`, `finding add --json FILE`, `finding update FND --json FILE` (a problem already on record; its `evidence` replaces the old list, so repeat what is there), `trace link FND-nnn violates AC-nnn.k`, `trace matrix`.
 - Worktree: `worktree add HEAD` (prints `.qa/work/wt-<hex>`), `worktree remove .qa/work/wt-<hex>`.
 - Files: the Write and Edit tools. Test files only at granted paths; inputs, patches and worktree edits only under `.qa/work/`.
 - `references/oracles.md` (step 3), `references/red-check.md` (steps 6-7), `references/conventions.md` (step 2).

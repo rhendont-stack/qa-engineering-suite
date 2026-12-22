@@ -1,0 +1,80 @@
+"""The finding templates of the skills, recorded through the kernel: two defects of one file are two findings.
+
+The kernel's identity of a finding is its category, rule, component, location and ``key_attributes``; on a match it keeps the
+old record's text and drops the new one's. A template that leaves the distinguishing part out loses the second defect
+(FND-018, FND-071 and FND-017; 6b Task 10, fix round 1)."""
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from helpers import REPO, base
+from qa import findings, state
+
+SKILLS = REPO / "skills"
+IDENTITY = re.compile(r'"refs": \{"rule": "manual", "location": "[^"]*"\}, "key_attributes": \{[^{}]*\}')
+
+
+def text(*parts):
+    return SKILLS.joinpath(*parts).read_text(encoding="utf-8")
+
+
+def filled(template, **values):
+    """``template`` (JSON text) with each named ``<placeholder>`` replaced; one left over fails the test."""
+    for name, value in values.items():
+        assert "<%s>" % name in template, name
+        template = template.replace("<%s>" % name, value)
+    assert not re.search(r"<[^>]*>", template), template
+    return json.loads(template)
+
+
+def recorded(ws, actor, records):
+    """The ``created`` answer of each ``finding add``, and how many findings the state then holds."""
+    created = [findings.add(ws, actor, record)[1] for record in records]
+    return created, len(state.load(ws)["findings"])
+
+
+@pytest.mark.parametrize("skill", ["qa-requirements", "qa-test-strategy"])
+def test_two_defects_seen_in_one_file_are_two_findings(ws, actor, skill):
+    [identity] = IDENTITY.findall(text(skill, "SKILL.md"))
+
+    def defect(symbol, what, title):
+        return base(category="functional", severity_rationale={"anchor": "FUNC-M1", "modifiers": []}, title=title,
+                    component={"path": "app/a.py"}, **filled("{%s}" % identity, file="app/a.py", symbol=symbol, defect=what))
+
+    created, held = recorded(ws, actor, [defect("renew", "standing not checked", "one"), defect("close", "fee not charged", "two"),
+                                         defect("renew", "limit off by one", "three"), defect("renew", "standing not checked", "again")])
+    assert (created, held) == ([True, True, True, False], 3)
+    assert "`created: false`" in text(skill, "SKILL.md")
+
+
+def test_two_sdk_levels_of_one_file_are_two_findings(ws, actor):
+    triage = text("qa-mobile", "references", "triage.md")
+    template = json.loads(triage.split("```json\n", 1)[1].split("\n```", 1)[0])
+    [key] = set(re.findall(r'`"key_attributes": (\{"setting": "<setting>"\})`', triage))
+
+    def reading(setting):
+        return dict(template, component={"path": "app/build.gradle"}, key_attributes=filled(key, setting=setting),
+                    refs={"rule": "static-review", "location": "app/build.gradle"})
+
+    created, held = recorded(ws, actor, [reading("minSdk"), reading("targetSdk"), reading("signingConfig"), reading("minSdk")])
+    assert (created, held) == ([True, True, True, False], 3)
+    assert "`created: false`" in triage
+    assert '`{"setting": "<setting>"}`' in text("qa-mobile", "SKILL.md")
+
+
+def test_two_non_atomic_operations_of_one_file_are_two_findings(ws, actor):
+    checks = text("qa-database", "references", "integrity-checks.md")
+    template = checks.split("```json\n", 1)[1].split("\n```", 1)[0]
+    rule = "For `non-atomic-write` and `lost-update`, `refs.location` is always `path::symbol`"
+    assert rule in " ".join(checks.split()) and "`created: false`" in checks
+    assert '"location": "<path, or path::symbol for a finding in code; no line number>"' in template
+
+    def operation(symbol):
+        return base(category="data-integrity", severity_rationale={"anchor": "FUNC-H2", "modifiers": []},
+                    component={"path": "app/store.py"}, refs={"rule": "non-atomic-write", "location": "app/store.py::" + symbol},
+                    key_attributes={"rule": "non-atomic-write", "table": "loans", "column": ""})
+
+    assert recorded(ws, actor, [operation("lend"), operation("give_back"), operation("lend")]) == ([True, True, False], 2)

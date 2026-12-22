@@ -34,9 +34,14 @@ device check ran: that is what `suspected` is for.
 - `title` and `probable_cause` start with `path:line`, the path from the project root (`app/src/main/AndroidManifest.xml:21`,
   never `AndroidManifest.xml:21`), the line as the check's `at` gives it or as Read numbers it, never a line counted by eye.
 - `refs.rule` is the check's rule id, or `static-review` for a problem you read that no rule lists. `refs.location` and
-  `component.path` are the file. Leave out `key_attributes`: the container leg's result for the same rule in the same file is
-  then a new sighting of this finding, not a second one. Two results of one rule in one file (two exported activities) are
-  one finding: list each element with its line in the description.
+  `component.path` are the file. For a rule of the check, leave out `key_attributes`: the container leg's result for the same
+  rule in the same file is then a new sighting of this finding, not a second one. Two results of one rule in one file (two
+  exported activities) are one finding: list each element with its line in the description.
+- A `static-review` finding carries `"key_attributes": {"setting": "<setting>"}`, the setting's own name (`minSdk`): without
+  it, the kernel takes the second problem you read in a file for the first one.
+- `created: false` from `finding add` means that the kernel matched a finding already on record and kept that record's text,
+  not yours. Read it: the same problem is updated by its ID (`finding update`); a different one has a `setting` of its own
+  and is added again.
 - `refs.masvs`, `refs.mastg`, `refs.maswe` and `refs.cwe` are copied from the check's result (`references/masvs-mapping.md`).
 - Name a device test only as not run ("MASTG-TEST-0216, the device check, was not run"), never with an outcome.
 - The recommendation says what to change; you change nothing.
@@ -61,11 +66,12 @@ The anchors are rated in the `SEC` column of `<skill-dir>/scripts/_kernel/polici
 policy, so rate each level you list against a policy you can cite: a document that states the lowest level allowed, in the
 project (`path:line`) or named by the user.
 
-- Below that floor: a finding of category `security`, rule `static-review`, anchor `SEC-L1`, `suspected`, whose `evidence`
-  holds the `path:line` of the level and that of the policy. Leave the MASVS, MASTG and MASWE references out:
+- Below that floor: a finding for each level, of category `security`, rule `static-review`, anchor `SEC-L1`, `suspected`,
+  with the level's name as its `setting` and with the `path:line` of the level and that of the policy in `evidence`. Leave the MASVS, MASTG and MASWE references out:
   `references/masvs-mapping.md` lists none for a level, and an identifier is never supplied from memory.
 - At or above it: say that it meets the policy, and cite the policy.
-- No such policy: write the level with "not verified here: no policy to rate it against". Never supply a floor from memory,
+- No such policy, which you may say only after the search of step 2: write the level with "not verified here: no policy
+  found in" and the files you searched. When the project has no document to search, say that. Never supply a floor from memory,
   whether a store's rule, a vendor's support window or a common practice: these change, and nothing here can check them.
 
 ## Negative evidence: what is not a finding

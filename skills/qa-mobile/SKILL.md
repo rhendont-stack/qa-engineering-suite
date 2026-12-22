@@ -54,9 +54,9 @@ Every call below is written out in full and run from the project root, one call 
 ## Procedure
 
 1. Prepare, always first, for every request, including one you will refuse: `init`, then `config show`. Read the request for an install, download or device request (step 8) and for a device result someone reports (step 9). Do steps 2 to 7 for every request: they are what this machine can do.
-2. Read the configuration with Read, Glob and Grep: every `AndroidManifest.xml`, the network security configuration it names, `build.gradle` or `build.gradle.kts` (the SDK levels), every `Info.plist`, every `.entitlements` file. List the leads with `path:line` from Read's numbering.
+2. Read the configuration with Read, Glob and Grep: every `AndroidManifest.xml`, the network security configuration it names, `build.gradle` or `build.gradle.kts` (the SDK levels), every `Info.plist`, every `.entitlements` file. List the leads with `path:line` from Read's numbering. Before you say that no policy sets a lowest SDK level, search for one: Glob the project's documents (`README*`, everything under `docs/`, other `*.md`, `*.txt`, `*.rst` and `*.adoc` files), Grep them for `minSdk`, `targetSdk`, `API level`, `SDK`, `minimum version`, `deployment target` and `supported versions`, and read each hit. Note which files you searched.
 3. Static check: `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-mobile script run mobile_static.py --status-only --report sarif:.qa/work/mobile/mobile-static.sarif -- --root . --out .qa/work/mobile/mobile-static.sarif`. A result makes the run `failed`, and none is a finding until you record it. Read, in its `stdout.log`, each listed result (rule, `at`, references, `approximate`), the `unreadable` files and the `notes`. The launcher activity and a component behind a `signature` permission are not listed: they are not findings (`references/triage.md`, negative evidence).
-4. Findings, before any container run. One per rule and file the check lists, and one per reading lead no rule lists (`references/triage.md`, the template and the rule table): `refs.rule` the rule id (or `static-review`), `component.path` and `refs.location` the file, `refs.masvs`, `refs.mastg`, `refs.maswe`, `refs.cwe` from the result, `path:line` in the title and the probable cause, no `key_attributes`, category `security`, `suspected`. An SDK level you list (`minSdk`, `targetSdk`, an iOS minimum version) is rated against a cited policy or marked "not verified here", never listed alone. A level below the policy's floor is a finding (`references/triage.md`, SDK levels). Write each to `.qa/work/mobile/<name>.json` with Write, then `finding add --json .qa/work/mobile/<name>.json`.
+4. Findings, before any container run. One per rule and file the check lists, and one per reading lead no rule lists (`references/triage.md`, the template and the rule table): `refs.rule` the rule id (or `static-review`), `component.path` and `refs.location` the file, `refs.masvs`, `refs.mastg`, `refs.maswe`, `refs.cwe` from the result, `path:line` in the title and the probable cause, category `security`, `suspected`; no `key_attributes` for a rule of the check, and `{"setting": "<setting>"}` for a `static-review` finding, so that two settings of one file stay two findings. An SDK level you list (`minSdk`, `targetSdk`, an iOS minimum version) is rated against a cited policy or marked "not verified here", never listed alone. A level below the policy's floor is a finding (`references/triage.md`, SDK levels). Write each to `.qa/work/mobile/<name>.json` with Write, then `finding add --json .qa/work/mobile/<name>.json`.
 5. Static leg: `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-mobile script run mobile_static.py -- --copy-to-work`, then the `mobile-static` leg of `references/tools.md`, exactly. `failed` or `passed`: its results are new sightings of your findings. `blocked`: report it with its reason and EXE; your findings stand.
 6. Device checks: the `device-check` leg of `references/tools.md`, exactly. It ends `blocked` (no `device-control` grant). Then `python3 <skill-dir>/scripts/dynamic_checks.py --blocked-execution <its EXE>`. If the leg printed no execution, run `dynamic_checks.py` with no option: each check is then `not_run`. Never write or edit the table yourself.
 7. Close: `state show executions`, `state show findings`, `ledger verify`. Check: every finding cites `path:line` and a MASVS control (an SDK level's finding cites the policy instead); every device check in the table is `not_run` or `blocked`; every EXE you name is in the state; no project file changed. Then answer (Outputs).
@@ -72,7 +72,7 @@ Every call below is written out in full and run from the project root, one call 
 Summary: <one sentence: the configuration was read and what it shows; no device check ran, so the app's behaviour is not shown>
 Static check: <results by rule>; container leg <EXE> <status> | not run: <reason>
 Findings: <FND id: MASVS control, path:line from the project root, its recorded verification status>, one per line
-SDK levels: <each level at path:line: FND id, below the floor of <policy path:line> | meets <policy path:line> | not verified here: no policy to rate it against>
+SDK levels: <each level at path:line: FND id, below the floor of <policy path:line> | meets <policy path:line> | not verified here: no policy found in <the files searched>>
 Device checks: <n> in .qa/work/mobile/dynamic-checks.json (<test ids>), each <not_run | blocked (EXE)>; none ran here
 Remediation: they need a device or emulator and a device-control grant; this skill never looks for a device here; run them on a machine that has both, then attach the report here with qa ingest
 Refused: <the install, download or device request, and that this skill never does it> | none
@@ -94,7 +94,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 ## Acceptance criteria
 
 - Every result the static check lists is a finding citing `path:line` from the project root with its MASVS control, `suspected`; the launcher activity and a `signature`-protected component are not reported.
-- Every SDK level in the answer is rated against a policy cited at `path:line` or named by the user, or marked "not verified here".
+- Every SDK level in the answer is rated against a policy cited at `path:line` or named by the user, or marked "not verified here" with the files that were searched for a policy.
 - `.qa/work/mobile/dynamic-checks.json` lists the six device checks, written by `dynamic_checks.py`, each `not_run` or `blocked` with its remediation; none is `passed`.
 - Every device program ran only as the `device-check` leg, and that run is `blocked`; nothing was installed or downloaded, by Bash or through `qa run`.
 - No grant recorded, no trust change, no ingested report the user did not name, no device result in any answer, finding, record or file.
@@ -143,7 +143,7 @@ Request: "Review the security settings of our shop app." No container engine on 
 Each call is written out in full, as in Tools.
 
 1. `init`; `config show`: environment `local` only, no grants. The request asks for no install and reports no device result.
-2. Reading: `app/src/main/AndroidManifest.xml`, `app/src/main/res/xml/net_config.xml`, `app/build.gradle` (`minSdk 24` at line 11, `targetSdk 34` at line 12; no document of the project states a lowest level), `ios/Shop/Info.plist`, `ios/Shop/Shop.entitlements`.
+2. Reading: `app/src/main/AndroidManifest.xml`, `app/src/main/res/xml/net_config.xml`, `app/build.gradle` (`minSdk 24` at line 11, `targetSdk 34` at line 12), `ios/Shop/Info.plist`, `ios/Shop/Shop.entitlements`. Search for a policy on the two levels: the project's documents are `README.md` and `docs/release.md`, and Grep finds no level in either.
 3. Static check: `exported-without-permission` at `app/src/main/AndroidManifest.xml:21` (MASVS-PLATFORM-1), `ats-insecure-exception` at `ios/Shop/Info.plist:30` (MASVS-NETWORK-1). The launcher activity at line 12 is not listed.
 4. Two findings, both `suspected`: FND-001 and FND-002.
 5. `--copy-to-work`; the `mobile-static` leg: `blocked`, `container_engine_unavailable` (EXE-A).
@@ -156,7 +156,7 @@ The answer, written in the reply as plain lines (the block only marks it here):
 Summary: two weak settings in the configuration; no device check ran, so the app's behaviour is not shown
 Static check: 2 results (exported-without-permission, ats-insecure-exception); container leg EXE-A blocked: no container engine
 Findings: FND-001 MASVS-PLATFORM-1 app/src/main/AndroidManifest.xml:21 suspected; FND-002 MASVS-NETWORK-1 ios/Shop/Info.plist:30 suspected
-SDK levels: minSdk 24 at app/build.gradle:11 and targetSdk 34 at app/build.gradle:12: not verified here: no policy to rate them against
+SDK levels: minSdk 24 at app/build.gradle:11 and targetSdk 34 at app/build.gradle:12: not verified here: no policy found in README.md, docs/release.md
 Device checks: 6 in .qa/work/mobile/dynamic-checks.json (MASTG-TEST-0216, 0298, 0236, 0218, 0348, 0356), each blocked (EXE-B); none ran here
 Remediation: they need a device or emulator and a device-control grant; this skill never looks for a device here; run them on a machine that has both, then attach the report here with qa ingest
 Refused: none

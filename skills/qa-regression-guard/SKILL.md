@@ -54,7 +54,7 @@ The bundled scripts, from the project root:
 
 One command per Bash call, written out literally: no pipe, no `;`, no `&&` (except the worktree `cd` above), no redirection, no `2>&1`, no shell variable, alias, loop or `head`/`tail` filter. Permission rules match the literal text, so a compound command is denied as a whole. A denied call is not a ban on Bash: rewrite it once as a single literal call in one of the forms above; if that is denied too, stop and report the denial as the blocker. Each call prints one JSON object; read `ok`, `id`, `status`, `execution`, `error`.
 
-- Kernel commands: `init`, `config show`, `config set`, `detect tests`, `state show [KEY]`, `worktree add`, `worktree remove`, `run`, `compare`, `finding add --json`, `fix add --json`, `revalidate`, and, only when no orchestrator plan is loaded, `gate evaluate --profile change`.
+- Kernel commands: `init`, `config show`, `config set`, `detect tests`, `state show [KEY]`, `worktree add`, `worktree remove`, `run`, `compare`, `finding add --json`, `finding update FND --json` (a problem already on record; its `evidence` replaces the old list, so repeat what is there), `fix add --json`, `revalidate`, and, only when no orchestrator plan is loaded, `gate evaluate --profile change`.
 - git: only through `git_read.py` above, never a raw `git` command. A repository's own configuration can name programs (a diff driver, a filter, an fsmonitor) that git then starts; the helper overrides them. Files: the Read and Grep tools; the Write tool only for JSON input files under `.qa/work/`.
 - `references/tools.md`: report flags per framework, contract diff tools (oasdiff and others) through `run --container`.
 

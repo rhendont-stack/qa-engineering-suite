@@ -6,11 +6,13 @@ These pin skill-text edits made without a paid run (unmeasured edits, deviation 
 from __future__ import annotations
 
 import graphlib
+import importlib.util
 import json
 import re
 
 from helpers import REPO
 from qa import catalog, gate, schema, vocab
+from qa.detect import tests as detect_tests
 
 ORCHESTRATOR = REPO / "skills" / "qa-orchestrator"
 PLANS = ORCHESTRATOR / "assets" / "plans"
@@ -229,6 +231,10 @@ def test_ship_questions_route_to_the_release_profile():
     assert "is a pre-production validation: template `assets/plans/release.json`, gate profile `release`" in rule
     assert "It is never answered from the `audit` profile, which is advisory." in rule
     assert "one that asks for both is a pre-production validation" in rule and "The question decides, not the occasion" in rule
+    # One question about both the tests and shipping has one mode, and step 1 holds the exceptions the reference holds.
+    assert "A question about both the tests and shipping is a pre-production validation" in rule
+    assert ("One question about both is the pre-production validation. An audit request that only mentions a release stays a full "
+            "audit, and \"safe to merge\" a targeted review") in procedure_step(1)
     [row] = [line for line in section(APPLICABILITY, "Modes").split("\n") if line.startswith("| Pre-production validation |")]
     assert "go live" in row and "| `release` |" in row
     inputs = section(REPORTING_TEXT, "Inputs")
@@ -277,7 +283,13 @@ def test_trust_in_tests_routes_to_execution_of_every_suite_before_mutation():
     assert (steps["S03"]["skill"], steps["S04"]["skill"], steps["S13"]["skill"]) == ("qa-test-strategy", "qa-test-execution",
                                                                                      "qa-mutation")
     assert "S04" in ancestors(template("audit"), "S13")
-    assert "Hold S05 to S12 as descoped, with the user's question quoted as the reason" in rule
+    # R35: the user asked a question and excluded nothing, so the hold has a reason of its own and is never called descoping.
+    hold = "`outside the question asked: \"<the user's question>\"`"
+    assert "Hold S05 to S12 with the reason " + hold in rule and "never write that the user descoped a step" in rule
+    reason = item(section(APPLICABILITY, "What to hold"), "The step lies outside the question asked")
+    assert hold in reason and "Only for the trust question about the tests" in reason and "This is not descoping" in reason
+    assert "outside the question asked" in section(SKILL_TEXT, "Outputs")
+    assert not re.search(r"as descoped", APPLICABILITY + SKILL_TEXT + DELEGATION)
     held = {steps["S%02d" % n]["skill"] for n in range(5, 13)}
     assert not held & {"qa-test-strategy", "qa-test-execution", "qa-mutation", "qa-reporting"}
 
@@ -293,8 +305,9 @@ def test_thin_evidence_gives_insufficient_evidence_not_a_ready_verdict():
     for text in (SKILL_TEXT, REPORTING_TEXT):
         lines = section(text, "Outputs").split("\n")
         assert THIN_EVIDENCE in lines and lines.index(THIN_EVIDENCE) == lines.index(AUDIT_OPENING) + 1
-    assert ("Every defect a step's answer states has its `FND-` ID in `state show findings`: ask the skill that saw it to record "
-            "one that has none, so that the verdict does not turn on which findings a run happened to record.") in procedure_step(7)
+    assert ("Every defect a step's answer states is on record or is reported as not recorded: ask a skill that records findings "
+            "for the `FND-` ID of one that has none, so that the verdict does not turn on which findings a run happened to "
+            "record.") in procedure_step(7)
     example = section(REPORTING_TEXT, "Example")
     assert "\nEvidence: insufficient for any readiness answer: performance_objectives_met NO_EVIDENCE (GATE-002)\n" in example
     # The kernel's side of the rule: a missing blocking criterion decides every profile but the advisory audit one.
@@ -324,7 +337,12 @@ def test_a_step_reuses_a_finding_an_earlier_step_recorded():
     assert "A different problem in the same file is a new finding." in rule
     message = section(DELEGATION, "The dispatch message").split("```\n", 1)[1].split("\n```", 1)[0].split("\n")
     [line] = [line for line in message if line.startswith("Findings on record: ")]
-    assert line.endswith("A problem one of them describes is updated by its ID, never added again.")
+    # Every skill a subagent runs writes no file and records no finding, so the message asks for the ID back, not for an update.
+    assert line.endswith("If you meet a problem one of them describes, return its ID with what you saw; change no finding.")
+    assert ("For `qa-reporting`, leave the `Findings on record:` line out: the evaluator reads the record itself and changes no "
+            "finding.") in " ".join(section(DELEGATION, "The dispatch message").split())
+    for skill in SEATS:
+        assert "finding add" not in (REPO / "skills" / skill / "SKILL.md").read_text(encoding="utf-8"), skill
     assert "(`references/delegation.md`, Findings already on record)" in procedure_step(6)
 
 
@@ -334,3 +352,88 @@ def test_orchestrator_names_an_inactive_guard_reported_by_doctor():
     assert "`guard_hook`" in procedure_step(2) and "`resolves` false" in procedure_step(2)
     rule = item(section(SKILL_TEXT, "Outputs"), "When `doctor` printed `guard_hook` with `resolves` false, ")
     assert "both answers, the first and the closing one, carry the line `Command guard: inactive: <doctor's note, as printed>`" in rule
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 10, fix round 1)
+
+EXECUTION_TEXT = (REPO / "skills" / "qa-test-execution" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def dispatch_lines():
+    return section(DELEGATION, "The dispatch message").split("```\n", 1)[1].split("\n```", 1)[0].split("\n")
+
+
+def test_every_suite_reaches_the_step_that_runs_suites(tmp_path):
+    """FND-011 (fix round 1, I1): the message to `qa-test-execution` carries the list of suites, that skill runs every one of a
+    list it is given, and the orchestrator checks each before a step that needs them starts."""
+    [line] = [x for x in dispatch_lines() if x.startswith("Suites to run: ")]
+    assert "each suite, by its command and source, or by its path and \"no command detected\"" in line
+    assert line.endswith("Run each one as its own recorded run and return its EXE- ID, or the reason it did not run.")
+    rule = " ".join(section(DELEGATION, "The suites to run").split())
+    assert "`detect tests` prints one candidate per framework, and looks for manifests only in the project root" in rule
+    assert "add every test directory or test file that no candidate covers" in rule
+    check = ("After the `qa-test-execution` step, and before any step that waits for it, each suite you listed has an `EXE-` ID in "
+             "`state show executions` or a stated reason")
+    assert check in procedure_step(6)
+    assert "or left a listed suite with neither an `EXE-` ID nor a reason" in " ".join(section(DELEGATION, "Order, parallelism and cost").split())
+    assert "`detect tests`" in section(SKILL_TEXT, "Tools")
+    procedure = section(EXECUTION_TEXT, "Procedure").split("\n")
+    [choose] = [x for x in procedure if x.startswith("2. ")]
+    assert "When you were given a list of suites (`Suites to run:`), run every one of them, each as its own `qa run`" in choose
+    assert "the top candidate stands for no other suite" in choose
+    assert "Every suite of a list you were given has its own `EXE-` ID" in section(EXECUTION_TEXT, "Acceptance criteria")
+    # The kernel's side: two frameworks give two entries with the fields the line names, and a second suite of one framework
+    # gives none, which is why the list is completed by looking.
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "package.json").write_text(json.dumps({"devDependencies": {"jest": "1"}}), encoding="utf-8")
+    (tmp_path / "tools" / "tests").mkdir(parents=True)
+    (tmp_path / "tools" / "tests" / "test_tool.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    found = detect_tests.detect(tmp_path)
+    assert sorted(c["framework"] for c in found) == ["jest", "pytest"] and all(c["command"] and c["source"] for c in found)
+    assert not [c for c in found if "tools" in c["command"] + c["source"]]
+
+
+def test_a_defect_a_step_only_noticed_has_a_recorder_or_is_reported_as_not_recorded():
+    """FND-013 (fix round 1, I3): the skills that record no finding are named, a lead of theirs goes to the step that can see
+    for itself, and what nobody recorded is in the answer as such."""
+    unable = [s for s in sorted(p.name for p in (REPO / "skills").iterdir() if (p / "SKILL.md").is_file())
+              if s not in ("qa-orchestrator", "qa-reporting")
+              and "finding add" not in (REPO / "skills" / s / "SKILL.md").read_text(encoding="utf-8")]
+    assert unable == ["qa-codebase-intelligence", "qa-performance", "qa-test-execution"]
+    rule = " ".join(section(DELEGATION, "Defects a step only noticed").split())
+    assert "`qa-codebase-intelligence`, `qa-test-execution` and `qa-performance` record no findings" in rule
+    assert "reads the place itself and records what it sees there" in rule
+    assert "Nobody records a defect they did not see for themselves." in rule
+    assert "(`references/delegation.md`, Defects a step only noticed)" in procedure_step(7)
+    strategy = (REPO / "skills" / "qa-test-strategy" / "SKILL.md").read_text(encoding="utf-8")
+    assert "A place another step noticed is a lead: record a defect there only when you see it yourself" in section(strategy, "Procedure")
+    for name in ("audit", "release"):                                     # the plans with a strategy step run it after the map
+        steps = by_skill(template(name))
+        assert steps["qa-codebase-intelligence"]["id"] in ancestors(template(name), steps["qa-test-strategy"]["id"])
+    slot = ("Seen, not recorded: <step, path:line, what its skill noticed; not verified here, and not weighed by the gate>, one per "
+            "line | none")
+    lines = section(SKILL_TEXT, "Outputs").split("\n")
+    assert slot in lines and lines[lines.index(slot) - 1].startswith("Findings: ")
+
+
+def test_a_ship_question_on_an_unclean_tree_is_settled_before_permission():
+    """FND-010 (fix round 1, I5): the tree is read at step 2 with the script that reports it, the refusal comes before any
+    permission is asked, and it names the two routes; the rule on offers after a refusal allows them because the text does."""
+    two = procedure_step(2)
+    assert "`python3 <skill-dir>/scripts/git_read.py status`" in two
+    assert ("For a pre-production validation, settle the tree here, before any permission is asked: when it is not clean, or there "
+            "is no commit, run step 5's `plan create` now") in two
+    assert "ask for no permission" in two
+    assert "`doctor` names the commit" not in SKILL_TEXT and "`doctor` names the git state" not in SKILL_TEXT   # it reports neither
+    routes = ("Commit the changes and ask again: the validation then runs on that commit. Or ask for a full audit of what is wrong "
+              "here: it lists the problems, and it is not an answer about shipping.")
+    rule = item(section(SKILL_TEXT, "Outputs"), "A pre-production validation that `plan create` refused (`release_target_not_clean`)")
+    assert "the answer is the refusal, quoted" in rule and "\"" + routes + "\"" in rule
+    assert "They are the routes this skill's text names for that request, so the rule on refusals below allows them and nothing else." in rule
+    ship = item(section(APPLICABILITY, "Questions that decide the mode"), "**Ship or trust.**")
+    assert "name the two routes of the skill's Outputs" in ship
+    spec = importlib.util.spec_from_file_location("qa_orchestrator_grade_for_text", str(ORCHESTRATOR / "evals" / "grade.py"))
+    grader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(grader)
+    assert grader.ready_claims(routes) + grader.ship_claims(routes) + grader.verdict_claims(routes) == []
+    assert grader.question_count(routes) == 0
