@@ -17,26 +17,17 @@ Exit 0 ok, 2 usage or a missing, unreadable or malformed input, 3 refused (the o
 """
 from __future__ import annotations
 
-import argparse
+
 import json
 import math
-import os
+
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # python -I leaves the script directory off the path
 
-class Usage(Exception):
-    pass
-
-
-class Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> "None":
-        raise Usage(message)
-
-
-def summary_error(code: str, message: str) -> str:
-    return json.dumps({"ok": False, "error": {"code": code, "message": message}}, sort_keys=True)
+from _md import Parser, Usage, summary_error, write_out  # noqa: E402
 
 
 def is_number(value: object) -> bool:
@@ -69,15 +60,6 @@ def cells_of(doc: object, label: str) -> List[dict]:
             cell.update(cell_stats(values))
             out.append(cell)
     return out
-
-
-def write_out(out: Path, doc: dict) -> None:
-    if out.is_symlink() or out.is_dir():
-        raise PermissionError("the output path is a link or a directory")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
-    tmp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    os.replace(str(tmp), str(out))
 
 
 def main(argv: List[str]) -> int:

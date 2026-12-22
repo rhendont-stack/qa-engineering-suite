@@ -17,13 +17,18 @@ Exit 0 ok, 2 usage or a missing input, 3 refused (the output path is a link or a
 """
 from __future__ import annotations
 
-import argparse
+
 import json
-import os
+
 import re
 import sys
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # python -I leaves the script directory off the path
+
+import _md  # noqa: E402
+from _md import Parser, Usage, summary_error, write_out  # noqa: E402
 
 # Strongest first. English words are the suite's own register; the Spanish words are there because the suite answers in the
 # user's language and its documents quote requirement text in Spanish. Plain "can" and "could" are left out on purpose:
@@ -50,53 +55,6 @@ def _compile() -> Dict[str, "re.Pattern[str]"]:
 
 
 PATTERNS = _compile()
-HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-
-
-class Usage(Exception):
-    pass
-
-
-class Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> "None":
-        raise Usage(message)
-
-
-def summary_error(code: str, message: str) -> str:
-    return json.dumps({"ok": False, "error": {"code": code, "message": message}}, sort_keys=True)
-
-
-def markdown_lines(text: str) -> Iterator[Tuple[int, str, str, bool]]:
-    """(line number, line, section, in_code) for every line after the front matter; headings are not code."""
-    lines = text.splitlines()
-    start = 0
-    if lines and lines[0].strip() == "---":
-        for index in range(1, len(lines)):
-            if lines[index].strip() == "---":
-                start = index + 1
-                break
-    section = ""
-    fence: Optional[str] = None
-    for number in range(start, len(lines)):
-        line = lines[number]
-        match = FENCE.match(line)
-        if fence is not None:
-            closes = match is not None and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) \
-                and not line.strip().strip(fence[0])
-            yield number + 1, line, section, True
-            if closes:
-                fence = None
-            continue
-        if match is not None:
-            fence = match.group(1)
-            yield number + 1, line, section, True
-            continue
-        heading = HEADING.match(line)
-        if heading is not None:
-            section = heading.group(1).strip()
-        yield number + 1, line, section, False
-
 
 def modality_of(line: str) -> Optional[str]:
     for modality in MODALITIES:
@@ -105,41 +63,24 @@ def modality_of(line: str) -> Optional[str]:
     return None
 
 
-def skill_files(skill: Path) -> List[Path]:
-    found = [skill / "SKILL.md"] if (skill / "SKILL.md").is_file() else []
-    references = skill / "references"
-    if references.is_dir():
-        found.extend(sorted(p for p in references.glob("*.md") if p.is_file()))
-    return found
-
-
 def collect(root: Path) -> Tuple[List[dict], int]:
     rules: List[dict] = []
     skills = 0
-    for skill in sorted(p for p in root.iterdir() if p.is_dir()):
-        files = skill_files(skill)
+    for skill in _md.skill_dirs(root):
+        files = _md.skill_files(skill)
         if not files:
             continue
         skills += 1
         for path in files:
             text = path.read_text(encoding="utf-8")
-            for number, line, section, in_code in markdown_lines(text):
-                if in_code or not line.strip():
+            for number, line, section, role in _md.walk(text):
+                if role not in (_md.TEXT, _md.HEADING_LINE) or not line.strip():
                     continue
                 modality = modality_of(line)
                 if modality is not None:
                     rules.append({"skill": skill.name, "section": section, "line": number, "text": line.strip(),
                                   "modality": modality, "path": path.relative_to(root).as_posix()})
     return rules, skills
-
-
-def write_out(out: Path, doc: dict) -> None:
-    if out.is_symlink() or out.is_dir():
-        raise PermissionError("the output path is a link or a directory")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
-    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(str(tmp), str(out))
 
 
 def main(argv: List[str]) -> int:
@@ -159,7 +100,7 @@ def main(argv: List[str]) -> int:
         print(summary_error("input_unreadable", type(exc).__name__))
         return 2
     try:
-        write_out(Path(args.out), {"rules": rules})
+        write_out(Path(args.out), {"rules": rules}, ensure_ascii=False)
     except PermissionError as exc:
         print(summary_error("refused", str(exc)))
         return 3

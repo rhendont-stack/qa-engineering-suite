@@ -17,64 +17,22 @@ Exit 0 ok, 2 usage or a missing input, 3 refused (the output path is a link or a
 """
 from __future__ import annotations
 
-import argparse
+
 import json
-import os
+
 import re
 import sys
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Tuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # python -I leaves the script directory off the path
+
+import _md  # noqa: E402
+from _md import Parser, Usage, summary_error, write_out  # noqa: E402
+
 SHINGLE = 5
 DEFAULT_THRESHOLD = 0.5
-HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 WORD = re.compile(r"\w+", re.UNICODE)
-
-
-class Usage(Exception):
-    pass
-
-
-class Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> "None":
-        raise Usage(message)
-
-
-def summary_error(code: str, message: str) -> str:
-    return json.dumps({"ok": False, "error": {"code": code, "message": message}}, sort_keys=True)
-
-
-def sections_of(text: str) -> List[Tuple[str, int, List[str]]]:
-    """[(heading, line of the heading, body lines)] for text with its front matter removed; text before a heading is "" ."""
-    lines = text.splitlines()
-    start = 0
-    if lines and lines[0].strip() == "---":
-        for index in range(1, len(lines)):
-            if lines[index].strip() == "---":
-                start = index + 1
-                break
-    out: List[Tuple[str, int, List[str]]] = [("", start + 1, [])]
-    fence = None
-    for number in range(start, len(lines)):
-        line = lines[number]
-        match = FENCE.match(line)
-        if fence is not None:
-            if match is not None and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) \
-                    and not line.strip().strip(fence[0]):
-                fence = None
-            else:
-                out[-1][2].append(line)
-            continue
-        if match is not None:
-            fence = match.group(1)
-            continue
-        heading = HEADING.match(line)
-        if heading is not None:
-            out.append((heading.group(1).strip(), number + 1, []))
-        else:
-            out[-1][2].append(line)
-    return out
 
 
 def shingles(words: List[str]) -> FrozenSet[Tuple[str, ...]]:
@@ -84,12 +42,10 @@ def shingles(words: List[str]) -> FrozenSet[Tuple[str, ...]]:
 def collect(root: Path) -> Tuple[List[dict], int]:
     found: List[dict] = []
     total = 0
-    for skill in sorted(p for p in root.iterdir() if p.is_dir()):
-        files = [skill / "SKILL.md"] if (skill / "SKILL.md").is_file() else []
-        if (skill / "references").is_dir():
-            files.extend(sorted(p for p in (skill / "references").glob("*.md") if p.is_file()))
+    for skill in _md.skill_dirs(root):
+        files = _md.skill_files(skill)
         for path in files:
-            for heading, line, body in sections_of(path.read_text(encoding="utf-8")):
+            for heading, line, body in _md.sections(path.read_text(encoding="utf-8")):
                 total += 1
                 grams = shingles([w.lower() for w in WORD.findall("\n".join(body))])
                 if grams:
@@ -118,15 +74,6 @@ def pairs_over(entries: List[dict], threshold: float) -> List[dict]:
     return pairs
 
 
-def write_out(out: Path, doc: dict) -> None:
-    if out.is_symlink() or out.is_dir():
-        raise PermissionError("the output path is a link or a directory")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
-    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(str(tmp), str(out))
-
-
 def main(argv: List[str]) -> int:
     parser = Parser(prog="section_similarity.py", add_help=False)
     parser.add_argument("--skills", required=True)
@@ -152,7 +99,7 @@ def main(argv: List[str]) -> int:
         return 2
     try:
         pairs = pairs_over(entries, threshold)
-        write_out(Path(args.out), {"threshold": threshold, "sections": total, "pairs": pairs})
+        write_out(Path(args.out), {"threshold": threshold, "sections": total, "pairs": pairs}, ensure_ascii=False)
     except PermissionError as exc:
         print(summary_error("refused", str(exc)))
         return 3

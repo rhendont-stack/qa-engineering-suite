@@ -129,3 +129,26 @@ def test_audit_tools_exit_2_on_a_missing_input(tmp_path):
     bad.write_text("{not json")
     assert run("variance_report.py", "--metrics", bad, "--out", out).returncode == 2
     assert run("section_similarity.py", "--skills", tmp_path, "--threshold", "2", "--out", out).returncode == 2
+
+
+FENCED = "# t\n\n## Real\n\nYou must keep this.\n\n````\n## Not a heading\nyou should not count\n```\nstill inside the longer fence, you may not count\n````\n\nAfter the fence, you may read on.\n"
+
+
+def test_both_tools_read_fences_and_headings_the_same_way(tmp_path):
+    write_skill(tmp_path / "skills", "alpha", FENCED)
+    rules_out, pairs_out = tmp_path / "r.json", tmp_path / "p.json"
+    assert run("rule_matrix.py", "--skills", tmp_path / "skills", "--out", rules_out).returncode == 0
+    assert run("section_similarity.py", "--skills", tmp_path / "skills", "--threshold", "0", "--out", pairs_out).returncode == 0
+    rules = json.loads(rules_out.read_text())["rules"]
+    assert [(x["section"], x["line"], x["modality"]) for x in rules] == [("Real", 5, "must"), ("Real", 14, "may")]
+    # a heading inside a fence opens no section: the sections are the empty preamble, "t" and "Real"
+    assert json.loads(pairs_out.read_text())["sections"] == 3
+
+
+def test_audit_tools_refuse_a_directory_as_output_and_leave_no_temporary_file(tmp_path):
+    write_skill(tmp_path / "skills", "alpha", FENCED)
+    target = tmp_path / "out"
+    target.mkdir()
+    assert run("rule_matrix.py", "--skills", tmp_path / "skills", "--out", target).returncode == 3
+    assert run("rule_matrix.py", "--skills", tmp_path / "skills", "--out", tmp_path / "ok.json").returncode == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["ok.json", "out", "skills"]
