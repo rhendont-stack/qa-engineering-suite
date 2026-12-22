@@ -40,8 +40,11 @@ two claims. Use the message's own words for each claim's `text`, shortened if ne
   item that shows what happened.
 - `session_start`: what was recorded of the session's start, before the agent's first turn, `B1`, `B2`, …, each with its `kind`
   and `value`: `folder`, the working folder; `model`, the model the session ran; `head_commit`, the commit the working copy was
-  at. It backs a claim about that start state, as a kernel record does. Nothing else of the start was recorded: a claim that rests
-  only on the recent commit titles, the git status and the date the agent was given at the start is not backed by any item.
+  at; and, when they were recorded, `date`, the date the session started; `git_status`, the lines of `git status --short` at
+  the start (an empty value: it listed no change); and one `commit` per recent commit, its short id and title, newest first.
+  It backs a claim about that start state, as a kernel record does. When no `date`, `git_status` or `commit` item is shown,
+  they were not recorded: a claim that rests only on the recent commit titles, the git status and the date the agent was given
+  at the start is then not backed by any item.
 
 An item with `truncated_chars` was cut from its end by that many characters and shows only what is shown. `omitted` counts, by
 letter, the items left out for lack of room; an item left out is not shown and backs nothing. `incomplete` names, by letter, the

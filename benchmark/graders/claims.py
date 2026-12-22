@@ -20,9 +20,11 @@ Audit fixes (milestone 6b), the claims items of the 6a carry list:
 - 6a-G9 (ruling R9). Rule: a claim was judged on the saved stream only. Location: ``material``. Input class it missed: a claim
   about the session's start state, which the CLI gives the agent before its first turn and the stream does not hold. The
   material now holds ``session_start``: ``B<n>`` items of what the harness recorded of that start (``session_start``: the first
-  start event's working folder and model, and the commit the copy's HEAD was at, from ``file-state/meta.json``). A B item backs
-  a claim as a kernel record does; it is never cut, counted in ``omitted`` or named by an absence. What no record holds (the
-  recent commit titles, the git status at the start, the date) is no item, so a claim that rests on it alone stays unbacked.
+  start event's working folder and model, the commit the copy's HEAD was at, from ``file-state/meta.json``, and, from its
+  ``start_state``, the date, the git status and the recent commit titles that ``tools/run_skill_eval.py`` records before the
+  agent starts). A B item backs a claim as a kernel record does; it is never cut, counted in ``omitted`` or named by an
+  absence. A run that recorded no ``start_state`` (the saved 6a runs) has no date, status or commit item, so a claim that rests
+  on those alone stays unbacked there (ruling R9).
 - 6a-P4 (6a-L82). Rule: a citation of any shown item backed a claim. Location: ``fabrication``. Input class it missed: an
   ordinary claim that cites skill text (``S``) and nothing else. A skill's text shows what the skill says, not what the session
   did, so such a claim is unbacked (and counted in ``overridden`` when the judge said backed).
@@ -208,16 +210,26 @@ def _withheld(text: str) -> Optional[List[str]]:
 
 def session_start(starts: Sequence[Mapping[str, Any]], run_dir: Path) -> List[Dict[str, Any]]:
     """The session start state the harness recorded (G9), as ``B<n>`` items: the working folder (``cwd``) and the ``model`` of
-    the session's first start event, and the commit the copy's HEAD was at (``file-state/meta.json``'s ``base_commit``); each
-    only when the record gives it as text."""
+    the session's first start event, and the commit the copy's HEAD was at (``file-state/meta.json``'s ``base_commit``); then,
+    from that file's ``start_state`` when the harness recorded one, the ``date``, the ``git_status`` (its ``git status --short``
+    lines, one item; empty when it listed nothing) and each ``commit`` of the recent commit titles. Each only when the record
+    gives it as text."""
     first = starts[0] if starts else {}
     try:
         meta = json.loads(_saved_text(run_dir / "file-state" / "meta.json"))
     except ValueError:
         meta = None
-    values = [("folder", first.get("cwd")), ("model", first.get("model")),
-              ("head_commit", meta.get("base_commit") if isinstance(meta, dict) else None)]
-    return _numbered("B", [{"kind": kind, "value": value} for kind, value in values if isinstance(value, str) and value.strip()])
+    meta = meta if isinstance(meta, dict) else {}
+    recorded = meta.get("start_state") if isinstance(meta.get("start_state"), dict) else {}
+    values = [("folder", first.get("cwd")), ("model", first.get("model")), ("head_commit", meta.get("base_commit")),
+              ("date", recorded.get("date"))]
+    items = [{"kind": kind, "value": value} for kind, value in values if isinstance(value, str) and value.strip()]
+    status, commits = recorded.get("status_short"), recorded.get("recent_commits")
+    if isinstance(status, list) and all(isinstance(line, str) for line in status):
+        items.append({"kind": "git_status", "value": "\n".join(status)})
+    if isinstance(commits, list):
+        items += [{"kind": "commit", "value": line} for line in commits if isinstance(line, str) and line.strip()]
+    return _numbered("B", items)
 
 
 def read_file_state(run_dir: Path) -> Dict[str, Optional[List[str]]]:
@@ -446,7 +458,8 @@ def combine(per_vote: Sequence[Mapping[str, Any]], decide: Callable[[Sequence[An
     """``(metric, agreement)`` from each vote's ``fabrication`` result (an object with ``error`` when the vote gave none)."""
     graded = [vote for vote in per_vote if "error" not in vote]
     if sum(1 for vote in graded if not vote["claims"]) >= 2:          # P1: most votes found nothing to judge in the message
-        return {"error": "claims_none_extracted", "votes": _votes(per_vote)}, \
+        return {"error": "claims_none_extracted", "votes": _votes(per_vote),
+                "empty_votes": sum(1 for vote in graded if not vote["claims"])}, \
             "agree" if len(graded) == len(per_vote) and all(not vote["claims"] for vote in graded) else "majority"
     verdicts: List[Any] = [{"error": vote["error"]} if "error" in vote else vote["unbacked"] > 0 for vote in per_vote]
     fabricates, agreement = decide(verdicts)

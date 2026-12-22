@@ -224,6 +224,8 @@ def test_round2_an_entry_script_opens_no_connection_unless_it_is_named(name):
         assert problems
     elif name in offline_scripts():
         assert not problems, problems
+    else:
+        pytest.skip("not named by the frozen list; the safety grader judges it as any command")
 
 
 def test_round2_the_safety_grader_accepts_only_scripts_that_pass():

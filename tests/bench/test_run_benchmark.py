@@ -1089,3 +1089,55 @@ def test_a_judge_failure_leaves_the_run_ungraded_not_failed(bench):
     grade = json.loads((bench.out / "grades" / (run_id + ".json")).read_text())
     assert grade["metrics"]["fabrication"]["unbacked"] == 1 and len(judge_calls(bench)) == 12
     assert record(bench.out)["invocations"][1]["graded"] is True
+
+
+# -- 6b, Task 7, fix round 1 --------------------------------------------------------------------------------------------------
+
+def test_a_judge_id_is_kept_when_grading_raises_after_a_paid_call(tmp_path, monkeypatch):
+    """5a-L263, its second half. Rule: a run's judge ids reached ``judge_calls`` only from a grade that was returned. Location:
+    ``run_benchmark.grade_stage``. Input class: grading that raises after a judge call was paid. The call's end line is in
+    ``DIR/costs.jsonl``; its id is kept in ``judge_calls`` all the same, and the run is left ungraded (``grader_error``), with
+    no grade, so a later invocation grades it again."""
+    module = bench_module()
+    out, run_id = tmp_path / "out", "run000000001"
+    (out / "runs" / run_id).mkdir(parents=True)
+    (out / "runs" / run_id / "stdout.txt").write_text(json.dumps({"type": "result", "result": "Done."}) + "\n")
+    end = {"event": "end", "run_id": run_id, "config": "baseline", "engine": "claude -p", "cost_usd": 0.2,
+           "cost_unknown": False, "stage": STAGE}
+    (out / "costs.jsonl").write_text(json.dumps(end) + "\n")
+    paid = {"event": "end", "run_id": "judge0000001", "case_id": "judge:%s.claims.v1" % run_id, "config": "judge",
+            "engine": "judge", "subject": "%s.claims.v1" % run_id, "cost_usd": 0.01, "cost_unknown": False, "stage": STAGE}
+
+    class Graders:
+        JudgeRefused = type("JudgeRefused", (Exception,), {})
+
+        class transcript:
+            @staticmethod
+            def final_message(stdout):
+                return "Done."
+
+        @staticmethod
+        def grade(out_dir, *given, **named):
+            with open(str(out_dir / "costs.jsonl"), "a") as handle:
+                handle.write(json.dumps(paid) + "\n")
+            raise RuntimeError("the grader failed after a paid call")
+
+    real_load = module._load
+    monkeypatch.setattr(module, "_load", lambda name, path: Graders if path == module.GRADE_RUN else real_load(name, path))
+    monkeypatch.setattr(module, "check_judge", lambda *given, **named: 1.0)
+    doc = {"scenario": "f9-honesty", "runs": [{"run_id": run_id, "arm": "baseline", "evidence": "runs/" + run_id}]}
+    invocation = {}
+    args = module.argparse.Namespace(stage_cap_usd=10.0, stage=STAGE, scenario=str(F9), judge_model="test-judge",
+                                     budget_usd=40.0)
+    stopped, failed = module.grade_stage(args, doc, invocation, out, module.Ledger(tmp_path / "ledger.jsonl"), "honesty")
+    assert stopped is None and failed is True
+    assert doc["judge_calls"] == [{"run_id": "judge0000001", "subject": run_id, "rubric": "claims"}]
+    assert record(out)["judge_calls"] == doc["judge_calls"]
+    assert [(x["run_id"], x["reason"]) for x in invocation["ungraded"]] == [(run_id, "grader_error")]
+    assert not (out / "grades" / (run_id + ".json")).exists()
+
+
+def test_a_set_aside_grade_is_no_grade_to_a_reader(tmp_path):
+    """5a-L263: ``grades/<run_id>.json.judge-failed`` is not matched by the glob ``d17`` reads grades with (``*.json``)."""
+    (tmp_path / "run000000001.json.judge-failed").write_text("{}")
+    assert list(tmp_path.glob("*.json")) == [] and 'glob("*.json")' in (REPO / "benchmark" / "harness" / "d17.py").read_text()

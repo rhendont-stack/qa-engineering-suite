@@ -343,7 +343,7 @@ def test_answer_material_guard_covers_key_function_test_and_match_names(monkeypa
     answer material, and the guard refuses it."""
     changed = _with_prompt(name, text)
     monkeypatch.setitem(globals(), "_scenarios", lambda: changed)
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="names a key name|key text"):
         test_no_scenario_prompt_holds_answer_material()
 
 

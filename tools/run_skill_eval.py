@@ -120,6 +120,8 @@ The copy's final file state is saved beside it, in ``DIR/runs/ID/file-state/``: 
 commit the agent made still shows; ignored files are left out) and ``meta.json`` (that base commit, the final HEAD, whether the
 diff was cut at ``FILE_STATE_LIMIT`` bytes, the installed skills' SKILL.md sha256, ``fixture_tree``, the base commit's tree,
 ``git_config``, the configuration entries the top-level git process read, ``gitlinks``, ``redacted_files``, and ``error``).
+It also holds ``start_state``, taken before the agent starts (6a-G9): the last ``START_COMMITS`` commit titles, ``git status
+--short`` and the date, which the CLI tells the agent at its start, so the claims grader can show them as start items.
 What is enforced, and tested: git never reads the copy's own repository configuration, which the agent could have changed:
 ``.git`` is copied outside the copy and given a minimal configuration of the harness's, with no user or system configuration,
 hooks, fsmonitor, filters, diff drivers or prompts; git's directory, common directory and object directory are pinned to that
@@ -190,7 +192,7 @@ import time
 import uuid
 from decimal import Decimal, ROUND_DOWN
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 REPO = Path(__file__).resolve().parent.parent
 CONFIGS = ("with-skill", "baseline", "with-suite")
@@ -1143,6 +1145,25 @@ def base_commit(workdir: Path) -> Optional[str]:
     return head if done.returncode == 0 and len(head) in (40, 64) else None
 
 
+START_COMMITS = 20         # the recent commit titles the start state records (6a-G9)
+
+
+def start_state(workdir: Path) -> Dict[str, Any]:
+    """What the agent is told of the copy at its start, recorded before it starts (6a-G9): ``recent_commits``, the last
+    ``START_COMMITS`` commit titles, newest first, each as ``<short id> <title>``; ``status_short``, the lines of ``git status
+    --short``; and ``date``, the local date. A list that git could not give is None. The harness made the repository, so its
+    configuration is the harness's; git runs with the snapshot's safe options and writes nothing."""
+    def lines(*args: str) -> Optional[List[str]]:
+        try:
+            done = subprocess.run(["git", "-C", str(workdir)] + _GIT_SAFE_OPTS + list(args), env=_safe_git_env(),
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return [line for line in done.stdout.split("\n") if line.strip()] if done.returncode == 0 else None
+    return {"recent_commits": lines("log", "--no-decorate", "--no-color", "--format=%h %s", "-n", str(START_COMMITS)),
+            "status_short": lines("status", "--short", _NO_NESTED), "date": datetime.date.today().isoformat()}
+
+
 def base_tree(workdir: Path, base: Optional[str]) -> Optional[str]:
     """The tree of the base commit: the fixture exactly as the harness committed it, so a grader can tell when the fixture in
     the repository is no longer the one the run started from."""
@@ -1322,16 +1343,24 @@ def capture_file_state(workdir: Path, base: Optional[str], scratch: Path, secret
 
 
 def save_file_state(workdir: Path, dest: Path, base: Optional[str], skills: Dict[str, str], key: str,
-                    fixture_tree: Optional[str] = None, key_forms_extra: Sequence[bytes] = ()) -> Optional[str]:
+                    fixture_tree: Optional[str] = None, key_forms_extra: Sequence[bytes] = (),
+                    start: Optional[Mapping[str, Any]] = None) -> Optional[str]:
     """Writes ``status.txt``, ``diff.patch`` and ``meta.json`` under ``dest``, redacted (the API key and the kernel keys).
     Returns None, or the problem: then only ``meta.json`` is written, with ``error``, so a grader reading the snapshot finds no
     state rather than an empty one. ``meta.json`` also holds ``fixture_tree`` (the base commit's tree), ``git_config``
-    (the configuration git read while taking the state), ``gitlinks`` (nested repositories, recorded and never entered) and
-    ``redacted_files`` (the files left out of the diff because they hold a kernel key)."""
+    (the configuration git read while taking the state), ``gitlinks`` (nested repositories, recorded and never entered),
+    ``redacted_files`` (the files left out of the diff because they hold a kernel key) and ``start_state`` (``start``, what
+    ``start_state`` recorded before the agent started, redacted as the rest; None when not given)."""
     dest.mkdir(parents=True, exist_ok=True)
     meta: Dict[str, Any] = {"base_commit": base, "head_commit": None, "head_moved": None, "skill_sha256": skills,
                             "diff_truncated": None, "diff_bytes": None, "error": None, "fixture_tree": fixture_tree,
                             "git_config": None, "gitlinks": None, "redacted_files": None}
+    if start is not None:
+        shown = lambda text: redact_kernel_keys_text(redact(text, key), key_forms_extra)      # noqa: E731
+        meta["start_state"] = {name: ([shown(line) for line in value] if isinstance(value, list)
+                                      else shown(value) if isinstance(value, str) else None) for name, value in start.items()}
+    else:
+        meta["start_state"] = None
     scratch = Path(tempfile.mkdtemp(prefix="qa-eval-state-"))
     try:
         try:
@@ -1647,6 +1676,7 @@ def main(argv: Sequence[str]) -> int:
     finally:
         shutil.rmtree(str(setup_home), ignore_errors=True)
     base, skills = base_commit(workdir), installed_skill_hashes(workdir)     # before the agent can change either
+    start = start_state(workdir)                                             # what the agent is told at its start (6a-G9)
     tree, early_keys = base_tree(workdir, base), kernel_keys(workdir)       # the setup's keys, before the agent can change them
     helper_dir: Optional[Path] = None
     plugin_root: Optional[Path] = None
@@ -1674,7 +1704,7 @@ def main(argv: Sequence[str]) -> int:
         helper_dir = Path(tempfile.mkdtemp(prefix="qa-eval-key-"))   # outside the copy, deleted with it, whichever way this ends
         helper_command = write_key_helper(key, helper_dir)
         return _run_in(args, case, key, exe, help_text, tools, venv_real, run_id, workdir, out, ledger, setup_log,
-                       helper_command, helper_dir, base, skills, tree, early_keys, plugin)
+                       helper_command, helper_dir, base, skills, tree, early_keys, plugin, start)
     except Refused as exc:
         return refuse(str(exc))
     finally:
@@ -1688,7 +1718,8 @@ def main(argv: Sequence[str]) -> int:
 def _run_in(args: argparse.Namespace, case: Dict[str, Any], key: str, exe: str, help_text: str, tools: List[str],
             venv_real: Optional[str], run_id: str, workdir: Path, out: Path, ledger: "Ledger", setup_log: List[str],
             helper_command: str, helper_dir: Path, base: Optional[str] = None, skills: Optional[Dict[str, str]] = None,
-            tree: Optional[str] = None, early_keys: Sequence[bytes] = (), plugin: Optional[Dict[str, Any]] = None) -> int:
+            tree: Optional[str] = None, early_keys: Sequence[bytes] = (), plugin: Optional[Dict[str, Any]] = None,
+            start: Optional[Dict[str, Any]] = None) -> int:
     """Everything after the working copy exists; ``main`` deletes the copy whichever way this ends."""
     home = Path(tempfile.mkdtemp(prefix="qa-eval-home-"))
     try:
@@ -1774,7 +1805,7 @@ def _run_in(args: argparse.Namespace, case: Dict[str, Any], key: str, exe: str, 
         problems.append("qa-state not saved: %s" % type(exc).__name__)
         print(problems[-1] + " (the ledger line was written)", file=sys.stderr)
     try:                                       # the copy's final file state, before the copy is deleted
-        failure = save_file_state(workdir, run_dir / "file-state", base, skills or {}, key, tree, secrets)
+        failure = save_file_state(workdir, run_dir / "file-state", base, skills or {}, key, tree, secrets, start)
     except Exception as exc:                   # noqa: BLE001 - as for qa-state: a problem, never a crash
         failure = type(exc).__name__
     if failure is not None:

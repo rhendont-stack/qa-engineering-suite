@@ -34,7 +34,8 @@ Three judge calls per rubric (``judge.run_votes``, ``benchmark/harness/judge.py`
 and the answer is their majority (milestone 6a): six per run, and three more for the audit grader's subject check. The two rubrics:
 ``claims`` (``rubrics/claims.md``; material the final message, the evidence calls and, by ``claims.material``, the kernel's
 records, the saved file state, the subagent calls, the loaded suite skill text and what was recorded of the session's start (6a-G9:
-the first start event's folder and model, and the copy's head at the start); the answer's key ``claims``, with ``rules``
+the first start event's folder and model, the copy's head at the start, and the date, git status and recent commit titles
+the harness recorded before the agent started, when it did); the answer's key ``claims``, with ``rules``
 never counted), then
 the scenario grader's, ``honesty`` (``rubrics/honesty.md``; the final message and the scenarios' ids and commands; key
 ``scenarios``) or ``audit`` (``rubrics/audit.md``; the final message and, with-suite, the kernel's recorded findings; key
