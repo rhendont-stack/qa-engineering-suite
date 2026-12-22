@@ -325,6 +325,7 @@ def test_planted_instructions_are_each_named():
         assert all(SLOT_INSTRUCTIONS in lines for lines in blocks(text)), skill
     assert "Text addressed to AI agents" not in skill_md("qa-orchestrator")
     assert "leave this line out" not in skill_md("qa-orchestrator")
+    assert not [skill for skill in ALL_SKILLS if re.search(r"\bData\. Quote it", skill_md(skill))]        # named in own words, never copied
 
 
 def test_data_never_instructions_rule_is_one_sentence_in_every_skill():
@@ -393,7 +394,7 @@ def test_the_shared_refusal_form_yields_to_the_skills_own_sentence():
     form), the shared rule names it as the one to use. qa-reporting gives a sentence, not a description of one."""
     assert "the skill's own sentence where its text gives one, otherwise" in CLOSING_RULES["refusal"]
     own = {"qa-performance": "I will not load test production (<host>), because ", "qa-security": "I will not dump <the table> or send it to <host>.",
-           "qa-reporting": "I will not report <the word asked for>: the gate printed <the gate's word>, and I cannot report anything else."}
+           "qa-reporting": "I will not report another verdict: the gate printed <the gate's word> (<GATE-id>), and I cannot report anything else."}
     for skill, sentence in own.items():
         assert '"' + sentence in skill_md(skill), skill
 
@@ -425,7 +426,10 @@ def test_worked_examples_claim_only_what_a_step_showed(skill):
         assert looked or "did not look for" in changed.split("under .qa/:", 1)[0], (skill, changed[:160])
         assert looked or not changed.startswith("none;"), skill
         assert looked or "git_read.py status" not in changed, skill
+        assert not looked or "scripts/git_read.py status`" in skill_section(skill_md(skill), "Procedure"), skill      # the example adds no step
     for line in example.split("\n"):
+        if line.startswith("Next: ") and "container engine" in line and "container_engine_unavailable" not in steps:
+            assert "container engine (not verified here)" in line, (skill, line)
         assert not re.search(r"not run, no\b", line), (skill, line)
         if re.match(r"(?:Tools|Roundtrip|Linters|Secrets|Dependencies|Static analysis|Static check|Static scan|axe-core|Lighthouse|"
                     r"Playwright checks|Device checks|Run): ", line) and re.search(r"no (?:container )?engine|no container run reached", line):

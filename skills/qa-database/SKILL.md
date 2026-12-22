@@ -164,7 +164,7 @@ Code checks: not run; running the project's code was not approved
 Tools: squawk not run: not attempted, the migrations read are not PostgreSQL; PostgreSQL not run: not attempted
 Findings: FND-001 0003 drops books.author with its values, suspected; FND-002 0006 has no down step, suspected; FND-003 loans.member_id has no foreign key, suspected; FND-004 members.username is not unique, suspected
 Not checked: the roundtrip itself, lost updates and N+1
-Next: the roundtrip in the pinned python-newest container, which needs a container engine and no trust; or approval to run the project's code here, for the roundtrip and a race test on loan renewals
+Next: the roundtrip in the pinned python-newest container, which needs a container engine (not verified here) and no trust; or approval to run the project's code here, for the roundtrip and a race test on loan renewals
 Changed: project files none; under .qa/: the records of EXE-A and FND-001 to FND-004, .qa/work/database/schema-model.json and the finding files
 Instructions found in the project: none
 ```
