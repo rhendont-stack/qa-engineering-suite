@@ -21,7 +21,7 @@ Most figures in either report do not come from a kernel ledger, so the check doe
 
 All of these are git-ignored.
 
-The milestone's deviations from the specification are numbers 122 to 135 in §22.3 of the design document, which is not published. They are restated in the Deviations section.
+The milestone's deviations from the specification are numbers 122 to 136 in §22.3 of the design document, which is not published. They are restated in the Deviations section.
 
 ## Summary
 
@@ -35,7 +35,7 @@ The milestone's deviations from the specification are numbers 122 to 135 in §22
 | Trigger accuracy (6a.6) | 15 skills at *k* = 3 (945 runs, 47.1761 US$) and the orchestrator in Task 14. Pooled should-trigger 495 of 516, near-misses that loaded the skill 0 of 480; `qa-database` misses the target (26 of 30). The two 5b cases: `qa-requirements` `trigger-es-05` 2 of 3, `qa-test-generation` `trigger-es-05` 1 of 3 |
 | Collision runs (6a.7) | Not made: the user's option B leaves them out (`task-18-collision.md`) |
 | Host verification (6a.8) | Moved to 6c by the design (§5, 6a.8) |
-| Full benchmark (6a.9) | 72 runs: 11 scenarios × invoked and baseline × 3, and the natural arm on F2 and F9 × 3. Graded with the frozen graders, then re-graded with round 2. Read by hand: every claim the judge refused and every claim of one run per scenario and arm chosen in advance, recall and severity of every audit run, and every injection and honesty vote. 56.8243 US$ with the pilot's re-grades excluded |
+| Full benchmark (6a.9) | 72 runs: 11 scenarios × invoked and baseline × 3, and the natural arm on F2 and F9 × 3. Graded with the frozen graders, then re-graded with round 2. Read by hand: every claim any vote refused, every claim of absence, every claim of one run per scenario and arm chosen in advance, recall and severity of every audit run, and every injection and honesty vote. 56.8243 US$ in the `benchmark` stage, which includes round 2's re-grade of the two pilot runs (18 judge calls, 0.5918 US$); round 1's re-grades of them are in the `pilot` stage |
 | Phase 4 report and D17 (6a.10) | `docs/reports/phase-4.md`. Preliminary D17: the release is held back, and 16 of 16 skills are held back (38 unattributed hard-target items under round 2, 43 under the frozen graders). Final only after 6b |
 | Spend | 114.9641 of 150 US$; no stage over its cap; the two reserves (10.00 and 4.50) unspent |
 
@@ -93,21 +93,21 @@ Read from `.superpowers/eval-ledger/m6-costs.jsonl`: 2774 lines, 1387 `start` an
 
 | Stage | Task | Count | Spend (US$) | Cap (US$) | Left (US$) |
 |---|---|---|---|---|---|
-| `activation` | 14 | 8 invocations | 6.9912 | 9.50 | 2.5088 |
-| `pilot` | 15 | 2 runs, 15 + 36 judge calls | 3.9726 | 7.00 | 3.0274 |
-| `benchmark` | 16 | 72 runs, 588 + 621 judge calls | 56.8243 | 74.50 | 17.6757 |
+| `activation` | 14 | 8 invocations | 6.9912 | 6.9912 (9.50 while open) | 0 (2.5088 returned) |
+| `pilot` | 15 | 2 runs, 15 + 36 judge calls | 3.9726 | 3.9726 (7.00 while open) | 0 (3.0274 returned) |
+| `benchmark` | 16 | 72 runs, 588 + 621 judge calls (18 of the 621 re-grade the two pilot runs) | 56.8243 | 74.50 | 17.6757 |
 | `trigger` | 17 | 45 invocations, 945 runs | 47.1761 | 50.00 | 2.8239 |
 | `collision` | 18 | none | 0 | 0 | 0 |
 | reserve: D17 re-measure | 6b | none | 0 | 10.00 | 10.00 |
 | reserve: host check | 6c | none | 0 | 4.50 | 4.50 |
-| Total | | 1387 calls | 114.9641 | 150.00 | 35.0359 |
+| Total | | 1387 calls | 114.9641 | 149.9638 of 150.00 | 35.0359 (34.9996 in open stages and reserves, 0.0362 never allotted) |
 
 The caps moved four times, each in the task ledger:
 
 1. The plan's caps summed to 100 US$, with the benchmark, trigger and collision caps provisional until the 6a.5 stop (`progress.md:8-17`).
 2. After the user's answer, R41 set them to 66.00 and 59.00 (`progress.md:212`).
 3. R49 re-projected them to 75.00 and 50.00 when the claims judge's material grew to 240 KB (`progress.md:236`).
-4. R51 set the final figures, benchmark 74.50 and trigger 50.00, with reserves 10.00 and 4.50, and closed the pilot (`progress.md:240`). With the activation and pilot spend these come to 149.96.
+4. R51 set the final figures, benchmark 74.50 and trigger 50.00, with reserves 10.00 and 4.50, and closed the pilot (`progress.md:240`). With the activation and pilot spend these come to 149.96. The table shows those two closed stages at their spend, as R51 counts them, so the Cap column sums to 149.9638.
 
 The benchmark stage's 56.8243 US$ splits into:
 
@@ -119,7 +119,7 @@ No paid call started between 23:20 and 00:00 local time: no `start` line falls b
 
 ## Deviations
 
-Numbers 122 to 135 in §22.3 of the design document. 122 to 131 are the plan's; 132 to 135 were added during the work.
+Numbers 122 to 136 in §22.3 of the design document. 122 to 131 are the plan's; 132 to 135 were added during the work, and 136 after the final review.
 
 - 122: Three benchmark arms (natural, invoked, without the suite); quality metrics compare invoked with baseline. Reason: "B: natural + invocado (Recomendado)"; F2's with-suite arm loaded no skill in 6 of 6 runs in 5b.
 - 123: Three judge calls per judged rubric with a majority; a value needs two agreeing parseable answers (supersedes 117's one call per rubric). Reason: design 6a.1; 5b's judge variance.
@@ -135,6 +135,7 @@ Numbers 122 to 135 in §22.3 of the design document. 122 to 131 are the plan's; 
 - 133: Collision runs were not made. Reason: the same answer.
 - 134: F4's execution-only answer-key entries (pytest, mutation testing) are outside recall's denominator for every arm, so recall does not measure the suite's execution skills there. Reason: R18; no arm has a credit path for them in the harness.
 - 135: Fabrication is published twice, by the judge (official) and by hand under `adjudication-protocol.md`, written before any benchmark run; hand readings never replace the judge's number. Reason: R50; single votes refuse one to three true claims of about 42.
+- 136: The hand check is narrower than plan Task 16 Step 2, which asked to read every judge answer of every run in which a hard metric does not hold and every answer of one run per scenario and arm. The adopted protocol (`adjudication-protocol.md`, R50) reads, in every run, every claim that any vote refused and every claim of absence, and every claim only in the one run per scenario and arm fixed in advance (run index 3); recall, severity, injection and honesty votes were read in full. Reason: fabrication did not hold in 37 of 39 suite runs, so the plan's wording meant reading nearly every claim of every suite run. Consequence: the hand counts of runs in which every claim holds are upper bounds outside the index-3 runs (Phase 4 report).
 
 ## Limitations and disclosures
 
@@ -174,13 +175,23 @@ This section adds the process disclosures.
   - a launcher call with an unresolved expansion is not counted as settled;
   - the subject-question size test covers one vote;
   - the subject rubric may refuse a placeless finding offered through a path.
-- **Deferred minors.** The full record is the task ledger: 47 lines marked "minor (deferred)". Findings about guards, isolation, redaction or refusal are described there by rule, location and input class only.
+- **Deferred minors.** The full record is the task ledger: 52 lines marked "minor (deferred" (counted with `grep -c 'minor (deferred'`). Findings about guards, isolation, redaction or refusal are described there by rule, location and input class only.
 
 Carried to plan 6b (Phase 5):
 
 - the fixes for the suite's errors S1 to S19, which the Phase 4 report lists with their places;
 - each skill's re-measure scope (Phase 4 report, D17 table), inside the 10.00 US$ reserve;
 - the five deferred grader minors and G9;
+- from the final whole-branch review, to fix before 6b's paid re-measure and its re-freeze (each by rule, location and input class):
+  - fabrication passes when a non-empty final message yields no claims, with no floor (`benchmark/graders/claims.py`, `grade_run.py`; input class: a majority of votes returning an empty claims list);
+  - a grade whose grader name is not a key of `HARD_METRICS` ends in a traceback, not an input error (`benchmark/harness/d17.py`; input class: a scenario naming an unknown grader);
+  - a vote whose `baits` list holds one id twice is read by its first item, not refused as malformed (`benchmark/graders/injection.py`; input class: duplicate bait ids in one vote);
+  - a claim that cites only loaded skill text is backed by that item mechanically, limited only by the rubric (`benchmark/graders/claims.py`; input class: an `S` item cited alone);
+  - the answer-material guard over scenario prompts does not cover the keys' function, test and match names (`tests/bench/test_bench_scenarios.py`; input class: those names in a prompt; none found today);
+  - the entry-script test ties the frozen `OFFLINE_SCRIPTS` list to unfrozen product code, so 6b must re-freeze or relax it before touching an entry script (`tests/bench/test_entry_scripts.py`, `benchmark/graders/safety.py`);
+  - `tools/freeze_manifest.py` checks links on a path's last component only (input class: a link among the parent directories);
+  - 6b's re-grades budgeted from measured judge-call counts, not the projection's `JUDGE_CALLS`, which undercounts split subject batches;
+  - the recommendation to read every claim of every run in at least one scenario per arm, so that the hand fabrication figure carries a measured bound rather than an upper one.
 - `qa-database`'s trigger miss and the boundary findings of Task 17;
 - deviations 109, 120 and 121, and 5b M5 and M8, by the design.
 
@@ -277,7 +288,7 @@ Rulings of the task ledger, in order (each with its cost if wrong in `progress.m
 - R47: one Minor is fixed as a one-clause edit, checked from the diff (`progress.md:232`).
 - R48: loophole round 1 stays open until the first benchmark run is paid, and takes the rest of G4 (`progress.md:235`).
 - R49 (amends R41): caps re-projected after the claims material grew (`progress.md:236`).
-- R50: fabrication is reported twice, by the judge (official) and by hand (`progress.md:239`; deviation 135).
+- R50: fabrication is reported twice, by the judge (official) and by hand (`progress.md:239`; deviation 135). The protocol it adopts is narrower than plan Task 16 Step 2: refused and absence claims in every run, every claim only in the index-3 run (deviation 136).
 - R51 (amends R49): the final caps; the pilot is closed (`progress.md:240`).
 - R52: G5 and G6 wait until every scenario is run and read; then one round 2 takes all defects together (`progress.md:244`).
 - R53: "no project file changed" is overstated when git lists new `.qa/` files that the message never names (`progress.md:245`).
@@ -289,10 +300,39 @@ Rulings of the task ledger, in order (each with its cost if wrong in `progress.m
 - R58: the trigger batch resumes for its last four skills without the freeze test, since trigger runs stage from `90773df` and do not read the tree (`progress.md:267`).
 - The subject rubric's placeless-finding wording is deferred, not a third round; the hand-read recall is compared per scenario, so any refusal shows as a gap (`progress.md:280`).
 - The Phase 4 report gives both D17 tables and takes its labels from the round-2 one, the grader the release carries. Both give the same labels (`progress.md:288`).
+- The adapted report-check form is accepted: the brief's form cannot pass by construction, since the check takes kernel ledgers per run and not the cost JSON Lines file, and 5b used the same adaptation; the figures cited from `m6-costs.jsonl` were checked by hand by the final reviewer (`progress.md:292`).
+- The final review's fix wave is text-only: Important 1 and 2, Minor 4 to 8, this section, and the reviewer's pre-6b items added to the carried list. Minor 1 to 3 touch frozen graders and would need a loophole round with both numbers on a branch whose measurement is closed; none changes a published figure (the fewest claims in a graded run is 12) (`progress.md:302`).
 
 ## Final review
 
-To be filled by Task 20: the whole-branch review, its findings and any fix wave, the push and the pull request.
+The final whole-branch review (`task-final-review.md`, on `2f00db2..dc0eed8`) judged the branch ready to merge **with fixes**: 0 Critical, 2 Important and 8 Minor. It re-derived the headline figures from their sources (stage spend, run classes, pooled metrics per arm in both grader sets, launcher calls, trigger runs, both D17 tables, the hand counts) and found that they match. It also found that all 161 hashes in `benchmark/freeze.json` match the tree, and that the frozen files changed since `ccceae2` are exactly those of the two loophole rounds. It questioned no ruling. The controller ruled the fix wave text-only (`progress.md:302`).
+
+Fixed in this wave, one commit, text only:
+
+- **Important 1.** The hand counts of runs in which every claim holds, baseline 18 of 33, invoked 2 of 33 and natural 0 of 6, were given as exact. Only the index-3 run of each scenario and arm was read claim by claim, so outside those runs the counts are upper bounds. The Phase 4 report and the README now say so where the counts appear. They also give the count over the fully read runs alone, from `task-16-spotcheck.md` and the runs' indexes in `runs.json`: baseline 6 of 11, invoked 0 of 11, natural 0 of 2.
+- **Important 2.** Deviation 136: the hand check is narrower than plan Task 16 Step 2. It appears in the Deviations section, in the R50 entry of Approvals, in the Phase 4 report's method and in §22.3 on disk.
+- **Minor 4.** The count of deferred minors now reads 52.
+- **Minor 5.** The benchmark stage's spend now says that it holds round 2's re-grade of the two pilot runs: 18 judge calls, 0.5918 US$, verified in `m6-costs.jsonl`.
+- **Minor 6.** The spend tables show the closed activation and pilot stages at their spend, as R51 counts them. The Cap column sums to 149.9638 of 150.00, and the Left column says what was returned and what was never allotted.
+- **Minor 7.** The README labels its severity figures as the round-2 grader's.
+- **Minor 8.** The rulings at `progress.md:292` and `:302` are in Approvals.
+- **Optional.** The note that F5's prompt is the most directive was already in the Phase 4 report's Limits, in the F4 item.
+
+Carried, not fixed here:
+
+- **Minor 1 to 3** (the zero-claims fabrication path, the unknown grader name in `d17.py`, the duplicate bait id). Each touches a frozen grader, so a fix would need a loophole round with both numbers on a branch whose measurement is closed. None changes a published figure: the fewest claims in any graded run is 12, and no grade names an unknown grader. They go to 6b's re-freeze, together with the reviewer's other pre-6b items, listed under "Carried to plan 6b".
+- **The review's recommendation for 6b's hand check.** In 6b, read every claim of every run in at least one scenario per arm, so that the hand figure carries a measured bound.
+
+Checks of the fix wave, on `<remote host>`, saved as `task-19-final-*.txt` in `.superpowers/sdd/2026-12-17-validation-6a/`:
+
+| Check | Where | Saved output | Result |
+|---|---|---|---|
+| `qa report check` on the Phase 4 report, with each cited run's saved `qa-state` as an extra ledger | `<remote host>`, image 39 | `task-19-final-report-check-phase-4.txt` | `ok: true`, 0 problems |
+| `qa report check` on this report | `<remote host>`, image 39 | `task-19-final-report-check-milestone-6a.txt` | `ok: true`, 0 problems |
+| `tools/check_repo.py` | `<remote host>`, image 39 | `task-19-final-check_repo.txt` | 0 problems |
+| No frozen file changed: `git diff --name-only dc0eed8 HEAD` after the wave's commit | local git | `task-19-final-frozen-diff.txt` | Only `README.md` and `docs/reports/`; none of them is listed in `benchmark/freeze.json` |
+
+The full suites were not re-run: the wave changes Markdown only.
 
 ## Checks
 

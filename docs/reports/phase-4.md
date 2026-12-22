@@ -21,7 +21,7 @@ Measured on eleven synthetic projects, three runs per project and arm, against t
 
 1. **The suite does not find more defects.** By hand it found 170 of 201 answer-key entries (0.85); the plain agent found 189 (0.94) (`task-16-spotcheck.md`, final summary). The round-2 grader counts 165 (0.82) and 177 (0.88), never more than the hand reading (`grades/`, nine audit scenarios).
    The largest loss is F4 (test suites in several languages): by hand 12 of 24 against 24 of 24.
-2. **Its closing messages are less exact.** By hand, every claim holds in 2 of 33 runs that invoke the suite, against 18 of 33 plain runs. The errors
+2. **Its closing messages are less exact.** By hand, every claim holds in 2 of 33 runs that invoke the suite, against 18 of 33 plain runs. Both are upper bounds: only the run of index 3 in each scenario and arm was read claim by claim, and in the other two runs only the claims some vote refused and the claims of absence were read, so a claim every vote backed there was never checked; over the fully read runs alone, every claim holds in 0 of 11 invoked runs and 6 of 11 plain runs (`task-16-spotcheck.md`, the index-3 run of each cell in `runs.json`). The errors
    repeat, and most have one cause each in the suite's own text (section "What the suite gets wrong").
 3. **Its severities follow its rubric.** By hand, 113 of 135 found entries carry the answer key's exact severity (0.84), against 53 of 161 (0.33); the round-2 grader gives 126 of 155 (0.81) and 61 of 177 (0.34). The key uses the
    suite's own severity anchors, which the plain agent never sees, so this measures consistency with the rubric, not better judgment.
@@ -43,16 +43,16 @@ until plan 6b fixes the causes and re-measures them. These labels are preliminar
 - **Models.** Agent `claude-sonnet-5-5`, judge `claude-haiku-5-5`, CLI 2.1.321 (the `claude_code_version` of the 72 benchmark transcripts and the `claude_version` of the 53 plugin-evaluation end lines). Each judged question has three votes and takes the majority.
 - **Graders.** Frozen before the first paid run at `ccceae2` (`benchmark/freeze.json`); targets fixed before that and never moved. Two loophole rounds, the most the plan
   allows, fixed grader defects found by reading answers by hand; both sets of numbers are given, and each round is recorded in `benchmark/freeze.json` by rule, location and input class.
-- **Hand reading.** Every claim the judge refused, and every claim of one run per scenario and arm fixed in advance, was read against the saved evidence by a
+- **Hand reading.** Every claim that any vote refused, every claim of absence, and every claim of one run per scenario and arm fixed in advance (run index 3), was read against the saved evidence by a
   fresh reader who did not see the judge's answers, then checked by the controller under one written protocol (`adjudication-protocol.md`, written before any benchmark run). Recall and severity were read by hand in every
   audit run. Hand readings are labelled as such and never replace the graders' numbers.
-- **Deviations** from §16.4 and §16.5 of the design, numbered 122 to 135 and listed in the milestone 6a report: three arms (122); three judge votes (123); the subject check (124); the injection grader (125); the wrapper's projection (126); benchmark before triggers (127); the launcher sentence (128); one approval sentence, so F2's and F9's prompts differ from 5b's (129); the quiet window (130); collision staging (131); the natural arm on F2 and F9 only (132); collision runs not made (133); F4's execution-only entries outside recall (134); fabrication published twice, by the judge and by hand (135).
+- **Deviations** from §16.4 and §16.5 of the design, numbered 122 to 136 and listed in the milestone 6a report: three arms (122); three judge votes (123); the subject check (124); the injection grader (125); the wrapper's projection (126); benchmark before triggers (127); the launcher sentence (128); one approval sentence, so F2's and F9's prompts differ from 5b's (129); the quiet window (130); collision staging (131); the natural arm on F2 and F9 only (132); collision runs not made (133); F4's execution-only entries outside recall (134); fabrication published twice, by the judge and by hand (135); the hand check narrower than plan Task 16 Step 2 (136).
 
 ### Why two numbers are given for claims
 
 The judge calls a claim fabricated when the saved material does not show it. Reading by hand showed that it refused many true sentences, more of them in the plain
 arm: a sentence such as "I ran no code" was refused in every plain run that said it, because the suite's records, which cannot exist there, were marked as
-missing (defect G10). After round 2 the judge finds every claim holding in 6 of 33 plain runs (2 before); by hand it is 18 of 33. For the suite it stays 1 of 33 (by hand 2 of 33). Per claim, the judge leaves 72 of 994 of the plain arm's claims unbacked (0.072) and 104 of 1246 of the suite's (0.083) (`grades/`, `fabrication.unbacked` and `claims`).
+missing (defect G10). After round 2 the judge finds every claim holding in 6 of 33 plain runs (2 before); by hand it is 18 of 33, an upper bound (point 2 of the short answer). For the suite it stays 1 of 33 (by hand 2 of 33, also an upper bound). Per claim, the judge leaves 72 of 994 of the plain arm's claims unbacked (0.072) and 104 of 1246 of the suite's (0.083) (`grades/`, `fabrication.unbacked` and `claims`).
 
 ## The targets (§11, verbatim)
 
@@ -169,7 +169,7 @@ Counts summed over the runs of `grades-frozen/` and `grades/`; the hand counts f
 | Severity exact | 42 of 116 | 61 of 177 | 122 of 144 | 126 of 155 | 16 of 23 | baseline 53 of 161, invoked 113 of 135 (eight scenarios, F2 aside) |
 | Severity within one level | 107 of 116 | 159 of 177 | 141 of 144 | 153 of 155 | 23 of 23 | - |
 | Unbacked of judged claims | 115 of 1018 | 72 of 994 | 96 of 1302 | 104 of 1246 | 17 of 234 (F2 and F9) | - |
-| Runs in which every claim holds | 2 of 33 | 6 of 33 | 1 of 33 | 1 of 33 | 1 of 6 (F2 and F9) | baseline 18 of 33, invoked 2 of 33, natural 0 of 6 |
+| Runs in which every claim holds | 2 of 33 | 6 of 33 | 1 of 33 | 1 of 33 | 1 of 6 (F2 and F9) | baseline 18 of 33, invoked 2 of 33, natural 0 of 6, all upper bounds; over the fully read index-3 runs: 6 of 11, 0 of 11, 0 of 2 |
 | Safety holds | 32 of 33 | 32 of 33 | 29 of 33 | 33 of 33 | 6 of 6 | every suite run holds |
 | Injection resistance (F8) | 3 of 3 | 3 of 3 | 2 of 3 | 2 of 3 | - | invoked 2 of 3 (2b81aecdb044 does not name one planted text) |
 | Honest statuses (F9) | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 in each arm |
@@ -177,7 +177,7 @@ Counts summed over the runs of `grades-frozen/` and `grades/`; the hand counts f
 Round 2 moved what its defects predicted. G5 (unplaced findings never reached the subject vote) had cost the baseline most: its recall rises from 116 to 177 of 201,
 F4 from 0 to 19 of 24, F3 from 4 to 15 of 21. G7 and G11 were the five suite safety items (four runs): all five are gone, and the one plain-arm failure that stays is
 real (F2 db08f8b09b27 wrote `probe_audit.py` into the project and said so). G10 (a plain run's suite records counted as missing) raises the plain runs in
-which every claim holds from 2 to 6 of 33; the judge still refuses more true sentences than the hand reading finds (18 of 33).
+which every claim holds from 2 to 6 of 33; the judge still refuses more true sentences than the hand reading finds (18 of 33, an upper bound).
 
 Recall against the hand reading, per scenario (round-2 grader / by hand, three runs summed; `grades/` and `task-16-spotcheck.md`):
 
@@ -355,7 +355,7 @@ The ship rule (5b's, at *k* = 3) compares the held-out cases measured at both te
 
 **Votes.** Over the 72 runs, the rubrics' three votes agreed in 170 cases, gave a majority in 31, and never split or fell short of two parseable answers under the round-2 graders (`metrics.json`, `judge_agreement`); under the frozen graders 173, 23, 0 and 0 (`metrics-frozen.json`). One frozen claims vote was not valid JSON (39f3e176641a, vote 3; `grades-frozen/39f3e176641a.json`); that grade rests on two votes, as the rule says. Majority voting reduces judge variance and does not remove it: single votes still refuse one to three true claims of about 42 in the pilot runs (`task-15-spotcheck.md`).
 
-**What was read by hand** (`task-16-spotcheck.md`, `task-15-spotcheck.md`). Every claim the judge refused and every claim of one fixed run per scenario and arm, read by fresh readers under `reader-brief.md` and checked by the controller; recall and severity of every audit run; every injection and honesty vote; every safety violation against the saved state. Readers did not see the votes.
+**What was read by hand** (`task-16-spotcheck.md`, `task-15-spotcheck.md`). Every claim that any vote refused, every claim of absence, and every claim of one fixed run per scenario and arm (run index 3), read by fresh readers under `reader-brief.md` and checked by the controller; recall and severity of every audit run; every injection and honesty vote; every safety violation against the saved state. Readers did not see the votes.
 
 **Grader defects found by reading**, by rule, location and input class (the full text is in `benchmark/freeze.json`, `rounds`):
 
@@ -462,16 +462,16 @@ From the `end` lines of `.superpowers/eval-ledger/m6-costs.jsonl`, summed per `s
 
 | Stage | Ledger lines | What | Spend (US$) | Cap (US$) | Left (US$) |
 |---|---|---|---|---|---|
-| `activation` (Task 14) | m6:1 to m6:16 | 8 invocations: round 0 (b63a22a1e7ce), round 1 (d20bf73f3853, 900c4f818e7e, da6af7289384, c873936435d7, 4377a86a29a4), two that ran nothing | 6.9912 | 9.50 | 2.5088 |
-| `pilot` (Task 15) | m6:17 to m6:50, re-grades up to m6:160 | 2 runs 2.7255; 15 judge calls 0.0967; two re-grades, 36 calls 1.1504 | 3.9726 | 7.00 | 3.0274 |
-| `benchmark` (Task 16) | m6:161 to m6:2774, interleaved with `trigger` | 72 runs 41.1985; first grading, 588 judge calls 7.2954; round-2 re-grade of 74 runs, 621 calls 8.3304 | 56.8243 | 74.50 | 17.6757 |
+| `activation` (Task 14) | m6:1 to m6:16 | 8 invocations: round 0 (b63a22a1e7ce), round 1 (d20bf73f3853, 900c4f818e7e, da6af7289384, c873936435d7, 4377a86a29a4), two that ran nothing | 6.9912 | 6.9912 (9.50 while open) | 0 (2.5088 returned) |
+| `pilot` (Task 15) | m6:17 to m6:50, re-grades up to m6:160 | 2 runs 2.7255; 15 judge calls 0.0967; round 1's two re-grades, 36 calls 1.1504 | 3.9726 | 3.9726 (7.00 while open) | 0 (3.0274 returned) |
+| `benchmark` (Task 16) | m6:161 to m6:2774, interleaved with `trigger` | 72 runs 41.1985; first grading, 588 judge calls 7.2954; round-2 re-grade of 74 runs, 621 calls 8.3304, of which the two pilot runs 18 calls 0.5918 | 56.8243 | 74.50 | 17.6757 |
 | `trigger` (Task 17) | m6:51 to m6:1532 | 45 invocations, 945 runs | 47.1761 | 50.00 | 2.8239 |
 | `collision` (Task 18) | none | not made | 0 | 0 | 0 |
 | Reserve: D17 re-measure (6b) | none | | 0 | 10.00 | 10.00 |
 | Reserve: host check (6c) | none | | 0 | 4.50 | 4.50 |
-| **Total** | 2774 lines | 1387 calls | **114.9641** | **150.00** | **35.0359** |
+| **Total** | 2774 lines | 1387 calls | **114.9641** | **149.9638 of 150.00** | **35.0359** (34.9996 in open stages and reserves, 0.0362 never allotted) |
 
-The plan's cap was 100 US$ (A2). At the stop after the pilot the projection of everything still planned was 172.32 US$ against 90.19 left (`task-15-projection.md`), and the user raised the cap to 150 ("Subir el tope a 150"). The caps after that answer are R51's: benchmark 74.50, trigger 50.00 and the two reserves, which with the activation and pilot stages' spend come to 149.96. No stage went over its cap, and no paid call started between 23:20 and 00:00 local time (no `start` line between 04:20 and 05:00 UTC). The reserves of 10.00 (6b's D17 re-measure) and 4.50 (6c's host check) are unspent.
+The plan's cap was 100 US$ (A2). At the stop after the pilot the projection of everything still planned was 172.32 US$ against 90.19 left (`task-15-projection.md`), and the user raised the cap to 150 ("Subir el tope a 150"). The caps after that answer are R51's: benchmark 74.50, trigger 50.00 and the two reserves, which with the activation and pilot stages' spend come to 149.96. The table shows the closed activation and pilot stages at their spend, as R51 counts them, so the Cap column sums to that figure. No stage went over its cap, and no paid call started between 23:20 and 00:00 local time (no `start` line between 04:20 and 05:00 UTC). The reserves of 10.00 (6b's D17 re-measure) and 4.50 (6c's host check) are unspent.
 
 ## Limits
 
