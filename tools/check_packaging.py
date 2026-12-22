@@ -6,7 +6,8 @@ The marketplace lists, in order: ``qa-engineering-suite`` (every skill and agent
 ``qa-core`` and ``qa-specialists`` (``strict: false`` entries that name their skills; they partition ``catalog.json`` and
 never overlap), and ``qa-command-guard`` (a separate plugin under ``plugins/``). The guard plugin holds its manifest, one
 PreToolUse command hook on ``Bash`` (``hooks/hooks.json``), ``scripts/guard_hook.py``, the vendored ``scripts/_kernel/`` with
-its manifest, ``scripts/launcher.sha256`` (the hash of ``shared/launcher/qa.py``, the one launcher the hook passes through),
+its manifest, ``scripts/launcher.sha256`` (the hash of ``shared/launcher/qa.py``, the one launcher the hook passes through, then those of
+the skills' helper scripts, the only modules it lets sit beside one),
 and a ``README.md``. Every entry and the guard's ``plugin.json`` share one version: the skills' common ``metadata.suite-version``, optionally followed by ``-<pre-release>``. The repository
 root holds no ``.claude-plugin/plugin.json``, ``hooks/hooks.json``, ``bin/`` or ``CLAUDE.md``, and no name is reserved.
 
@@ -174,10 +175,14 @@ def check_guard_plugin(root: Path, out: List[Problem]) -> None:
                                % GUARD_HOOK_COMMAND))
     pinned, launcher = base / "scripts" / "launcher.sha256", root.joinpath(*LAUNCHER)
     if pinned.is_file() and launcher.is_file():
-        want = "%s  qa.py\n" % hashlib.sha256(launcher.read_bytes()).hexdigest()
+        helpers = sorted({"%s  %s\n" % (hashlib.sha256(path.read_bytes()).hexdigest(), path.name)
+                          for path in root.glob("skills/*/scripts/*.py") if path.name != "qa.py" and path.is_file()
+                          and not path.is_symlink()})
+        want = "%s  qa.py\n" % hashlib.sha256(launcher.read_bytes()).hexdigest() + "".join(helpers)
         if pinned.read_bytes() != want.encode("ascii"):
             out.append(problem("%s/scripts/launcher.sha256" % GUARD_PATH, "bad_guard_plugin",
-                               "it does not hold the hash of shared/launcher/qa.py: run tools/vendor_kernel.py"))
+                               "it does not hold the hashes of shared/launcher/qa.py and the skills' helper scripts: run "
+                               "tools/vendor_kernel.py"))
 
 
 def check(root: Path) -> List[Problem]:

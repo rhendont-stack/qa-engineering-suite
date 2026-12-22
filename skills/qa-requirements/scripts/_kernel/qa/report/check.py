@@ -11,7 +11,8 @@ optional alias. An ID may be cited bare (``GATE-001``) or qualified by the ledge
 must be qualified; an ``EXE-`` or ``RES-`` ID is unique to its run, so two ledgers that hold it must record it identically.
 
 A severity word of the scale (``CRITICAL`` ... ``INFORMATIONAL``, upper case) is judged like a status word, against the
-nearest ``FND-`` ID before it on its line or the first one; a line that cites no finding leaves it unjudged.
+nearest ``FND-`` ID before it on its line or the first one; a line that cites no finding leaves it unjudged. An ID that
+two or more different severity words fall to is not judged: the words list levels, not its one rating (R28).
 
 A verdict word is judged against every cited ``GATE-`` ID and against the gate each cited ``RPT-`` ID names: all must agree,
 and a verdict with neither is uncited. A status word is judged against the nearest ``EXE-``/``RES-`` ID before it on its line,
@@ -125,16 +126,25 @@ def _gate_verdicts(item: _Cited) -> Optional[Tuple[str, str]]:
 
 
 def _severity_problems(line: str, cited: Sequence[_Cited], where: str) -> List[Problem]:
-    """A severity word is judged against the nearest ``FND-`` ID before it on its line, or the first one when none precedes."""
+    """A severity word is matched to the nearest ``FND-`` ID before it on its line, or the first one when none precedes. An
+    ID matched by two or more different severity words is not judged: one finding has one rating, so the words list levels
+    (a lead-in such as "open CRITICAL/HIGH findings: ..."), R28. Every other match is judged against the record."""
     by_citation = {(c.alias, c.token): c for c in cited if c.token.startswith("FND-")}
     records = [(found.start(), by_citation[(found.group(1) or None, found.group(2))]) for found in _ID.finditer(line)
                if (found.group(1) or None, found.group(2)) in by_citation]
-    wrong = set()
+    matched: List[Tuple[_Cited, set]] = []  # in line order, one entry per matched ID
     for word in _SEVERITY.finditer(line) if records else ():
         before = [c for place, c in records if place < word.start()]
         target = before[-1] if before else records[0][1]
+        entry = next((e for e in matched if e[0] is target), None)
+        if entry is None:
+            entry = (target, set())
+            matched.append(entry)
+        entry[1].add(word.group(1))
+    wrong = set()
+    for target, words in matched:
         recorded = target.st["findings"][target.token]["severity"] if target.usable else None
-        if recorded is not None and word.group(1) != recorded:
+        if recorded is not None and len(words) == 1 and words != {recorded}:
             wrong.add("%s is %s" % (target.shown, recorded))
     return [Problem("severity_mismatch", where, detail) for detail in sorted(wrong)]
 

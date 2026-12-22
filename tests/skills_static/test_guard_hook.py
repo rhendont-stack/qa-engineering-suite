@@ -9,6 +9,8 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
+import re
 import shlex
 import subprocess
 import sys
@@ -266,6 +268,7 @@ def test_hook_launcher_passthrough_needs_the_kernel_beside_the_launcher(hook, ws
                     "sh %s run" % path, "python3.12 %s run" % path, "FOO=1 python3 %s run" % path, "python3", "",
                     "python3 'unclosed"):
         assert not hook.launcher_call(command, ws.root), command
+    other.unlink()   # a module the skills do not ship, beside the launcher, would itself stop the pass-through (I1)
     assert hook.launcher_call("python3 %s run" % shlex.quote(str(launcher.relative_to(ws.root))), ws.root)   # a relative path reads against cwd
 
 
@@ -355,3 +358,105 @@ def test_hook_passes_through_only_the_shipped_launcher(hook, ws, monkeypatch):
 
     monkeypatch.setattr(hook, "SHIPPED_LAUNCHER", None)    # no launcher hash beside the hook: nothing passes through
     assert not hook.launcher_call(call, ws.root)
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8, fix round 1)
+
+def _with_helpers(root, skill="qa-codebase-intelligence"):
+    """A shipped skill's scripts/: the launcher, the kernel, and that skill's own helper scripts, byte for byte."""
+    import shutil
+    scripts = _shipped_skill(root)
+    for path in sorted((REPO / "skills" / skill / "scripts").glob("*.py")):
+        if path.name != "qa.py":
+            shutil.copyfile(str(path), str(scripts / path.name))
+    return scripts
+
+
+def test_hook_identity_covers_every_path_the_launcher_call_can_load(hook, ws):
+    """Fix round 1, I1 (R17). Rule: the pass-through holds only when everything a launcher call can load is the shipped set
+    (guard_hook.py, ``shipped_launcher``). Input classes: an importable file beside the launcher that the skills do not ship,
+    or a shipped helper name with other bytes (the interpreter searches that directory first); a directory or a link beside
+    it; and an entry under ``_kernel/`` that is not a directory or a regular file (the manifest check skips those)."""
+    import shutil
+    scripts = _with_helpers(ws.root)
+    call = "python3 %s run -- pytest -q" % shlex.quote(str(scripts / "qa.py"))
+    assert hook.launcher_call(call, ws.root)                      # the shipped helpers may sit beside it
+    (scripts / "NOTES.txt").write_text("a note")                  # a file no import can load
+    assert hook.launcher_call(call, ws.root)
+
+    def refused_while(make, undo):
+        make()
+        try:
+            assert not hook.launcher_call(call, ws.root), make.__doc__
+        finally:
+            undo()
+        assert hook.launcher_call(call, ws.root), make.__doc__
+
+    extra = scripts / "fixture_module.py"
+    refused_while(lambda: extra.write_text("x = 1\n"), extra.unlink)
+    compiled = scripts / "fixture_module.cpython-39-x86_64-linux-gnu.so"
+    refused_while(lambda: compiled.write_bytes(b"\x7fELF"), compiled.unlink)
+    helper = scripts / "_repo.py"
+    kept = helper.read_bytes()
+    refused_while(lambda: helper.write_bytes(kept + b"\n"), lambda: helper.write_bytes(kept))
+    cache = scripts / "__pycache__"
+    refused_while(cache.mkdir, cache.rmdir)
+    package = scripts / "fixture_package"
+    refused_while(package.mkdir, package.rmdir)
+    link = scripts / "fixture_link.py"
+    refused_while(lambda: os.symlink(str(helper), str(link)), link.unlink)
+
+    kernel = scripts / "_kernel"
+    dir_link = kernel / "qa" / "fixture_dir"
+    refused_while(lambda: os.symlink(str(kernel / "schemas"), str(dir_link)), dir_link.unlink)
+    file_link = kernel / "fixture_file.py"
+    refused_while(lambda: os.symlink(str(kernel / "qa" / "ids.py"), str(file_link)), file_link.unlink)
+    if hasattr(os, "mkfifo"):
+        fifo = kernel / "qa" / "fixture_fifo"
+        refused_while(lambda: os.mkfifo(str(fifo)), fifo.unlink)
+    shutil.rmtree(str(scripts / "_kernel" / "qa" / "__pycache__"), ignore_errors=True)
+    assert hook.launcher_call(call, ws.root)
+
+
+HELPER_SKILLS = sorted(p.parent.parent.name for p in (REPO / "skills").glob("*/scripts/*.py")
+                       if p.name != "qa.py" and "_kernel" not in p.parts)
+
+
+@pytest.mark.parametrize("skill", sorted(set(HELPER_SKILLS)))
+def test_helpers_leave_no_compiled_code_so_the_launcher_still_passes(hook, ws, tmp_path, skill):
+    """Fix round 1, I2: a helper script that loads the vendored kernel or a sibling writes no bytecode, beside it or in
+    ``_kernel/``, so the launcher of that skill still passes through after any helper has run. Each helper runs as a skill
+    runs it (``python3 <skill-dir>/scripts/<name>``, bytecode writes not turned off from outside); ``--help`` is enough,
+    since the loads happen before the arguments are read."""
+    scripts = _with_helpers(ws.root, skill)
+    work = tmp_path / "cwd"
+    work.mkdir()
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+    env["HOME"] = str(work)
+    for helper in sorted(p for p in scripts.glob("*.py") if p.name != "qa.py"):
+        subprocess.run([sys.executable, str(helper), "--help"], cwd=str(work), env=env, capture_output=True, timeout=60,
+                       stdin=subprocess.DEVNULL)
+        compiled = [str(p.relative_to(scripts)) for p in scripts.rglob("*") if p.name == "__pycache__" or p.suffix == ".pyc"]
+        assert compiled == [], (helper.name, compiled)
+    assert hook.launcher_call("python3 %s run -- pytest -q" % shlex.quote(str(scripts / "qa.py")), ws.root)
+
+
+LOADS_LOCAL_CODE = re.compile(r"^\s*(?:sys\.path\.insert|.*spec_from_file_location|(?:from|import) (?:qa|_[A-Za-z]\w*|git_hotspots|"
+                              r"import_graph|inventory_tests|static_ui_scan|unicode_scan)\b)", re.M)
+
+
+def test_every_helper_turns_off_bytecode_before_it_loads_local_code():
+    """Fix round 1, I2: every helper script that loads the vendored kernel or a sibling sets ``sys.dont_write_bytecode``
+    before the first such load, so no run leaves compiled code beside the launcher or in ``_kernel/``."""
+    problems = []
+    for path in sorted((REPO / "skills").glob("*/scripts/*.py")):
+        if path.name == "qa.py":
+            continue
+        text = path.read_text(encoding="utf-8")
+        load = LOADS_LOCAL_CODE.search(text)
+        if load is None:
+            continue
+        flag = text.find("sys.dont_write_bytecode = True")
+        if flag < 0 or flag > load.start():
+            problems.append("%s: loads local code at %r before turning bytecode off" % (path.relative_to(REPO), load.group(0).strip()))
+    assert problems == []

@@ -807,7 +807,8 @@ def test_every_refusal_code_exits_3_and_other_errors_exit_2(ws, monkeypatch, cap
     assert json.loads(capsys.readouterr().out)["error"]["code"] == code_name
 
 
-@pytest.mark.parametrize("code_name", ["usage", "invalid_json", "unknown_finding", "invalid_target", "schema_invalid", "missing_field"])
+@pytest.mark.parametrize("code_name", ["usage", "invalid_json", "unknown_finding", "invalid_target", "schema_invalid", "missing_field",
+                                       "ledger_corrupt", "tool_provisional", "status_only_without_alerts"])
 def test_malformed_input_still_exits_2(ws, monkeypatch, capsys, code_name):
     from qa.errors import QaError
 
@@ -815,3 +816,14 @@ def test_malformed_input_still_exits_2(ws, monkeypatch, capsys, code_name):
         raise QaError(code_name, "malformed")
     monkeypatch.setattr(cli, "cmd_doctor", refuse)
     assert code_name not in cli.REFUSED_CODES and cli.main(["--workspace", str(ws.root), "doctor"]) == 2
+
+
+def test_ruled_codes_sit_on_their_side_of_the_exit_contract():
+    """Fix round 1, M1 (R29): the codes the review found borderline are sorted as ruled. Refusals (exit 3): a tracked file, a
+    worktree the suite did not make, a target the config does not declare, a gate key set the wrong way, a working directory
+    outside the workspace, and the input and time limits. Malformed input (exit 2): a corrupt ledger, a provisional tool."""
+    for code in ("already_tracked", "worktree_not_ours", "undeclared_target", "use_gate_policy_accept", "invalid_cwd",
+                 "input_refused", "ci_time_budget_exceeded"):
+        assert code in cli.REFUSED_CODES, code
+    for code in ("ledger_corrupt", "tool_provisional"):
+        assert code not in cli.REFUSED_CODES, code

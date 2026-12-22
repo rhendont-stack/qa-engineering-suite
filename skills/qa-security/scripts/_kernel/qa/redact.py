@@ -152,19 +152,27 @@ class Redactor:
 
     def bytes_(self, b: bytes) -> Tuple[bytes, int]:
         """``b`` redacted in its own encoding: UTF-8 (bytes it cannot decode kept as they were), or, when its first bytes
-        say so, one of the wide encodings the report parsers also accept (FND-051), kept in that encoding."""
+        say so, one of the wide encodings the report parsers also accept (FND-051), kept in that encoding. The UTF-8 pass
+        runs in both cases, after the wide one, so a wide opening never takes away the masking of single-byte text that
+        follows it (fix round 1, I3)."""
         codec = _wide_codec(b)
         if codec is None:
-            out, n = self.text(b.decode("utf-8", "surrogateescape"))
-            return out.encode("utf-8", "surrogateescape"), n
+            return self._narrow(b)
         unit = 4 if codec.startswith("utf-32") else 2
         body, rest = b[:len(b) - len(b) % unit], b[len(b) - len(b) % unit:]  # a stray last byte, as a cut may leave
         try:
-            text = body.decode(codec, "surrogatepass")
+            text, exact = body.decode(codec, "surrogatepass"), True
         except UnicodeDecodeError:  # not text in that encoding after all: its readable parts are still redacted
-            text = body.decode(codec, "replace")
+            text, exact = body.decode(codec, "replace"), False
         out, n = self.text(text)
-        return out.encode(codec, "surrogatepass") + rest, n
+        if not exact and n == 0:  # nothing to mask in the wide view, which cannot be written back as it was
+            return self._narrow(b)
+        narrow, m = self._narrow(out.encode(codec, "surrogatepass") + rest)
+        return narrow, n + m
+
+    def _narrow(self, b: bytes) -> Tuple[bytes, int]:
+        out, n = self.text(b.decode("utf-8", "surrogateescape"))
+        return out.encode("utf-8", "surrogateescape"), n
 
     def obj(self, o: Any) -> Tuple[Any, int]:
         if isinstance(o, str):

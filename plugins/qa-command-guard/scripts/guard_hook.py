@@ -11,9 +11,11 @@ when there is none. In a workspace it classifies the command with ``guard.classi
 
 A call of the suite's launcher (``python3 <dir>/scripts/qa.py ...``) with no shell metacharacter gets no decision either:
 ``qa run`` applies the same guard to what it runs. That holds by identity, not by shape: the file's bytes match the
-launcher hash shipped beside this hook (``launcher.sha256``, written by ``tools/vendor_kernel.py``), and the ``_kernel/``
-beside it carries this hook's own manifest, verifies against it, and holds no compiled code. Any other launcher-shaped call
-goes to the guard like every other command. Input the hook cannot read, a config or policy the kernel refuses, and
+launcher hash shipped beside this hook (``launcher.sha256``, written by ``tools/vendor_kernel.py``); its directory, which
+the interpreter searches first, holds nothing importable but the helper scripts the skills ship, byte for byte (listed in
+the same file); and the ``_kernel/`` beside it carries this hook's own manifest, verifies against it, and holds only
+directories and regular files, with no compiled code. Any other launcher-shaped call goes to the guard like every other
+command. Input the hook cannot read, a config or policy the kernel refuses, and
 any other exception give ``ask``. A command over ``MAX_COMMAND_BYTES`` gets ``ask`` at once: the guard's time grows faster
 than the command's length (measured, see the README), and the host gives the hook 10 seconds. Where ``SIGALRM`` exists the
 check also runs under a ``DEADLINE_S`` timer and asks with reason ``deadline`` when it expires. The exit status is always
@@ -29,9 +31,10 @@ import os
 import re
 import shlex
 import signal
+import stat
 import sys
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, TextIO
+from typing import Any, Dict, FrozenSet, Mapping, Optional, TextIO, Tuple
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
@@ -81,19 +84,28 @@ def find_workspace(start: Path) -> Optional["workspace.Workspace"]:
         raise
 
 
-def _shipped_launcher_hash() -> Optional[str]:
-    """The sha256 of the launcher the suite ships, from ``launcher.sha256`` beside this hook; None when it is absent or not
-    one well-formed line, and then no call passes through."""
+def _shipped_hashes() -> Tuple[Optional[str], FrozenSet[Tuple[str, str]]]:
+    """From ``launcher.sha256`` beside this hook: the sha256 of the launcher the suite ships (its first line,
+    ``<hex>  qa.py``), and the ``(name, sha256)`` of every helper script the skills ship beside it (the other lines). None,
+    and then no call passes through, when the file is absent or a line is not well formed."""
     try:
         with open(str(HERE / LAUNCHER_HASH_FILE), "rb") as handle:
-            text = handle.read(256).decode("ascii")
+            text = handle.read(MAX_MANIFEST_BYTES + 1).decode("ascii")
     except (OSError, UnicodeDecodeError):
-        return None
-    found = re.fullmatch(r"([0-9a-f]{64})  qa\.py\n", text)
-    return found.group(1) if found else None
+        return None, frozenset()
+    lines = text.split("\n")
+    if len(text) > MAX_MANIFEST_BYTES or lines[-1] != "":
+        return None, frozenset()
+    parsed = [re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)", line) for line in lines[:-1]]
+    if not parsed or any(found is None for found in parsed) or parsed[0].group(2) != "qa.py":
+        return None, frozenset()
+    return parsed[0].group(1), frozenset((found.group(2), found.group(1)) for found in parsed[1:])
 
 
-SHIPPED_LAUNCHER = _shipped_launcher_hash()
+SHIPPED_LAUNCHER, SHIPPED_HELPERS = _shipped_hashes()
+# Names the interpreter can import from a directory on its path; a name ending in one of these beside the launcher
+# would be found ahead of the standard library.
+IMPORTABLE_SUFFIXES = (".py", ".pyc", ".pyo", ".pyw", ".pyd", ".so")
 
 
 def _read(path: Path, limit: int) -> Optional[bytes]:
@@ -108,18 +120,57 @@ def _read(path: Path, limit: int) -> Optional[bytes]:
     return data if len(data) <= limit else None
 
 
-def _compiled_code(kernel: Path) -> bool:
-    """Whether the kernel holds compiled code, which its manifest does not cover and Python may load before the source."""
-    for _here, directories, names in os.walk(str(kernel)):
-        if "__pycache__" in directories or any(name.endswith((".pyc", ".pyo")) for name in names):
-            return True
-    return False
+def _kind(path: str) -> Optional[int]:
+    try:
+        return stat.S_IFMT(os.lstat(path).st_mode)
+    except OSError:
+        return None
+
+
+def _kernel_tree_is_plain(kernel: Path) -> bool:
+    """Whether ``kernel`` is a directory that holds only directories and regular files (no link, no other entry type, which
+    the manifest check does not see) and no compiled code (which the manifest does not cover and Python may load before
+    the source)."""
+    if _kind(str(kernel)) != stat.S_IFDIR:
+        return False
+    for here, directories, names in os.walk(str(kernel)):
+        for name in directories:
+            if name == "__pycache__" or _kind(os.path.join(here, name)) != stat.S_IFDIR:
+                return False
+        for name in names:
+            if name.lower().endswith((".pyc", ".pyo")) or _kind(os.path.join(here, name)) != stat.S_IFREG:
+                return False
+    return True
+
+
+def _launcher_directory_is_shipped(directory: Path) -> bool:
+    """Whether the launcher's directory, which the interpreter searches first, holds only what the suite ships there: the
+    launcher, ``_kernel/``, and helper scripts whose name and bytes are in ``SHIPPED_HELPERS``. A regular file no import can
+    load (a name with no importable suffix) may sit there too; any other entry (a directory, a link, a module not shipped
+    or changed) means the call could load code that is not the shipped set."""
+    try:
+        entries = sorted(os.listdir(str(directory)))
+    except OSError:
+        return False
+    for name in entries:
+        path = os.path.join(str(directory), name)
+        if name == "_kernel":
+            continue  # checked as the kernel
+        if _kind(path) != stat.S_IFREG:
+            return False
+        if name == "qa.py" or not name.lower().endswith(IMPORTABLE_SUFFIXES):
+            continue  # the launcher is hashed on its own; a name no import finds loads nothing
+        data = _read(Path(path), MAX_LAUNCHER_BYTES * 16)
+        if data is None or (name, hashlib.sha256(data).hexdigest()) not in SHIPPED_HELPERS:
+            return False
+    return True
 
 
 def shipped_launcher(path: Path) -> bool:
-    """Whether ``path`` is the launcher the suite ships, beside the kernel this hook ships: its bytes hash to
-    ``SHIPPED_LAUNCHER``, and the ``_kernel/`` beside the file it resolves to holds this hook's own manifest, matches it,
-    and has no compiled code."""
+    """Whether ``path`` is the launcher the suite ships, where everything the call could load is the shipped set: its bytes
+    hash to ``SHIPPED_LAUNCHER``; its directory holds nothing importable but shipped helpers
+    (``_launcher_directory_is_shipped``); and the ``_kernel/`` beside it holds this hook's own manifest, matches it, and
+    has only directories and regular files, with no compiled code (``_kernel_tree_is_plain``)."""
     if SHIPPED_LAUNCHER is None or integrity is None:
         return False
     try:
@@ -129,9 +180,11 @@ def shipped_launcher(path: Path) -> bool:
     data = _read(real, MAX_LAUNCHER_BYTES)
     if data is None or hashlib.sha256(data).hexdigest() != SHIPPED_LAUNCHER:
         return False
+    if not _launcher_directory_is_shipped(real.parent):
+        return False
     kernel = real.parent / "_kernel"
     own = _read(HERE / "_kernel" / integrity.MANIFEST, MAX_MANIFEST_BYTES)
-    if own is None or _read(kernel / integrity.MANIFEST, MAX_MANIFEST_BYTES) != own or _compiled_code(kernel):
+    if own is None or _read(kernel / integrity.MANIFEST, MAX_MANIFEST_BYTES) != own or not _kernel_tree_is_plain(kernel):
         return False
     return integrity.kernel_integrity(kernel)["status"] == "ok"
 

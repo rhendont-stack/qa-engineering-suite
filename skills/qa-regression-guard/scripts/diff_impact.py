@@ -27,6 +27,7 @@ import os
 import posixpath
 import re
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from collections import deque
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 

@@ -6,7 +6,8 @@ For each ``skills/<skill>/`` it writes ``scripts/_kernel/`` (``qa/``, ``schemas/
 ``shared/``, plus ``MANIFEST.sha256``) and ``scripts/qa.py`` (the launcher). ``__pycache__`` and ``*.pyc`` are never
 copied, and neither is anything in ``shared/`` that is not a regular file. Every ``plugins/<name>/`` that holds a
 ``scripts/`` directory gets the same ``scripts/_kernel/`` and no launcher, but ``scripts/launcher.sha256``: the launcher's
-sha256, one line ``<hex>  qa.py``, by which the guard hook knows the shipped launcher (it passes through no other).
+sha256 (``<hex>  qa.py``), then that of every helper script the skills ship beside it, by which the guard hook knows the
+shipped launcher and what may sit beside it (it passes through no other).
 ``--check`` writes nothing: it prints one line per difference and exits 1 if there is any. With no skill and no such
 plugin, both modes report that they checked nothing and exit 0.
 
@@ -94,6 +95,21 @@ def static_scripts_policy(root: Path) -> Tuple[bytes, List[str]]:
                         "out_options": list(out_options), "category": category})
     text = json.dumps({"version": 1, "scripts": entries}, indent=2, ensure_ascii=False) + "\n"
     return text.encode("utf-8"), problems
+
+
+def launcher_hashes(launcher: bytes, skills: List[Path]) -> bytes:
+    """``launcher.sha256``: the launcher's line first (``<hex>  qa.py``), then one ``<hex>  <name>`` line per distinct helper
+    script a skill ships beside it (every regular ``*.py`` file directly in ``scripts/`` but the launcher), sorted. The guard hook
+    passes a launcher call through only when its directory holds nothing importable outside this set."""
+    helpers = set()
+    for skill in skills:
+        scripts = skill / "scripts"
+        for name in sorted(os.listdir(str(scripts))) if scripts.is_dir() else ():
+            path = scripts / name
+            if name != "qa.py" and name.endswith(".py") and _regular(str(path)):
+                helpers.add("%s  %s\n" % (hashlib.sha256(path.read_bytes()).hexdigest(), name))
+    head = "%s  qa.py\n" % hashlib.sha256(launcher).hexdigest()
+    return (head + "".join(sorted(helpers))).encode("ascii")
 
 
 def vendored_tree(scripts: Path) -> Dict[str, bytes]:
@@ -221,7 +237,7 @@ def main(argv: List[str]) -> int:
         policy_path.write_bytes(policy)
     expected = source_tree(root)
     without_launcher = {name: data for name, data in expected.items() if name != "qa.py"}
-    without_launcher[LAUNCHER_HASH] = ("%s  qa.py\n" % hashlib.sha256(expected["qa.py"]).hexdigest()).encode("ascii")
+    without_launcher[LAUNCHER_HASH] = launcher_hashes(expected["qa.py"], skills)
     for target in targets:
         scripts = target / "scripts"
         wanted = without_launcher if target in plugins else expected

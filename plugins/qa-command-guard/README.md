@@ -25,8 +25,9 @@ activity shows up as a grant.
 
 A call of the suite's launcher (`python3 <skill-dir>/scripts/qa.py ...`) with no shell metacharacter gets no decision:
 `qa run` applies the same guard to what it runs. Only the launcher the suite ships passes: its bytes match
-`scripts/launcher.sha256`, and the `_kernel/` beside it carries this plugin's kernel manifest and matches it. Any other
-call of that shape goes to the guard.
+`scripts/launcher.sha256`; its directory holds no importable file but the skills' helper scripts, byte for byte (listed
+in the same file); and the `_kernel/` beside it carries this plugin's kernel manifest, matches it, and holds only
+directories and regular files, with no compiled code. Any other call of that shape goes to the guard.
 
 ## Limits
 

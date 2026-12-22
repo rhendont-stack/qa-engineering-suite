@@ -5,8 +5,10 @@ and ``--copy-to-work`` copies it beside the script."""
 from __future__ import annotations
 
 import re
+import sys
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 import _workflow_yaml  # noqa: F401  (loaded first, so a missing sibling is one clear error)
 from _workflow_yaml import Mapping, Node, Scalar, Sequence_
 

@@ -32,6 +32,7 @@ import re
 import secrets
 import sqlite3
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 import traceback
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional

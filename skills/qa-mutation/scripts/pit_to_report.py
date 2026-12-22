@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
 

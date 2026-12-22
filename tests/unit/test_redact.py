@@ -446,3 +446,23 @@ def test_redaction_masks_secrets_in_stored_text_of_other_encodings(redactor, cod
     assert redactor.bytes_(data + b"\x00")[1] == 1  # a stray last byte, as a cut leaves, does not stop it
     plain = ("plain " + GH).encode("utf-8")
     assert redactor.bytes_(plain)[1] == 1 and redactor.bytes_(b"\xff\xfe" + b"x" * 64) == (b"\xff\xfe" + b"x" * 64, 0)
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8, fix round 1)
+
+WIDE = ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be")
+
+
+@pytest.mark.parametrize("codec", WIDE)
+def test_a_wide_opening_does_not_unmask_later_single_byte_text(ws, codec):
+    """Fix round 1, I3. Rule: detecting a wide encoding never loses the masking the UTF-8 path gives (redact.py,
+    ``Redactor.bytes_``). Input class: stored text whose opening is wide-encoded and whose later text is single-byte,
+    holding one of the run's environment secrets; the stored bytes hold that secret in no encoding."""
+    secret = "s3cret-value-for-the-run-0123456789"
+    redactor = redact.load_redactor(ws, {"SERVICE_API_TOKEN": secret})
+    data = "<?xml version='1.0'?><log>".encode(codec) + ("\nlater line token=%s end\n" % secret).encode("ascii")
+    out, n = redactor.bytes_(data)
+    assert n >= 1
+    for form in ("utf-8",) + WIDE:
+        assert secret.encode(form) not in out, form
+    assert out.startswith("<?xml version='1.0'?><log>".encode(codec))     # the wide opening is kept as it was

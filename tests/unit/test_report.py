@@ -983,3 +983,16 @@ def test_comparison_table_has_a_remote_pinned_column(ws, actor, tmp_path):
     older = state.load(ws)
     del older["bundles"]["BUNDLE-001"]["comparisons"][0]["remote_pinned"]  # recorded before milestone 5b
     assert [row[4] for row in table(older).rows] == ["not recorded"]
+
+
+def test_a_lead_in_that_lists_severity_levels_is_not_judged_as_a_rating(ws, actor):
+    """Fix round 1, M2 (R28): an ID matched by two or more different severity words is not judged, since one finding has one
+    rating and the words then list levels (a lead-in such as "open CRITICAL/HIGH findings: FND-..."). One word per ID is
+    still judged, as the S8 test shows."""
+    findings.add(ws, actor, base(title="first"))
+    findings.add(ws, actor, base(title="second", component={"path": "app/b.py"}, refs={"rule": "manual", "location": "app/b.py"}))
+    st = state.load(ws)
+    assert check_markdown("Open CRITICAL/HIGH findings: FND-001, FND-002.\n", st) == []
+    assert check_markdown("FND-001 and FND-002 are the open CRITICAL and HIGH findings.\n", st) == []
+    other = next(s for s in findings.SEVERITIES if s != st["findings"]["FND-001"]["severity"])
+    assert kinds("Open %s findings: FND-001.\n" % other, st) == ["severity_mismatch"]

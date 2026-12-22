@@ -66,11 +66,11 @@ REFUSED_CODES = frozenset({
     "approval_required", "justification_required", "protected_path", "write_not_authorized", "authority_refused",
     "input_refused", "report_outside_evidence", "report_outside_project", "red_check_refused", "revalidation_refused",
     "reclassify_refused", "not_a_duplicate", "status_not_settable", "set_by_fix_and_revalidation",
-    plan.NOT_CLEAN, *scripts.REFUSALS,
+    plan.NOT_CLEAN, *scripts.REFUSALS, "use_gate_policy_accept", "undeclared_target", "invalid_cwd",
     # state: what the workspace or the project holds now forbids it
     "config_drift", "schema_too_new", "ci_workspace_not_fresh", "ci_launcher_untracked", "ci_config_untracked",
     "ci_root_not_top", "ci_workflow_exists", "ci_patch_exists", "output_exists", "worktree_exists", "attachment_modified",
-    "already_accepted", "already_revoked", "invalid_transition",
+    "already_accepted", "already_revoked", "invalid_transition", "already_tracked", "worktree_not_ours",
 })
 _INPUT_ERROR = 2
 _INTERNAL_ERROR = 70
