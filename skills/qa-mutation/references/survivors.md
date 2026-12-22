@@ -56,7 +56,7 @@ Record one `test-quality` finding per real gap (per function and cause) and one 
   "impact": "<the wrong result that would pass the suite>",
   "probable_cause": "<test path>:<line> <one sentence on what the test does not check>",
   "recommendation": "<the assertion or input to add; nothing was changed here>",
-  "refs": {"rule": "<surviving-mutant | assertion-free | tautological | over-mocked | sleep-based | catch-all | snapshot-only>", "location": "<path, no line number>"},
+  "refs": {"rule": "<surviving-mutant | assertion-free | tautological | over-mocked | sleep-based | catch-all | snapshot-only>", "location": "<path, or path::symbol for a finding in code; no line number>"},
   "key_attributes": {"rule": "<the same rule>", "mutants": "<ids, comma-separated, or none>"}
 }
 ```

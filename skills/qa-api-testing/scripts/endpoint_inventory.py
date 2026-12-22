@@ -10,11 +10,12 @@ Usage, from the project root:
 block-style YAML subset that paths, methods, responses and security need with a small reader of its own. A line that reader
 cannot read (anchors, aliases, tags, nested flow collections, a key it cannot parse) is listed under ``unreadable`` with
 its line number, never guessed. A contract or a source file over 2 MiB is listed there too, as ``{"file": PATH, "reason":
-"too_large"}``, and not read. It then scans the code under ``--root`` for routes declared in the usual forms (a
-``("METHOD", "/path", handler, ...)`` route table on the standard library, Flask ``@x.route``, Flask or FastAPI
-``@x.get`` and the like, Express ``app.get('/path', ...)``), each cited by file and line and marked ``approximate``: a scan
-of source text is not a run. For Python handlers it also lists the status-code literals the handler returns
-(``reply(200, ...)``, ``abort(404)``, ``return body, 201``), approximate as well.
+"too_large"}``, and not read; so is a source file that cannot be read (``not_read``), and a Python one that does not parse
+(``not_parsed``: its routes are still found by pattern, its handlers' statuses are not). It then scans the code under
+``--root`` for routes declared in the usual forms (a ``("METHOD", "/path", handler, ...)`` route table on the standard
+library, Flask ``@x.route``, Flask or FastAPI ``@x.get`` and the like, Express ``app.get('/path', ...)``), each cited by file and line
+and marked ``approximate``: a scan of source text is not a run. For Python handlers it also lists the status-code
+literals the handler returns (``reply(200, ...)``, ``abort(404)``, ``return body, 201``), approximate as well.
 
 Drift compares the two: ``undocumented`` (routed, not in the contract), ``unimplemented`` (in the contract, no route
 found), ``method_mismatch`` (one path, different methods on each side) and ``status_mismatch`` (a status literal the
@@ -383,13 +384,20 @@ def scan_routes(root: Path, unreadable: Optional[List[Dict[str, Any]]] = None) -
             if unreadable is not None:
                 unreadable.append({"file": rel, "reason": "too_large"})
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            if unreadable is not None:
+                unreadable.append({"file": rel, "reason": "not_read"})
+            continue
         tree = None
         if path.suffix == ".py":
             try:
                 tree = ast.parse(text)
             except (SyntaxError, ValueError):
-                tree = None
+                tree = None  # its routes are still read by pattern; its handlers' statuses are not, and it is listed
+                if unreadable is not None:
+                    unreadable.append({"file": rel, "reason": "not_parsed"})
         functions = _functions(tree) if tree is not None else {}
         decorated = _decorated(tree) if tree is not None else {}
         for number, line in enumerate(text.splitlines(), start=1):

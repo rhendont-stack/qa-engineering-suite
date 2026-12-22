@@ -37,7 +37,7 @@ def test_gate_without_evidence_is_3(trusted, qa_cli):
 def test_usage_error_is_json(ws, qa_cli):
     code, out = qa_cli("run"); assert code == 2 and out["error"]["code"] == "usage"
 def test_run_refuses_independence_i0(trusted, qa_cli):
-    assert qa_cli("--independence", "I0", "run", "--", "true")[0] == 2
+    assert qa_cli("--independence", "I0", "run", "--", "true")[0] == 3
 def test_session_precedence_and_validation(ws, qa_cli):
     s = "S-" + "0" * 25 + "9"
     _, out = qa_cli("--session", s, "ledger", "show", env={"QA_SESSION": "S-" + "0" * 25 + "8"}); assert out["session"] == s
@@ -50,7 +50,7 @@ def test_cli_in_non_ascii_path(ws, qa_cli):
     code, out = qa_cli("ledger", "verify"); assert code == 0 and "Programación" in str(ws.root)
 def test_newer_schema_refuses_writes_and_flags_reads(ws, qa_cli):
     cfg = json.loads(ws.path("config.json").read_text()); cfg["schema_version"] = "2"; ws.path("config.json").write_bytes(workspace.config_bytes(cfg))
-    code, out = qa_cli("state", "rebuild"); assert code == 2 and out["error"]["code"] == "schema_too_new"
+    code, out = qa_cli("state", "rebuild"); assert code == 3 and out["error"]["code"] == "schema_too_new"
     code, out = qa_cli("ledger", "show"); assert code == 0 and "schema_newer" in out["limitations"]
 # One round trip per command group that the tests above do not reach: exit codes and JSON keys.
 def test_authorize_list_revoke_round_trip(ws, qa_cli):
@@ -78,7 +78,7 @@ def test_ingest_and_reclassify_round_trip(trusted, qa_cli):
     assert code == 0 and (out["execution"], out["strength"], out["kind"], out["total"]) == (run["execution"], "structured", "tests", 1)
     res = next(iter(qa_cli("state", "show", "results")[1]["state"]))
     assert qa_cli("result", "reclassify", res, "blocked", "--reason", "env was down", "--evidence", run["execution"])[1]["id"] == res
-    assert qa_cli("result", "reclassify", res, "passed", "--reason", "looks fine", "--evidence", run["execution"])[0] == 2
+    assert qa_cli("result", "reclassify", res, "passed", "--reason", "looks fine", "--evidence", run["execution"])[0] == 3
 def test_finding_round_trip(ws, qa_cli, tmp_path):
     (tmp_path / "f.json").write_text(json.dumps(base())); (tmp_path / "u.json").write_text(json.dumps({"title": "IDOR on GET /orders/{id}"}))
     code, out = qa_cli("finding", "add", "--json", str(tmp_path / "f.json")); assert code == 0 and (out["id"], out["created"]) == ("FND-001", True)
@@ -382,7 +382,7 @@ def test_state_show_of_an_unknown_key_is_unknown_key(ws, qa_cli):  # T18-R8
 
 def test_run_with_i0_is_independence_too_low(trusted, qa_cli):  # T18-R8
     code, out = qa_cli("--independence", "I0", "run", "--", "true")
-    assert (code, out["error"]["code"]) == (2, "independence_too_low")
+    assert (code, out["error"]["code"]) == (3, "independence_too_low")
 
 
 @pytest.mark.parametrize("given", [{"args": ("--session", "bad")}, {"env": {"QA_SESSION": "bad"}}, {"env": {"QA_SESSION": ""}}],
@@ -621,7 +621,7 @@ def _from_a_newer_schema(ws):
 def test_every_write_command_refuses_a_newer_schema(ws, qa_cli, command):  # T18-R10
     _from_a_newer_schema(ws)
     code, out = qa_cli(*WRITE_ARGV[command])
-    assert (code, out["error"]["code"]) == (2, "schema_too_new")
+    assert (code, out["error"]["code"]) == (3, "schema_too_new")  # a state that forbids the write (M8)
 
 
 @pytest.mark.parametrize("command", sorted(READ_ARGV))
@@ -734,7 +734,7 @@ def test_init_in_a_ci_pinned_workspace_refuses_and_keeps_the_drift_block(tmp_pat
     ws.path("config.json").unlink()
     before = _qa_files(ws)
     code, out = qa_cli("init", workspace=root)
-    assert (code, out["error"]["code"], out["error"]["message"]) == (2, "ci_config_pinned", config.CI_PINNED_REFUSAL)
+    assert (code, out["error"]["code"], out["error"]["message"]) == (3, "ci_config_pinned", config.CI_PINNED_REFUSAL)
     assert _qa_files(ws) == before and not ws.path("config.json").exists()
     # The file init would have written, put back by hand: it is not the pinned one, so the run is blocked as drift.
     ws.path("config.json").write_bytes(workspace.config_bytes(workspace.default_config(root.name)))
@@ -742,3 +742,76 @@ def test_init_in_a_ci_pinned_workspace_refuses_and_keeps_the_drift_block(tmp_pat
     assert (config.accepted_hash(st), config.ci_pinned(st)) == (pinned, True)
     code, out = qa_cli("run", "--", sys.executable, "-c", "pass", workspace=root)
     assert (code, out["status"], out["reason"]) == (3, "blocked", "config_drift")
+
+
+# --------------------------------------------------------------------------- one refusal exit code (milestone 6b, M8)
+
+def _pinned_root(tmp_path, qa_cli):
+    """A workspace `qa ci begin` pinned to its own config.json."""
+    root = tmp_path / "checkout"
+    ws = workspace.init_workspace(root)[0]
+    code, out = qa_cli("ci", "begin", "--config-hash", config.current_hash(ws), workspace=root)
+    assert (code, out["matched"]) == (0, True)
+    return root
+
+
+def _pinned_init(root, qa_cli):
+    workspace.Workspace(root, root / ".qa").path("config.json").unlink()
+    return qa_cli("init", workspace=root)
+
+
+REFUSALS = {  # command: (how to reach its refusal in a CI-pinned workspace, the refusal's code)
+    "init": (_pinned_init, "ci_config_pinned"),
+    "config set": (lambda root, qa_cli: qa_cli("config", "set", "project.trust", "trusted", "--approval", "yes", workspace=root),
+                   "ci_config_pinned"),
+    "config accept": (lambda root, qa_cli: qa_cli("config", "accept", "--approval", "yes", workspace=root), "ci_config_pinned"),
+    "baseline accept": (lambda root, qa_cli: qa_cli("baseline", "accept", "home", "--execution", "EXE-" + "0" * 26,
+                                                    "--attachment", "A001", "--approval", "yes", workspace=root),
+                        "ci_config_pinned"),
+    "gate policy accept": (lambda root, qa_cli: qa_cli("gate", "policy", "accept", "EVT-X", "--approval", "yes", workspace=root),
+                           "ci_config_pinned"),
+}
+
+
+@pytest.mark.parametrize("command", sorted(REFUSALS))
+def test_refusals_exit_3_across_commands(tmp_path, qa_cli, command):
+    """M8 (R8): a refusal because a policy or the workspace's state forbids the action exits 3, the code a refused run, a
+    refused guard check, a refused script run and a refused release plan already give. Malformed input stays 2."""
+    reach, refusal = REFUSALS[command]
+    code, out = reach(_pinned_root(tmp_path, qa_cli), qa_cli)
+    assert (code, out["ok"], out["error"]["code"]) == (3, False, refusal)
+
+
+def test_refusals_exit_3_across_commands_that_refuse_on_their_own(ws, trusted, qa_cli, tmp_path):
+    """The rest of R8's list, each through its own command: a run the guard denies or that needs a grant, an unlisted
+    script, a run below the independence a run needs, and a pinned-script refusal's code all exit 3; a usage error exits 2."""
+    assert qa_cli("run", "--", "git", "push", workspace=trusted.root)[0] == 3  # the guard denies it
+    assert qa_cli("run", "--", "npm", "install", workspace=trusted.root)[0] == 3  # it needs a grant
+    code, out = qa_cli("--skill", "qa-frontend", "script", "run", "no_such_script.py", "--", workspace=trusted.root)
+    assert (code, out["error"]["code"]) == (3, "unknown_script")
+    code, out = qa_cli("--independence", "I0", "run", "--", "true", workspace=trusted.root)
+    assert (code, out["error"]["code"]) == (3, "independence_too_low")
+    code, out = qa_cli("run", workspace=trusted.root)
+    assert (code, out["error"]["code"]) == (2, "usage")
+
+
+@pytest.mark.parametrize("code_name", sorted(cli.REFUSED_CODES))
+def test_every_refusal_code_exits_3_and_other_errors_exit_2(ws, monkeypatch, capsys, code_name):
+    """Each QaError code the kernel raises because a policy or a state forbids the action exits 3 from any command."""
+    from qa.errors import QaError
+
+    def refuse(args, ctx):
+        raise QaError(code_name, "refused")
+    monkeypatch.setattr(cli, "cmd_doctor", refuse)
+    assert cli.main(["--workspace", str(ws.root), "doctor"]) == 3
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == code_name
+
+
+@pytest.mark.parametrize("code_name", ["usage", "invalid_json", "unknown_finding", "invalid_target", "schema_invalid", "missing_field"])
+def test_malformed_input_still_exits_2(ws, monkeypatch, capsys, code_name):
+    from qa.errors import QaError
+
+    def refuse(args, ctx):
+        raise QaError(code_name, "malformed")
+    monkeypatch.setattr(cli, "cmd_doctor", refuse)
+    assert code_name not in cli.REFUSED_CODES and cli.main(["--workspace", str(ws.root), "doctor"]) == 2

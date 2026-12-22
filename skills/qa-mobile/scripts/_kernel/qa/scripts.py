@@ -3,7 +3,9 @@
 Six scripts the skills ship read a project's files and write one report under ``.qa/work/``; they run nothing they read.
 ``shared/policies/static-scripts.json``, which ``tools/vendor_kernel.py`` writes from the shipped files, pins each one: its
 skill, its name, the sha256 of every file it runs (a script that loads a sibling file lists that file too), and which of
-its options take a path it reads (``path_options``) or a file it writes (``out_options``), as its own parser names them.
+its options take a path it reads (``path_options``) or a file it writes (``out_options``), as its own parser names them,
+and the ``category`` its runs are recorded in: the one its container leg declares, so the results of one scan on the host
+and in a container land in one category, and a host run that declares the SARIF it writes is decided by it (FND-038).
 
 ``resolve`` turns a skill, a script name and the script's arguments into a ``SuiteScript``, or refuses:
 
@@ -62,6 +64,7 @@ class SuiteScript(NamedTuple):
     path: Path               # the script beside the running launcher, absolute
     files: Dict[str, str]    # every file it runs: its name beside the script -> the sha256 the policy pins
     argv: List[str]          # as composed: [interpreter, "-I", "-X", "pycache_prefix=" + CACHE_TOKEN, path, *arguments]
+    category: str = "functional"  # the policy's: the category its runs are recorded in
 
 
 def load_policy() -> List[dict]:
@@ -112,7 +115,7 @@ def resolve(ws: Workspace, skill: str, name: str, args: Sequence[str]) -> SuiteS
     if entry is None or directory is None:
         raise QaError("unknown_script", "static-scripts.json lists no such script for this skill, or the running launcher "
                                         "is not this skill's", skill=skill, name=name)
-    script = SuiteScript(skill, name, directory / name, dict(entry["files"]), [])
+    script = SuiteScript(skill, name, directory / name, dict(entry["files"]), [], entry["category"])
     differing = changed(script)
     if differing:
         raise QaError("script_hash_mismatch", "a file of this script is missing or differs from the pinned one; nothing ran",

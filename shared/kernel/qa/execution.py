@@ -370,11 +370,33 @@ def _resolve_cwd(ws: Workspace, cwd: Optional[Path]) -> Tuple[str, str]:
     return where, _recordable(Path(os.path.relpath(where, root)).as_posix())  # a symlink can lead to any name
 
 
+def _inside(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:  # one relative, one absolute, or on another drive
+        return False
+
+
+def _check_host_reports(ws: Workspace, req: RunRequest, cwd: str) -> None:
+    """On this machine a report pattern names files inside the project, as in a container it names files under {evidence}/
+    (FND-058). The pattern is judged as written, from the run's directory; ``_produced`` then keeps only matched files whose
+    real path is inside the project, so a directory that leads out of it is not followed to a report."""
+    if req.container is not None:
+        return
+    root = os.path.realpath(str(ws.root))
+    evidence = os.path.join(os.path.realpath(str(ws.path("evidence"))), "EXE")
+    for _fmt, pattern in req.reports:
+        if not _inside(os.path.normpath(os.path.join(cwd, pattern.replace(EVIDENCE_TOKEN, evidence))), root):
+            raise QaError("report_outside_project", "on this machine a report must be a path inside the project",
+                          pattern=_recordable(pattern))
+
+
 def execute(ws: Workspace, actor: ledger.Actor, req: RunRequest, *, environ: Optional[Mapping[str, str]] = None,
             grace_s: float = 5.0) -> dict:
     """Decide about ``req``, run it if it may run, and record what happened."""
     _check_request(req)
     if req.suite_script is not None:
+        req = dataclasses.replace(req, category=req.suite_script.category)  # recorded in the policy's category (FND-038)
         scripts.check(ws, req.suite_script)  # refused before anything is recorded: the policy entry, the hashes, the paths
     inputs = _read_inputs(ws, req)
     cfg = config.load_config(ws)
@@ -382,6 +404,7 @@ def execute(ws: Workspace, actor: ledger.Actor, req: RunRequest, *, environ: Opt
     if environment is None:
         raise QaError("unknown_environment", "config.json declares no such environment", environment=req.environment)
     cwd, recorded_cwd = _resolve_cwd(ws, req.cwd)
+    _check_host_reports(ws, req, cwd)
     run_environ = dict(os.environ if environ is None else environ)
     argv = [req.command] if isinstance(req.command, str) else list(req.command)
     kernel = integrity.kernel_integrity()
@@ -819,8 +842,9 @@ def _snapshot(reports: Tuple[Tuple[str, str], ...], directory: str, cwd: str) ->
 def _produced(run: _Run, directory: str, snapshot: _Snapshot) -> List[List[str]]:
     """For each declared report, the files this run wrote or changed."""
     produced = []
+    places = (os.path.realpath(str(run.ws.root)), os.path.realpath(directory))  # a report never comes from outside both
     for _fmt, pattern in run.req.reports:
-        matched = _matches(pattern, directory, run.cwd)
+        matched = [path for path in _matches(pattern, directory, run.cwd) if any(_inside(path, place) for place in places)]
         produced.append([path for path in matched if path not in snapshot or snapshot[path] != _fingerprint(path)])
     return produced
 
@@ -1058,6 +1082,21 @@ def _concrete_command(req: RunRequest, directory: str) -> Union[List[str], str]:
     if req.shell:
         return _expanded_for_the_shell(req.command, directory)
     return [argument.replace(EVIDENCE_TOKEN, directory) for argument in req.command]
+
+
+_CUT_TAIL = 4096  # the most a stream cut by the cap gives up after its last whitespace byte
+
+
+def _clean_cut(data: bytes, dropped: int) -> Tuple[bytes, int]:
+    """A stream the cap cut loses its unfinished last word, at most ``_CUT_TAIL`` bytes, which join the dropped count.
+
+    A secret that straddles the cut keeps only a prefix, too short for its redaction pattern to know it, so the part of
+    it inside the cap is not stored either (FND-057). A stream that was not cut is kept whole."""
+    if not dropped or not data:
+        return data, dropped
+    tail = data[-_CUT_TAIL:]
+    keep = len(data) - len(tail) + len(re.sub(rb"\S+\Z", b"", tail))
+    return data[:keep], dropped + len(data) - keep
 
 
 def _with_marker(data: bytes, dropped: int) -> bytes:
@@ -1418,6 +1457,9 @@ def _run_command(run: _Run, gate: _Gate, grace_s: float) -> _Recorded:
     snapshot = _snapshot(req.reports, str(directory), run.cwd)
     ran = _on_host(run, directory, timeout_s, grace_s) if req.container is None else _in_container(run, gate, directory, timeout_s)
     outcome = ran.outcome
+    out, out_dropped = _clean_cut(outcome.stdout, outcome.stdout_dropped)
+    err, err_dropped = _clean_cut(outcome.stderr, outcome.stderr_dropped)
+    outcome = dataclasses.replace(outcome, stdout=out, stdout_dropped=out_dropped, stderr=err, stderr_dropped=err_dropped)
     stdout, stdout_redactions = run.redactor.bytes_(outcome.stdout)
     stderr, stderr_redactions = run.redactor.bytes_(outcome.stderr)
     reports = _no_reports(req) if ran.dependency_unavailable else _store_reports(run, directory, snapshot)
@@ -1439,8 +1481,9 @@ def _run_command(run: _Run, gate: _Gate, grace_s: float) -> _Recorded:
     streams = {"stdout.log": (_with_marker(stdout, outcome.stdout_dropped), stdout_redactions),
                "stderr.log": (_with_marker(stderr, outcome.stderr_dropped), stderr_redactions)}
     if ran.service_log is not None:
-        service_log, service_redactions = run.redactor.bytes_(ran.service_log[0])
-        streams["service.log"] = (_with_marker(service_log, ran.service_log[1]), service_redactions)
+        service_log, service_dropped = _clean_cut(*ran.service_log)
+        service_log, service_redactions = run.redactor.bytes_(service_log)
+        streams["service.log"] = (_with_marker(service_log, service_dropped), service_redactions)
     attachments, attached = _store_attachments(run, directory, ran.attachments)
     evidence_manifest, redactions = _write_evidence(run, directory, streams, timeout_s, dict(reports.manifest, **attached))
     record = _execution_data(run, gate, verdict, dict({

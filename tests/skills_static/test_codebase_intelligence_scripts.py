@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from helpers import FIXTURES, REPO
+from helpers import FIXTURES, HOSTILE_GIT, REPO, hostile_git_repo
 
 SCRIPTS = REPO / "skills" / "qa-codebase-intelligence" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -670,3 +670,30 @@ def test_git_is_not_run_when_the_config_cannot_be_listed(tmp_path):
     del _repo.REFUSED[:]
     assert _repo.git(root, ["rev-parse", "HEAD"]) is None and _repo.REFUSED
     assert any("configuration" in n for n in write_map.draft(root)["_limitations"])
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+@pytest.mark.parametrize("how", HOSTILE_GIT)
+def test_codebase_intelligence_runs_git_only_through_the_kernel_session(tmp_path, monkeypatch, how):
+    """FND-023: the helper reads git only through the kernel's neutralised session, the one control the suite states once,
+    never through a list of its own (input class: repository configuration that names programs, wherever it is set)."""
+    import inspect
+    from qa import gitinfo
+    source = inspect.getsource(_repo)
+    assert "subprocess" not in source and "NO_EXEC" not in source and "_program_overrides" not in source
+    calls = []
+    real = gitinfo.session
+
+    def recording(root):
+        calls.append(str(root))
+        return real(root)
+    monkeypatch.setattr(gitinfo, "session", recording)
+    root = tmp_path / "project"
+    marker = tmp_path / "ran"
+    hostile_git_repo(root, marker, how)
+    _repo.REFUSED.clear()
+    state = _repo.tree_state(root)
+    _repo.files(root)
+    assert calls and set(calls) == {str(root)} and not marker.exists()
+    assert state["commit"] is None or len(state["commit"]) == 40

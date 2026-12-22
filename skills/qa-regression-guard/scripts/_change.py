@@ -323,12 +323,10 @@ def python_module(path: str) -> Optional[str]:
 
 
 def test_function_ranges(text: str) -> List[Tuple[str, int, int]]:
-    """``(name, first line, last line)`` of every function whose name starts with ``test`` in Python source, methods included."""
+    """``(name, first line, last line)`` of every function whose name starts with ``test`` in Python source, methods included.
+    Raises SyntaxError or ValueError when the source does not parse: the caller names that file, never reads it as test-free."""
     import ast
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return []
+    tree = ast.parse(text)
     found = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):

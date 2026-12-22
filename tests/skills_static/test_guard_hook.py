@@ -221,11 +221,7 @@ def test_hook_never_exits_nonzero_on_a_closed_stdin(hook):
 
 @pytest.fixture
 def launcher(ws):
-    skill = ws.root / "skills" / "qa-demo" / "scripts"
-    (skill / "_kernel" / "qa").mkdir(parents=True)
-    (skill / "_kernel" / "qa" / "guard.py").write_text("")
-    (skill / "qa.py").write_text("")
-    return skill / "qa.py"
+    return _shipped_skill(ws.root) / "qa.py"   # the pass-through holds only for the shipped launcher and kernel (FND-040)
 
 
 def test_hook_launcher_passthrough_needs_a_plain_launcher_call(hook, ws, launcher):
@@ -259,11 +255,12 @@ def test_hook_launcher_passthrough_needs_a_plain_launcher_call(hook, ws, launche
 
 
 def test_hook_launcher_passthrough_needs_the_kernel_beside_the_launcher(hook, ws, launcher, tmp_path):
+    kept = (launcher.parent / "_kernel" / "qa" / "guard.py").read_bytes()
     (launcher.parent / "_kernel" / "qa" / "guard.py").unlink()
     assert not hook.launcher_call("python3 %s run -- pytest" % shlex.quote(str(launcher)), ws.root)
     other = launcher.parent / "other.py"
     other.write_text("")
-    (launcher.parent / "_kernel" / "qa" / "guard.py").write_text("")
+    (launcher.parent / "_kernel" / "qa" / "guard.py").write_bytes(kept)
     path = shlex.quote(str(launcher))
     for command in ("python3 %s run" % shlex.quote(str(other)), "python3 -c 'import sys'", "python3 -I %s run" % path,
                     "sh %s run" % path, "python3.12 %s run" % path, "FOO=1 python3 %s run" % path, "python3", "",
@@ -303,3 +300,58 @@ def test_hook_without_its_vendored_kernel_asks(ws, tmp_path):
     assert len(lines) == 1
     verdict, reason = decision(json.loads(lines[0]))
     assert verdict == "ask" and reason == "qa-command-guard could not check this command: ModuleNotFoundError"
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+def _shipped_skill(root):
+    """A skill's scripts/ as the suite ships it: the launcher and the vendored kernel, byte for byte."""
+    import shutil
+    scripts = root / "skills" / "qa-shipped" / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copyfile(str(REPO / "shared" / "launcher" / "qa.py"), str(scripts / "qa.py"))
+    shutil.copytree(str(PLUGIN / "scripts" / "_kernel"), str(scripts / "_kernel"))
+    return scripts
+
+
+def test_hook_passes_through_only_the_shipped_launcher(hook, ws, monkeypatch):
+    """FND-040 / R17. Rule: the launcher pass-through (guard_hook.py, ``launcher_call``) holds for a call by identity, not by
+    shape: the file's bytes match the launcher hash shipped beside the hook, and the ``_kernel/`` beside it carries the
+    hook's own manifest and verifies against it. Input class: a launcher-shaped path inside the project tree whose launcher
+    or kernel is not the shipped one; such a call goes to the guard like any other command."""
+    scripts = _shipped_skill(ws.root)
+    launcher = scripts / "qa.py"
+    call = "python3 %s run -- pytest -q" % shlex.quote(str(launcher))
+    assert hook.launcher_call(call, ws.root)
+    assert hook.launcher_call("python3 %s run" % shlex.quote(str(launcher.relative_to(ws.root))), ws.root)
+
+    original = launcher.read_bytes()
+    launcher.write_bytes(original + b"\n")                 # a launcher that differs by one byte
+    assert not hook.launcher_call(call, ws.root)
+    seen = []
+    real = hook.guard.classify
+    monkeypatch.setattr(hook.guard, "classify", lambda *a, **k: seen.append(a[0]) or real(*a, **k))
+    hook.decide(payload(call, ws.root))
+    assert seen == [call]                                  # it went to the guard
+    launcher.write_bytes(original)
+
+    module = scripts / "_kernel" / "qa" / "ids.py"
+    kept = module.read_bytes()
+    module.write_bytes(kept + b"\n")                       # a kernel that no longer matches its manifest
+    assert not hook.launcher_call(call, ws.root)
+    from qa import integrity
+    integrity.write_manifest(scripts / "_kernel")          # ... nor a manifest rewritten to match it
+    assert not hook.launcher_call(call, ws.root)
+    module.write_bytes(kept)
+    integrity.write_manifest(scripts / "_kernel")
+    assert hook.launcher_call(call, ws.root)
+
+    cache = scripts / "_kernel" / "qa" / "__pycache__"
+    cache.mkdir()
+    (cache / "ids.cpython-39.pyc").write_bytes(b"")        # compiled code the manifest does not cover
+    assert not hook.launcher_call(call, ws.root)
+    import shutil
+    shutil.rmtree(str(cache))
+
+    monkeypatch.setattr(hook, "SHIPPED_LAUNCHER", None)    # no launcher hash beside the hook: nothing passes through
+    assert not hook.launcher_call(call, ws.root)

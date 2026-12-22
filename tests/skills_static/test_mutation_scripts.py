@@ -442,3 +442,19 @@ def test_smell_scan_skips_what_is_not_the_projects_and_is_deterministic(tmp_path
     assert code == 0 and second == first
     code, only, _err = run("test_smells.py", "tests/test_ok.py", cwd=tmp_path)
     assert code == 0 and only["files_scanned"] == 1
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+def test_files_a_scan_cannot_parse_or_read_are_listed_and_not_counted(tmp_path):
+    """FND-039: a test file the smell scan cannot parse or read is named, with why, and is not counted as scanned: a file that
+    was never read cannot be reported as free of smells."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_ok.py").write_text("def test_a():\n    assert 1 + 1 == 2\n")
+    (tests / "test_broken.py").write_text("def test_b(:\n    assert True\n")
+    os.symlink(str(tmp_path / "gone.py"), str(tests / "test_gone.py"))   # listed by the walk, unreadable
+    code, body, _ = run("test_smells.py", "tests", cwd=tmp_path)
+    assert code == 0 and body["files_scanned"] == 1 and body["tests"] == 1
+    assert body["not_scanned"] == [{"path": "tests/test_broken.py", "why": "not parsed (SyntaxError)"},
+                                   {"path": "tests/test_gone.py", "why": "not read (FileNotFoundError)"}]

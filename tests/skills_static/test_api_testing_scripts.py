@@ -431,3 +431,24 @@ def test_endpoint_inventory_skips_a_file_over_the_cap(f2):
     code, out, _ = run("scan", "--spec", "big-openapi.json", "--out", ".qa/work/api/big.json", cwd=f2)
     assert code == 1 and out["ok"] is False and out["documented"] == 0
     assert {"file": "big-openapi.json", "reason": "too_large"} in inventory(f2, ".qa/work/api/big.json")["unreadable"]
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+def test_files_a_scan_cannot_parse_or_read_are_listed_and_not_counted(tmp_path, monkeypatch):
+    """FND-039: a source file the route scan cannot parse (so no handler statuses) or cannot read is listed under
+    ``unreadable`` with its reason, never dropped in silence."""
+    (tmp_path / "ok.py").write_text("@app.get('/a')\ndef a():\n    return 'x', 200\n", encoding="utf-8")
+    (tmp_path / "broken.py").write_text("@app.get('/b')\ndef b(:\n    return 'x', 200\n", encoding="utf-8")
+    (tmp_path / "locked.py").write_text("@app.get('/c')\ndef c():\n    return 'x', 200\n", encoding="utf-8")
+    real = pathlib.Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self.name == "locked.py":
+            raise PermissionError(13, "denied")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    unreadable = []
+    routes = {r["operation"]: r for r in load().scan_routes(tmp_path, unreadable)}
+    assert unreadable == [{"file": "broken.py", "reason": "not_parsed"}, {"file": "locked.py", "reason": "not_read"}]
+    assert sorted(routes) == ["GET /a", "GET /b"] and routes["GET /a"]["statuses"]

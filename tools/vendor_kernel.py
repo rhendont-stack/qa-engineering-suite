@@ -5,9 +5,10 @@ Usage: python3 -I tools/vendor_kernel.py [--check] [--root <repository>]
 For each ``skills/<skill>/`` it writes ``scripts/_kernel/`` (``qa/``, ``schemas/``, ``policies/``, ``templates/`` from
 ``shared/``, plus ``MANIFEST.sha256``) and ``scripts/qa.py`` (the launcher). ``__pycache__`` and ``*.pyc`` are never
 copied, and neither is anything in ``shared/`` that is not a regular file. Every ``plugins/<name>/`` that holds a
-``scripts/`` directory gets the same ``scripts/_kernel/`` and no launcher. ``--check`` writes nothing: it prints one line
-per difference and exits 1 if there is any. With no skill and no such plugin, both modes report that they checked nothing
-and exit 0.
+``scripts/`` directory gets the same ``scripts/_kernel/`` and no launcher, but ``scripts/launcher.sha256``: the launcher's
+sha256, one line ``<hex>  qa.py``, by which the guard hook knows the shipped launcher (it passes through no other).
+``--check`` writes nothing: it prints one line per difference and exits 1 if there is any. With no skill and no such
+plugin, both modes report that they checked nothing and exit 0.
 
 It also writes ``shared/policies/static-scripts.json`` (before the copies, so they carry it) from ``STATIC_SCRIPTS``: for
 each listed script of a skill present under ``skills/``, the sha256 of every file it runs and the options its parser
@@ -30,16 +31,19 @@ KERNEL_DIRECTORIES = (("qa", ("shared", "kernel", "qa")), ("schemas", ("shared",
                       ("policies", ("shared", "policies")), ("templates", ("shared", "templates")))
 LAUNCHER = ("shared", "launcher", "qa.py")
 MANIFEST = "MANIFEST.sha256"  # the name integrity.kernel_integrity reads
+LAUNCHER_HASH = "launcher.sha256"  # in a plugin's scripts/: the shipped launcher's hash, which the guard hook reads
 STATIC_SCRIPTS_POLICY = ("shared", "policies", "static-scripts.json")
-# (skill, script, every file it runs, options naming a path it reads, options naming a file it writes); a script that
-# loads a sibling lists that sibling too. The options are spelled as each script's own parser defines them.
+# (skill, script, every file it runs, options naming a path it reads, options naming a file it writes, the category its
+# runs are recorded in, the one its container leg declares); a script that loads a sibling lists that sibling too. The
+# options are spelled as each script's own parser defines them.
 STATIC_SCRIPTS = (
-    ("qa-frontend", "static_ui_scan.py", ("static_ui_scan.py",), ("--root",), ("--out",)),
-    ("qa-frontend", "wcag_table.py", ("wcag_table.py", "static_ui_scan.py"), ("--axe-report",), ("--out",)),
-    ("qa-release", "workflow_scan.py", ("workflow_scan.py", "_workflow_rules.py", "_workflow_yaml.py"), ("--root",), ("--out",)),
-    ("qa-release", "release_check.py", ("release_check.py",), ("--root",), ("--out",)),
-    ("qa-mobile", "mobile_static.py", ("mobile_static.py",), ("--root",), ("--out",)),
-    ("qa-security", "unicode_scan.py", ("unicode_scan.py",), (), ("--out",)),
+    ("qa-frontend", "static_ui_scan.py", ("static_ui_scan.py",), ("--root",), ("--out",), "accessibility"),
+    ("qa-frontend", "wcag_table.py", ("wcag_table.py", "static_ui_scan.py"), ("--axe-report",), ("--out",), "accessibility"),
+    ("qa-release", "workflow_scan.py", ("workflow_scan.py", "_workflow_rules.py", "_workflow_yaml.py"), ("--root",), ("--out",),
+     "pipeline"),
+    ("qa-release", "release_check.py", ("release_check.py",), ("--root",), ("--out",), "pipeline"),
+    ("qa-mobile", "mobile_static.py", ("mobile_static.py",), ("--root",), ("--out",), "security"),
+    ("qa-security", "unicode_scan.py", ("unicode_scan.py",), (), ("--out",), "security"),
 )
 
 
@@ -75,7 +79,7 @@ def static_scripts_policy(root: Path) -> Tuple[bytes, List[str]]:
     A skill absent from ``skills/`` contributes no entry, so a repository holding only some skills still has a policy.
     """
     entries, problems = [], []
-    for skill, name, files, path_options, out_options in STATIC_SCRIPTS:
+    for skill, name, files, path_options, out_options, category in STATIC_SCRIPTS:
         scripts = root / "skills" / skill / "scripts"
         if not (root / "skills" / skill).is_dir():
             continue
@@ -87,17 +91,17 @@ def static_scripts_policy(root: Path) -> Tuple[bytes, List[str]]:
                 continue
             digests[file] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
         entries.append({"skill": skill, "name": name, "files": digests, "path_options": list(path_options),
-                        "out_options": list(out_options)})
+                        "out_options": list(out_options), "category": category})
     text = json.dumps({"version": 1, "scripts": entries}, indent=2, ensure_ascii=False) + "\n"
     return text.encode("utf-8"), problems
 
 
 def vendored_tree(scripts: Path) -> Dict[str, bytes]:
-    """What ``scripts/`` holds of the vendored files: ``qa.py`` and everything under ``_kernel/``."""
+    """What ``scripts/`` holds of the vendored files: ``qa.py``, ``launcher.sha256`` and everything under ``_kernel/``."""
     found: Dict[str, bytes] = {}
-    launcher = scripts / "qa.py"
-    if launcher.exists():  # unsafe() has already refused a link or a non-file here
-        found["qa.py"] = launcher.read_bytes()
+    for name in ("qa.py", LAUNCHER_HASH):
+        if (scripts / name).exists():  # unsafe() has already refused a link or a non-file here
+            found[name] = (scripts / name).read_bytes()
     kernel = scripts / "_kernel"
     for here, directories, names in os.walk(str(kernel), followlinks=False):
         directories[:] = sorted(d for d in directories if d != "__pycache__")
@@ -132,7 +136,8 @@ def unsafe(skill: Path) -> List[str]:
     """
     found: List[str] = []
     scripts = skill / "scripts"
-    for path, want_directory in ((scripts, True), (scripts / "_kernel", True), (scripts / "qa.py", False)):
+    for path, want_directory in ((scripts, True), (scripts / "_kernel", True), (scripts / "qa.py", False),
+                                 (scripts / LAUNCHER_HASH, False)):
         try:
             mode = os.lstat(str(path)).st_mode
         except FileNotFoundError:
@@ -216,6 +221,7 @@ def main(argv: List[str]) -> int:
         policy_path.write_bytes(policy)
     expected = source_tree(root)
     without_launcher = {name: data for name, data in expected.items() if name != "qa.py"}
+    without_launcher[LAUNCHER_HASH] = ("%s  qa.py\n" % hashlib.sha256(expected["qa.py"]).hexdigest()).encode("ascii")
     for target in targets:
         scripts = target / "scripts"
         wanted = without_launcher if target in plugins else expected

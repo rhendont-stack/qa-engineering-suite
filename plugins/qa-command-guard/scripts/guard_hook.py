@@ -10,7 +10,10 @@ when there is none. In a workspace it classifies the command with ``guard.classi
 * guard ``allow``         -> no output: the host's own permission flow applies
 
 A call of the suite's launcher (``python3 <dir>/scripts/qa.py ...``) with no shell metacharacter gets no decision either:
-``qa run`` applies the same guard to what it runs. Input the hook cannot read, a config or policy the kernel refuses, and
+``qa run`` applies the same guard to what it runs. That holds by identity, not by shape: the file's bytes match the
+launcher hash shipped beside this hook (``launcher.sha256``, written by ``tools/vendor_kernel.py``), and the ``_kernel/``
+beside it carries this hook's own manifest, verifies against it, and holds no compiled code. Any other launcher-shaped call
+goes to the guard like every other command. Input the hook cannot read, a config or policy the kernel refuses, and
 any other exception give ``ask``. A command over ``MAX_COMMAND_BYTES`` gets ``ask`` at once: the guard's time grows faster
 than the command's length (measured, see the README), and the host gives the hook 10 seconds. Where ``SIGALRM`` exists the
 check also runs under a ``DEADLINE_S`` timer and asks with reason ``deadline`` when it expires. The exit status is always
@@ -20,8 +23,10 @@ The kernel is the vendored copy in ``_kernel/`` beside this file (``tools/vendor
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shlex
 import signal
 import sys
@@ -29,14 +34,15 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, TextIO
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent / "_kernel"))  # -I ignores PYTHONPATH; this is the only source
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "_kernel"))  # -I ignores PYTHONPATH; this is the only source
 
 try:
-    from qa import config, guard, workspace
+    from qa import config, guard, integrity, workspace
     from qa.canonical import loads
     _IMPORT_ERROR: Optional[str] = None
 except Exception as exc:  # the hook must still answer, so the failure is reported as an ask
-    config = guard = workspace = loads = None  # type: ignore[assignment]
+    config = guard = integrity = workspace = loads = None  # type: ignore[assignment]
     _IMPORT_ERROR = type(exc).__name__
 
 ACTIVITY = "static-analysis"
@@ -46,6 +52,9 @@ DEADLINE_S = 5.0             # half of the 10 s the host allows
 # The shell's own metacharacters, and the ones it expands in a word (pattern, brace, tilde, history, comment): a command
 # holding any of them is classified as a whole string, never passed through as a plain launcher call.
 METACHARACTERS = frozenset(";&|$()<>`\\\n\r*?[]{}~!#")
+LAUNCHER_HASH_FILE = "launcher.sha256"  # beside this file: the sha256 of the shipped launcher, one line "<hex>  qa.py"
+MAX_LAUNCHER_BYTES = 64 * 1024
+MAX_MANIFEST_BYTES = 1 << 20
 
 
 class _Deadline(BaseException):
@@ -72,8 +81,64 @@ def find_workspace(start: Path) -> Optional["workspace.Workspace"]:
         raise
 
 
+def _shipped_launcher_hash() -> Optional[str]:
+    """The sha256 of the launcher the suite ships, from ``launcher.sha256`` beside this hook; None when it is absent or not
+    one well-formed line, and then no call passes through."""
+    try:
+        with open(str(HERE / LAUNCHER_HASH_FILE), "rb") as handle:
+            text = handle.read(256).decode("ascii")
+    except (OSError, UnicodeDecodeError):
+        return None
+    found = re.fullmatch(r"([0-9a-f]{64})  qa\.py\n", text)
+    return found.group(1) if found else None
+
+
+SHIPPED_LAUNCHER = _shipped_launcher_hash()
+
+
+def _read(path: Path, limit: int) -> Optional[bytes]:
+    """The bytes of a regular file of at most ``limit`` bytes, else None."""
+    try:
+        if not path.is_file():
+            return None
+        with open(str(path), "rb") as handle:
+            data = handle.read(limit + 1)
+    except OSError:
+        return None
+    return data if len(data) <= limit else None
+
+
+def _compiled_code(kernel: Path) -> bool:
+    """Whether the kernel holds compiled code, which its manifest does not cover and Python may load before the source."""
+    for _here, directories, names in os.walk(str(kernel)):
+        if "__pycache__" in directories or any(name.endswith((".pyc", ".pyo")) for name in names):
+            return True
+    return False
+
+
+def shipped_launcher(path: Path) -> bool:
+    """Whether ``path`` is the launcher the suite ships, beside the kernel this hook ships: its bytes hash to
+    ``SHIPPED_LAUNCHER``, and the ``_kernel/`` beside the file it resolves to holds this hook's own manifest, matches it,
+    and has no compiled code."""
+    if SHIPPED_LAUNCHER is None or integrity is None:
+        return False
+    try:
+        real = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    data = _read(real, MAX_LAUNCHER_BYTES)
+    if data is None or hashlib.sha256(data).hexdigest() != SHIPPED_LAUNCHER:
+        return False
+    kernel = real.parent / "_kernel"
+    own = _read(HERE / "_kernel" / integrity.MANIFEST, MAX_MANIFEST_BYTES)
+    if own is None or _read(kernel / integrity.MANIFEST, MAX_MANIFEST_BYTES) != own or _compiled_code(kernel):
+        return False
+    return integrity.kernel_integrity(kernel)["status"] == "ok"
+
+
 def launcher_call(command: str, cwd: Path) -> bool:
-    """True for ``python3|python <dir>/scripts/qa.py ...`` with no shell metacharacter, where the kernel sits beside it."""
+    """True for ``python3|python <dir>/scripts/qa.py ...`` with no shell metacharacter, where that file is the shipped
+    launcher beside the shipped kernel (``shipped_launcher``)."""
     if any(ch in METACHARACTERS for ch in command):
         return False
     try:
@@ -84,8 +149,7 @@ def launcher_call(command: str, cwd: Path) -> bool:
         return False
     path = Path(words[1])
     path = path if path.is_absolute() else Path(cwd) / path
-    return path.name == "qa.py" and path.parent.name == "scripts" and path.is_file() \
-        and (path.parent / "_kernel" / "qa" / "guard.py").is_file()
+    return path.name == "qa.py" and path.parent.name == "scripts" and shipped_launcher(path)
 
 
 def workspace_config(ws: "workspace.Workspace") -> dict:

@@ -133,3 +133,24 @@ def test_exception_during_wait_kills_the_process_group(py, tmp_path, request):
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
     assert gone(int(pidfile.read_text()))
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+def test_a_secret_cut_by_the_stream_cap_is_still_masked(trusted, actor, py):
+    """FND-057: the runner keeps the first max_bytes of a stream; a secret that straddles that cut keeps only a prefix too
+    short for its redaction pattern. The recorded stream does not keep that prefix (input class: a secret at the cap)."""
+    from qa import config, execution
+    config.set_value(trusted, actor, "defaults.max_log_mb", 1, "test approval")
+    token = "gh" + "p_" + "a1B2c3D4e5" * 3 + "f6G7h8"  # built at runtime
+    cap = 1 << 20
+    for inside in (4, 20, len(token) - 2):  # how much of the secret falls inside the cap
+        code = ("import sys; sys.stdout.write('x ' * %d + 'gh' + 'p_' + 'a1B2c3D4e5' * 3 + 'f6G7h8 tail')"
+                % ((cap - inside) // 2))  # the command line holds no secret, which the guard would refuse
+        r = execution.execute(trusted, actor, execution.RunRequest(command=py.argv(code)))
+        assert r["status"] == "passed", r
+        log = trusted.path("evidence", r["execution"], "stdout.log").read_bytes()
+        kept = log.split(b"\n[TRUNCATED: ")[0]
+        assert b"[TRUNCATED: " in log and "stdout_truncated" in r["limitations"], inside
+        assert token[:inside].encode() not in log and kept.endswith(b"x "), inside
+        assert len(kept) >= cap - 4096  # only the unfinished last word goes

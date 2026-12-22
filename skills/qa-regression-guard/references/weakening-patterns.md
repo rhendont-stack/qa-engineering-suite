@@ -56,12 +56,12 @@ Write it with the Write tool under `.qa/work/`, then `finding add --json` it. Pl
   "impact": "<what can now break without a failing test>",
   "probable_cause": "<path>:<line> <one sentence>",
   "recommendation": "<what the author should restore; nothing was changed here>",
-  "refs": {"rule": "<the scan rule, or manual>", "location": "<path, no line number>"},
+  "refs": {"rule": "<the scan rule, or manual>", "location": "<path, or path::symbol for a finding in code; no line number>"},
   "key_attributes": {"rule": "<the scan rule>", "hunk": "<hunk header>"}
 }
 ```
 
-- `refs.location` never ends in a line number; the line goes in `evidence` and `probable_cause`.
+- `refs.location` is the file, or `path::symbol` for the test the finding is in (`tests/test_tax.py::test_band`), and never ends in a line number; the line goes in `evidence` and `probable_cause`.
 - Two findings in one file need different `key_attributes` (the rule and the hunk header), or the second is taken as a new sighting of the first.
 - A regression from `compare` is a `functional` finding: the same fields, `category` `functional`, an anchor from the FUNC column for what the failing test guards, `key_attributes` `{"test": "<test ID>"}`, and both EXE IDs in `evidence`.
 - `confirmed` needs an EXE whose strength is `exit_code` or `structured` in `evidence`; the kernel refuses it otherwise.

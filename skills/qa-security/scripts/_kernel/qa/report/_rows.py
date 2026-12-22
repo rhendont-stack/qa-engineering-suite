@@ -285,8 +285,9 @@ def reexecution_section(st: dict) -> List[Block]:
             ["Files", record["files"]], ["Imported executions", len(record["executions"])],
             ["Source ledger violations", record["violations"]], ["Authorizations ignored", record["ignored"]["authorizations"]]]),
             Heading(4, "Comparisons")]
-        compared = [[c["local"], c["remote"], c["commit"], c["matching"], _differences(c["differences"])] for c in record["comparisons"]]
-        blocks.append(Table(("Local", "Remote", "Commit", "Matching", "Differences"), compared) if compared
+        compared = [[c["local"], c["remote"], c["commit"], c["matching"], c.get("remote_pinned", "not recorded"),
+                     _differences(c["differences"])] for c in record["comparisons"]]  # no remote_pinned: recorded before 5b
+        blocks.append(Table(("Local", "Remote", "Commit", "Matching", "Remote pinned", "Differences"), compared) if compared
                       else "No local execution ran the same command at the same commit.")
         blocks.append(Heading(4, "Imported executions"))
         imported = [[eid, e["status"], e["reason"], e["strength"], e["exit_code"], e["activity"], e["scope"], e["commit"],

@@ -6,9 +6,13 @@ from a tool alert carries until someone triages it. Priority comes from the matr
 with no adjustments: Appendix A.3 has no field to record them, and they arrive with milestone 3's triage.
 
 A finding's identity is its fingerprint (§10.7): ``hash([category, rule, component, location, key_attributes])``.
+``refs.location`` is a repo-relative POSIX path, or ``path::symbol`` for a finding an agent records in code (the function,
+class or method it is in, as ``app/views.py::OrderView.get``): never a line number, so an edit above it keeps its identity,
+and two problems in two symbols of one file are two findings.
 Adding a finding whose fingerprint matches an existing one in any state but ``verified_fixed`` records a new sighting
 instead of a duplicate, so a re-scan neither opens duplicates nor undoes an ``accepted_risk`` or ``wont_fix`` decision.
-Known limitation: the fingerprint has no line number, so two alerts of one rule in one file are one finding, seen twice.
+Known limitation: an ingested alert's location is its file, with no symbol and no line number, so two alerts of one rule
+in one file are one finding, seen twice.
 An alert path is made repo-relative from the run's recorded directory; one nobody can place keeps its raw text in
 ``key_attributes``, so different such paths stay different findings.
 """
@@ -120,7 +124,7 @@ def compute_priority(severity: str, criticality: str, adjustments: List[str], ma
 # --------------------------------------------------------------------------- identity
 
 def fingerprint(category: str, rule: str, component: str, location: str, key_attributes: dict) -> str:
-    """§10.7. ``location`` is a repo-relative POSIX path plus an optional symbol, never a line number."""
+    """§10.7. ``location`` is a repo-relative POSIX path, or ``path::symbol``, never a line number."""
     return hash_obj([category, rule, component, location, key_attributes])
 
 

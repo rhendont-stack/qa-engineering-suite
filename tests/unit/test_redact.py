@@ -428,3 +428,21 @@ def test_a_secret_is_still_redacted_beside_a_name_with_spaces(redactor):
     stored, count = redactor.json_document(data)
     doc = json.loads(stored)
     assert count >= 1 and "src/a b.py" in doc and doc["note"] == "a b" and "[REDACTED:" in doc["src/a b.py"]["replacement"]
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+@pytest.mark.parametrize("codec, head", [("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff"), ("utf-16-le", b""),
+                                         ("utf-16-be", b""), ("utf-32-le", b"\xff\xfe\x00\x00"), ("utf-32-be", b"")])
+def test_redaction_masks_secrets_in_stored_text_of_other_encodings(redactor, codec, head):
+    """FND-051: stored report and stream text in an ASCII-incompatible encoding the parsers accept (the UTF-16 and UTF-32
+    family, with or without a byte-order mark) is redacted in that encoding and keeps it."""
+    text = '<?xml version="1.0"?><testsuite><testcase name="t"><system-out>token %s</system-out></testcase></testsuite>' % GH
+    data = head + text.encode(codec)
+    out, n = redactor.bytes_(data)
+    assert n == 1 and GH.encode(codec) not in out and out.startswith(head)
+    shown = out[len(head):].decode(codec)
+    assert GH not in shown and re.search(r"\[REDACTED:github_token:[0-9a-f]{8}\]", shown) and shown.startswith("<?xml")
+    assert redactor.bytes_(data + b"\x00")[1] == 1  # a stray last byte, as a cut leaves, does not stop it
+    plain = ("plain " + GH).encode("utf-8")
+    assert redactor.bytes_(plain)[1] == 1 and redactor.bytes_(b"\xff\xfe" + b"x" * 64) == (b"\xff\xfe" + b"x" * 64, 0)

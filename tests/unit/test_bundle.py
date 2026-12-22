@@ -381,3 +381,17 @@ def test_comparison_is_not_remote_pinned_when_the_pin_differs_from_the_local_has
     done = _ingest_from(ws, actor, tmp_path, src)
     assert [(c["local"], c["matching"], c["remote_pinned"]) for c in done["comparisons"]] == [(local, True, False)]
     assert [c["remote_pinned"] for c in _events(ws, "bundle.compared")] == [False, False]
+
+
+@pytest.mark.parametrize("name", ["evidence/EXE-%s/../../ledger/x.jsonl" % ("0" * 26), "evidence/EXE-%s/./a.log" % ("0" * 26),
+                                  "evidence/EXE-%s/a//b.log" % ("0" * 26), "evidence/EXE-%s/.." % ("0" * 26),
+                                  "reports/RPT-001/..", "reports/RPT-001/."])
+def test_bundle_layout_refuses_climbing_names_after_the_prefix(name):
+    """FND-059: the layout check is a second layer behind the archive reader, which refuses such names first. Taken alone,
+    it admits only plain path parts after the layout's prefix (input class: a dot, dot-dot or empty part)."""
+    members = {name: b"x"}
+    with pytest.raises(QaError) as caught:
+        bundle._check_files(members, {"files": {name: sha256_bytes(b"x")}})
+    assert caught.value.code == "bundle_invalid"
+    plain = "evidence/EXE-%s/reports/a..b.log" % ("0" * 26)
+    bundle._check_files({plain: b"x"}, {"files": {plain: sha256_bytes(b"x")}})  # dots inside a name stay allowed

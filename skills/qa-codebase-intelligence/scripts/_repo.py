@@ -1,13 +1,29 @@
 """Shared helpers of the codebase-intelligence scripts: git access that never writes, the list of repository files, and
-the fingerprint that decides whether a map is still fresh. Standard library only."""
+the fingerprint that decides whether a map is still fresh. Standard library only.
+
+git runs only through the vendored kernel's ``gitinfo`` session, the neutralised session every skill reads git through:
+the repository's own configuration is data, and nothing it names (an fsmonitor, a hook, a filter, a diff driver, a
+textconv, a transport) runs. Where that session cannot neutralise the configuration, git does not run, and ``REFUSED``
+says why."""
 from __future__ import annotations
 
 import hashlib
 import os
 import stat
-import subprocess
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+KERNEL = os.path.join(HERE, "_kernel")
+if not os.path.isdir(KERNEL):  # run from the source tree, before the kernel is vendored
+    KERNEL = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "shared", "kernel")
+if not sys.path or sys.path[0] != KERNEL:
+    sys.path.insert(0, KERNEL)  # first: this directory holds qa.py, the launcher, which would shadow the kernel package
+if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
+    del sys.modules["qa"]  # the launcher module, not the package
+
+from qa import gitinfo  # noqa: E402
 
 SKIPPED_DIRS = frozenset({".git", ".qa", ".claude", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", "target", "build",
                           "dist", ".tox", ".gradle", ".idea", ".pytest_cache", ".mypy_cache", "vendor"})
@@ -24,55 +40,27 @@ def language_of(path: str) -> Optional[str]:
     return LANGUAGES.get(os.path.splitext(path)[1].lower())
 
 
-NO_EXEC = ["-c", "log.showSignature=false", "-c", "gpg.program=" + os.devnull, "-c", "gpg.openpgp.program=" + os.devnull,
-           "-c", "gpg.ssh.program=" + os.devnull, "-c", "gpg.x509.program=" + os.devnull, "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull,
-           "-c", "core.untrackedCache=false", "-c", "protocol.ext.allow=never"]
 HASH_CAP = 32 << 20
-
-
-def _run(root: Path, config: List[str], args: List[str], env: Dict[str, str]):
-    try:
-        done = subprocess.run(["git", "-C", str(root)] + config + args, capture_output=True, env=env, timeout=120)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return done.stdout if done.returncode == 0 else None
-
-
-PROGRAM_VARS = {"filter": ("clean", "smudge", "process"), "diff": ("command", "textconv")}
+_READ_OPTS = ["-c", "core.quotepath=off"]  # paths as they are, not octal-quoted, in the outputs read without -z
 REFUSED: List[str] = []  # why git was not run, when the repository's config could not be neutralised
 
 
-def _program_overrides(root: Path, env: Dict[str, str]) -> Optional[List[str]]:
-    """``-c`` options that blank every setting of the repository's own config (includes and ``config.worktree`` too) that names a
-    program git would run on the read-only commands: ``filter.<name>.clean|smudge|process`` and ``diff.<name>.command|textconv``.
-    None when the config cannot be listed or a key cannot be overridden: git must not run unprotected."""
-    out = _run(root, [], ["config", "--null", "--name-only", "--list"], env)
-    if out is None:
-        return None
-    over: List[str] = []
-    for raw in out.split(b"\0"):
-        parts = raw.decode("utf-8", "replace").split(".")
-        if len(parts) >= 3 and parts[0].lower() in PROGRAM_VARS and parts[-1].lower() in PROGRAM_VARS[parts[0].lower()]:
-            key = ".".join(parts)
-            if "=" in key or "\n" in key:
-                return None
-            over += ["-c", key + "="]
-    return over
-
-
 def git(root: Path, args: List[str], binary: bool = False):
-    """Output of a read-only git command, or None when git is missing, the directory is not a repository, or it fails. The
-    repository's own config is data: nothing it configures (fsmonitor, hooks, filters, external diff, textconv) may run."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
-    over = _program_overrides(root, env)
-    if over is None:
-        REFUSED.append("git was not run: the repository's configuration could not be listed or neutralised")
+    """Output of a read-only git command, or None when git is missing, the directory is not a repository, or it fails. It
+    runs only through the kernel's neutralised session; when that session refuses the repository's configuration, git does
+    not run and ``REFUSED`` says so."""
+    try:
+        session = gitinfo.session(Path(root))
+        if session is None:
+            return None
+        done = session.run(_READ_OPTS + list(args))
+    except gitinfo.Unavailable as exc:
+        REFUSED.append("git was not run: the repository's configuration could not be neutralised%s"
+                       % (" (%s)" % exc if str(exc) else ""))
         return None
-    out = _run(root, NO_EXEC + over, args, env)
-    if out is None:
+    if done.returncode != 0:
         return None
-    return out if binary else out.decode("utf-8", "replace")
+    return done.stdout if binary else done.stdout.decode("utf-8", "replace")
 
 
 def head(root: Path) -> Optional[str]:

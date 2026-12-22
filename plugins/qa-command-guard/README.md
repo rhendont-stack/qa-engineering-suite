@@ -24,7 +24,9 @@ activity shows up as a grant.
 | `allow` | no decision | the host's own permission flow applies |
 
 A call of the suite's launcher (`python3 <skill-dir>/scripts/qa.py ...`) with no shell metacharacter gets no decision:
-`qa run` applies the same guard to what it runs.
+`qa run` applies the same guard to what it runs. Only the launcher the suite ships passes: its bytes match
+`scripts/launcher.sha256`, and the `_kernel/` beside it carries this plugin's kernel manifest and matches it. Any other
+call of that shape goes to the guard.
 
 ## Limits
 

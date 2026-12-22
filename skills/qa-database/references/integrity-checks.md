@@ -67,11 +67,11 @@ Write each finding with the Write tool under `.qa/work/database/`, then `python3
   "impact": "<the data that is lost, duplicated, orphaned or oversold, and when>",
   "probable_cause": "<path>:<line> <one sentence>",
   "recommendation": "<the constraint, the copy step, the down step, the transaction or conditional update; nothing was changed here>",
-  "refs": {"rule": "<missing-foreign-key | missing-uniqueness | drop-without-copy | missing-down-step | failing-down-step | lost-update | n-plus-one | unindexed-foreign-key | not-null-without-value>", "location": "<path, no line number>"},
+  "refs": {"rule": "<missing-foreign-key | missing-uniqueness | drop-without-copy | missing-down-step | failing-down-step | lost-update | n-plus-one | unindexed-foreign-key | not-null-without-value>", "location": "<path, or path::symbol for a finding in code; no line number>"},
   "key_attributes": {"rule": "<the same rule>", "table": "<table>", "column": "<column or empty>"}
 }
 ```
 
-- `probable_cause` must cite a `path:line`, an `EV-` or an `EXE-` id, or the kernel refuses it. `refs.location` holds a path with no line number.
+- `probable_cause` must cite a `path:line`, an `EV-` or an `EXE-` id, or the kernel refuses it. `refs.location` holds a path, or `path::symbol` for a finding in code (the function or method it is in), with no line number.
 - `confirmed` needs the EXE of a run whose result shows the weakness in `evidence`. A lead from `schema_model.py` or from reading the code is `suspected`, and the description says no run showed it.
 - One finding per weakness. If `finding add` refuses, read `error`, correct the JSON and retry once.

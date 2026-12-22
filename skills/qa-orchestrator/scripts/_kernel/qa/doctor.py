@@ -9,6 +9,11 @@ from . import authority, config, envinfo, integrity, ledger, state
 from .workspace import Workspace
 
 _DOCKER_TIMEOUT_S = 5
+# The command the guard hook's hooks.json starts it with. Where it does not resolve, the hook never runs, cannot say so
+# itself, and the host applies its usual flow with no guard (FND-048): doctor is where that shows.
+GUARD_HOOK_INTERPRETER = "python3"
+_GUARD_INACTIVE = ("the command guard hook is inactive on this machine: %s is not on PATH, so the host runs each command "
+                   "with its own permission flow and no guard" % GUARD_HOOK_INTERPRETER)
 
 
 def _docker_server_version() -> Optional[str]:
@@ -23,6 +28,11 @@ def _docker_server_version() -> Optional[str]:
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None
     return version if done.returncode == 0 and version else None
+
+
+def _guard_hook() -> dict:
+    resolves = shutil.which(GUARD_HOOK_INTERPRETER) is not None
+    return {"interpreter": GUARD_HOOK_INTERPRETER, "resolves": resolves, "note": None if resolves else _GUARD_INACTIVE}
 
 
 def ledger_problems(ws: Workspace) -> List[dict]:
@@ -63,4 +73,5 @@ def doctor(ws: Workspace) -> dict:
         "authority": _authority(ws),
         "environment": envinfo.environment_fingerprint(refresh=True),
         "docker": {"server_version": _docker_server_version()},
+        "guard_hook": _guard_hook(),
     }

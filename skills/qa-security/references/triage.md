@@ -40,7 +40,7 @@ A finding the static review found and a tool also reported keeps both: the tool'
 ## Static code findings
 
 - Each finding cites the file and the line range, the source and the sink, and the CWE. Describe the class and the place, never a working input.
-- `refs`: `{"rule": "<the tool's rule id, or static-review>", "location": "<path>", "cwe": ["CWE-n"], "owasp_top10_2025": ["Ann:2025"]}`, and `owasp_api_2023` / `asvs_5_0` when they apply (`references/owasp-cwe-mapping.md`).
+- `refs`: `{"rule": "<the tool's rule id, or static-review>", "location": "<path, or path::symbol for a finding in code; no line number>", "cwe": ["CWE-n"], "owasp_top10_2025": ["Ann:2025"]}`, and `owasp_api_2023` / `asvs_5_0` when they apply (`references/owasp-cwe-mapping.md`).
 
 ## Running-application findings (ZAP)
 
@@ -65,13 +65,13 @@ A finding the static review found and a tool also reported keeps both: the tool'
   "impact": "<what the class allows here, in one sentence, with no input that would do it>",
   "probable_cause": "<path>:<line> <one sentence>",
   "recommendation": "<the fix; nothing was changed here>",
-  "refs": {"rule": "<the tool's rule id, or static-review>", "location": "<path, no line number>", "cwe": ["CWE-<n>"],
+  "refs": {"rule": "<the tool's rule id, or static-review>", "location": "<path, or path::symbol for a finding in code; no line number>", "cwe": ["CWE-<n>"],
            "owasp_top10_2025": ["A<nn>:2025"]},
   "key_attributes": {"rule": "<the same rule>", "cwe": "CWE-<n>", "path": "<path>"}
 }
 ```
 
 - The anchors are the suite's (`<skill-dir>/scripts/_kernel/policies/severity-rubric.json`): SEC-C1 remotely exploitable without authentication (injection into a query, traversal to any file, a signature that is not checked); SEC-C2 a valid production secret exposed; SEC-H1 exploitable with low-privilege access; SEC-M1 needs user interaction or specific conditions (reflected cross-site scripting, a traceback in an error page, a permissive cross-origin policy); SEC-L1 a hardening gap with no demonstrated path (a missing header or cookie attribute, a vulnerable dependency not shown reachable); SEC-I1 a note. A generated test credential in a lab is not a valid production secret: anchor it by what it signs.
-- `refs.location` is a path with no line number; the line goes in `probable_cause` and `evidence`. `probable_cause` must cite a `path:line`, an `EV-` or an `EXE-` id, or the kernel refuses it.
+- `refs.location` is a path, or `path::symbol` for a finding you record in code (the function or method it is in), with no line number; the line goes in `probable_cause` and `evidence`. `probable_cause` must cite a `path:line`, an `EV-` or an `EXE-` id, or the kernel refuses it.
 - `refs` also takes `owasp_api_2023` and `asvs_5_0` lists when they apply (`references/owasp-cwe-mapping.md`).
 - The kernel fills the id, the state, the priority, the source and the fingerprint. An `EXE-` id in `evidence` must be a real execution from `state show executions`. If `finding add` refuses, read `error`, correct the JSON and retry once.

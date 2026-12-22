@@ -17,7 +17,7 @@ DIRECT = re.compile(r"python3?\s+(?:-\S+\s+)*\S*scripts/(%s)" % NAMES)
 # `wcag_table.py --suspected ...`: a call written from the script's name, as a shorthand of a direct call
 SHORTHAND = re.compile(r"`(%s) " % NAMES)
 LAUNCHER_CALL = re.compile(r"python3 <skill-dir>/scripts/qa\.py [^`\n]*?script run")
-SCRIPT_RUN = re.compile(r"python3 <skill-dir>/scripts/qa\.py --role (\w+) --skill ([\w-]+) script run (\S+) --(?=[\s`])")
+SCRIPT_RUN = re.compile(r"python3 <skill-dir>/scripts/qa\.py --role (\w+) --skill ([\w-]+) script run (\S+)(?: --report \S+)* --(?=[\s`])")  # --report: a scan whose SARIF the kernel reads (FND-038)
 ROLE = re.compile(r"^  role: (\S+)$", re.M)
 
 
@@ -123,3 +123,20 @@ def test_a_bundle_with_unredacted_attachments_is_said_before_it_is_shared():
     for path in (SKILLS / "qa-reporting" / "SKILL.md", CI_TEXT):
         said = sentences_with(path, "`attachments_unredacted`")
         assert said and all("before" in s and "shar" in s for s in said), (path.name, said)
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+PLACEHOLDER = re.compile(r'"location": "<(path[^">]*)>"')   # a path in the project; a requirements document's file is not code
+
+
+def test_location_symbol_form_is_documented_and_used_by_the_skills():
+    """6a-L102: every finding template whose ``refs.location`` is a placeholder offers the ``path::symbol`` form for a
+    finding in code, and never a line number."""
+    seen = []
+    for skill_dir in sorted(p for p in SKILLS.iterdir() if (p / "SKILL.md").is_file()):
+        for path in skill_text(skill_dir):
+            for found in PLACEHOLDER.finditer(path.read_text(encoding="utf-8")):
+                seen.append(path.relative_to(REPO).as_posix())
+                assert "path::symbol" in found.group(1) and "no line number" in found.group(1), (path, found.group(0))
+    assert len(seen) >= 5, seen

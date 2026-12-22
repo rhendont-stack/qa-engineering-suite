@@ -19,7 +19,8 @@ Languages: Python (``test_*.py``, ``*_test.py``; read with ``ast``), JavaScript 
 ``it``/``test`` blocks), Java and Kotlin (``*Test.java``, ``*Tests.java``, ``*IT.java``, ``*Test.kt``; ``@Test`` methods).
 ``.git``, ``.qa``, ``.claude``, ``mutants``, ``node_modules``, ``build``, ``target`` and virtual environments are skipped.
 
-Prints one JSON object: ``files_scanned``, ``tests``, ``smells`` (``rule``, ``path``, ``line``, ``test``, ``language``,
+Prints one JSON object: ``files_scanned`` (the files read and parsed), ``not_scanned`` (``path``, ``why``: each test file
+that could not be read or parsed, left out of the count), ``tests``, ``smells`` (``rule``, ``path``, ``line``, ``test``, ``language``,
 ``evidence``) sorted by path and line, ``by_rule``. A hit is a lead for review, never a verdict: read the test before
 recording it. Reads only; standard library only; deterministic. Exit 0, or 2 on a path that does not exist.
 """
@@ -178,10 +179,8 @@ def _swallowing_handler(fn: ast.AST) -> Optional[ast.ExceptHandler]:
 
 
 def scan_python(path: str, text: str) -> Tuple[int, List[Hit]]:
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return 0, []
+    """Raises SyntaxError or ValueError when the file does not parse: the caller lists it as not scanned."""
+    tree = ast.parse(text)
     lines = text.splitlines()
     hits: List[Hit] = []
     count = 0
@@ -384,18 +383,25 @@ def test_files(paths: Iterable[str]) -> List[Tuple[str, str]]:
 def scan(paths: Iterable[str]) -> Dict[str, Any]:
     hits: List[Hit] = []
     tests = 0
-    files = test_files(paths)
-    for path, language in files:
+    scanned = 0
+    not_scanned: List[Dict[str, str]] = []  # named with why, never counted: a file not read is not free of smells
+    for path, language in test_files(paths):
         try:
             text = Path(path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as exc:
+            not_scanned.append({"path": path, "why": "not read (%s)" % type(exc).__name__})
             continue
-        count, found = {"python": scan_python, "javascript": scan_js, "java": scan_jvm}[language](path, text)
+        try:
+            count, found = {"python": scan_python, "javascript": scan_js, "java": scan_jvm}[language](path, text)
+        except (SyntaxError, ValueError) as exc:
+            not_scanned.append({"path": path, "why": "not parsed (%s)" % type(exc).__name__})
+            continue
+        scanned += 1
         tests += count
         hits += found
     hits.sort(key=lambda h: (h["path"], h["line"], h["rule"], h["test"]))
     by_rule = {rule: sum(1 for h in hits if h["rule"] == rule) for rule in RULES}
-    return {"files_scanned": len(files), "tests": tests, "smells": hits, "by_rule": by_rule,
+    return {"files_scanned": scanned, "not_scanned": not_scanned, "tests": tests, "smells": hits, "by_rule": by_rule,
             "note": "each hit is a lead: read the test, then record it as a finding or clear it with a reason"}
 
 

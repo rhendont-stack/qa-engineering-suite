@@ -49,7 +49,7 @@ In this file `qa <command>` means `python3 <skill-dir>/scripts/qa.py --role audi
 6. Do not run the project's code, its build or its tests, and do not install anything. Static reading and the bundled scripts are enough. Why: mapping must not need trust that nobody granted.
 7. Do not edit project files, and do not touch `.qa/` except through the commands above. Why: the map describes the project as it is.
 8. Say what is approximate. Imports of JavaScript, TypeScript, Java and Go are read by pattern, a one-commit history cannot rank churn, and test counts are pattern counts. These limits go in the answer, not only in the JSON. Why: a ranking presented as exact misleads.
-9. A repository's own git configuration is neutralized on a best-effort basis, and a project you do not know belongs in a container. Why: repository config can name programs, and the scripts only block the ones they know of.
+9. The scripts run git only through the suite's neutralized session: it overrides every setting of the repository's own configuration that names a program, or git does not run. A project you do not know still belongs in a container. Why: repository config can name programs that git would start.
 
 ## Procedure
 

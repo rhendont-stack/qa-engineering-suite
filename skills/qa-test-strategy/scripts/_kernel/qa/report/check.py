@@ -10,6 +10,9 @@ optional alias. An ID may be cited bare (``GATE-001``) or qualified by the ledge
 ``PLAN-``, ``FND-``) is handed out by each ledger on its own, so a bare one that more than one ledger holds is ambiguous and
 must be qualified; an ``EXE-`` or ``RES-`` ID is unique to its run, so two ledgers that hold it must record it identically.
 
+A severity word of the scale (``CRITICAL`` ... ``INFORMATIONAL``, upper case) is judged like a status word, against the
+nearest ``FND-`` ID before it on its line or the first one; a line that cites no finding leaves it unjudged.
+
 A verdict word is judged against every cited ``GATE-`` ID and against the gate each cited ``RPT-`` ID names: all must agree,
 and a verdict with neither is uncited. A status word is judged against the nearest ``EXE-``/``RES-`` ID before it on its line,
 or against the first such ID when none precedes it. A sentence that sets an expectation beside a measurement labels the
@@ -24,7 +27,8 @@ from typing import List, Optional, Sequence, Tuple
 from .. import state
 from ..ledger import Problem
 
-# Problem.kind values: unknown_id, uncited_claim, status_mismatch, universal_claim, conflicting_id, ambiguous_id, unpaired_expectation.
+# Problem.kind values: unknown_id, uncited_claim, status_mismatch, severity_mismatch, universal_claim, conflicting_id, ambiguous_id,
+# unpaired_expectation.
 
 PROJECT_ALIAS = "project"
 ALIAS = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -38,6 +42,7 @@ _NUMBERED = ("GATE-", "RPT-", "AUTH-", "PLAN-", "FND-")
 _ID = re.compile(r"(?<![\w:-])(?:([a-z][a-z0-9-]{0,31}):)?(%s)(?![\w-])" % "|".join(pattern for _, pattern, _ in _ID_TABLE))
 _STATUS = re.compile(r"(?<!\w)(passed|failed|blocked|inconclusive|not\s+run)(?!\w)", re.IGNORECASE)
 _VERDICT = re.compile(r"(?<!\w)(READY_WITH_CONDITIONS|INSUFFICIENT_EVIDENCE|NOT_READY|READY)(?!\w)")
+_SEVERITY = re.compile(r"(?<![\w-])(CRITICAL|HIGH|MEDIUM|LOW|INFORMATIONAL)(?![\w-])")  # the scale's own words, upper case only
 _EXPECTED = re.compile(r"(?i:expected):\s*[*_`]*(?=(?:READY_WITH_CONDITIONS|INSUFFICIENT_EVIDENCE|NOT_READY|READY|passed|failed"
                        r"|blocked|inconclusive|not\s+run)(?!\w))", re.IGNORECASE)
 _PERCENT = re.compile(r"\d\s*%")
@@ -119,6 +124,21 @@ def _gate_verdicts(item: _Cited) -> Optional[Tuple[str, str]]:
     return "%s (gate %s)" % (item.shown, gate), item.st["gates"][gate]["verdict"]
 
 
+def _severity_problems(line: str, cited: Sequence[_Cited], where: str) -> List[Problem]:
+    """A severity word is judged against the nearest ``FND-`` ID before it on its line, or the first one when none precedes."""
+    by_citation = {(c.alias, c.token): c for c in cited if c.token.startswith("FND-")}
+    records = [(found.start(), by_citation[(found.group(1) or None, found.group(2))]) for found in _ID.finditer(line)
+               if (found.group(1) or None, found.group(2)) in by_citation]
+    wrong = set()
+    for word in _SEVERITY.finditer(line) if records else ():
+        before = [c for place, c in records if place < word.start()]
+        target = before[-1] if before else records[0][1]
+        recorded = target.st["findings"][target.token]["severity"] if target.usable else None
+        if recorded is not None and word.group(1) != recorded:
+            wrong.add("%s is %s" % (target.shown, recorded))
+    return [Problem("severity_mismatch", where, detail) for detail in sorted(wrong)]
+
+
 def _line_problems(ledgers: Sequence[Ledger], line: str, where: str) -> List[Problem]:
     problems: List[Problem] = []
     seen = list(dict.fromkeys(_ID.findall(line)))
@@ -156,6 +176,7 @@ def _line_problems(ledgers: Sequence[Ledger], line: str, where: str) -> List[Pro
         if target.usable and status != _record(target.st, target.token)["status"]:
             wrong.add("%s is %s" % (target.shown, _record(target.st, target.token)["status"]))
     problems += [Problem("status_mismatch", where, detail) for detail in sorted(wrong)]
+    problems += _severity_problems(line, cited, where)
     if verdicts and resolved:
         gates = [c for c in cited if c.token.startswith(("GATE-", "RPT-"))]
         judges = [j for j in (_gate_verdicts(c) for c in gates if c.usable) if j is not None]

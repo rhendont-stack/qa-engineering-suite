@@ -470,3 +470,36 @@ def test_printed_command_names_the_launcher_beside_the_script_from_a_worktree(tm
 def test_the_default_launcher_is_the_one_beside_the_script():
     out = f2p.select(selection_state(), "FIX-001", "EXE-B", "EXE-H", changed_tests=set())
     assert shlex.split(out["command"])[:2] == ["python3", str((SCRIPTS / "qa.py").resolve())]
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+class _FakeRepo:
+    """The three reads the impact and the FAIL_TO_PASS scan make, on a head where one source does not parse and one is not
+    readable as text."""
+    TEXTS = {"app.py": "def total(x):\n    return x\n", "broken.py": "def (:\n", "tests/test_app.py": "import app\n",
+             "tests/test_broken.py": "def test_a(:\n    pass\ndef test_b():\n    pass\n"}
+
+    def files(self, rev):
+        return sorted(list(self.TEXTS) + ["blob.py"])
+
+    def blobs(self, rev, paths, limit=1 << 20):
+        return {p: self.TEXTS[p] for p in paths if p in self.TEXTS}   # blob.py is left out, as a binary or oversized one is
+
+    def diff(self, base, head):
+        return diff_of({"app.py": ("def total(x):\n    return 0\n", self.TEXTS["app.py"]),
+                        "tests/test_broken.py": ("def test_a():\n    pass\ndef test_b():\n    pass\n", self.TEXTS["tests/test_broken.py"])})
+
+
+def test_files_a_scan_cannot_parse_or_read_are_listed_and_not_counted():
+    """FND-039: a source the import graph cannot parse or read is named, with why, and the selection says the graph is
+    incomplete; a changed test file the FAIL_TO_PASS scan cannot parse is matched by file, and named, never dropped."""
+    out = impact.impact(_FakeRepo(), "B", "H")
+    assert out["not_scanned"] == [{"path": "blob.py", "why": "not read (binary, too large or absent)"},
+                                  {"path": "broken.py", "why": "not parsed (SyntaxError)"},
+                                  {"path": "tests/test_broken.py", "why": "not parsed (SyntaxError)"}]
+    assert out["selection"]["full_suite_recommended"] is True and "could not parse or read" in out["selection"]["reason"]
+    left_out = []
+    found = f2p.changed_tests(_FakeRepo(), "B", "H", {"tests.test_broken::test_a", "tests.test_broken::test_b"}, left_out)
+    assert found == {"tests.test_broken::test_a", "tests.test_broken::test_b"}
+    assert left_out == [{"path": "tests/test_broken.py", "why": "not parsed (SyntaxError)"}]

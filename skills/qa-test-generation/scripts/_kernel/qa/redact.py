@@ -42,6 +42,29 @@ def shannon_entropy(s: str) -> float:
     return -sum(c / n * math.log2(c / n) for c in Counter(s).values())
 
 
+_WIDE_MARKS = ((b"\xff\xfe\x00\x00", "utf-32-le"), (b"\x00\x00\xfe\xff", "utf-32-be"), (b"\xff\xfe", "utf-16-le"),
+               (b"\xfe\xff", "utf-16-be"))
+
+
+def _zero_pattern(b: bytes) -> Optional[str]:
+    """The wide codec whose first ASCII character puts its zero bytes where ``b``'s first four bytes have them, as the XML
+    and JSON readers detect an encoding with no byte-order mark."""
+    zeros = tuple(byte == 0 for byte in b[:4]) if len(b) >= 4 else ()
+    return {(True, True, True, False): "utf-32-be", (False, True, True, True): "utf-32-le",
+            (True, False, True, False): "utf-16-be", (False, True, False, True): "utf-16-le"}.get(zeros)
+
+
+def _wide_codec(b: bytes) -> Optional[str]:
+    """The UTF-16 or UTF-32 codec ``b`` is written in, or None. A byte-order mark counts only when the text after it has
+    the zero bytes of that encoding (bytes that merely start like a mark stay UTF-8, kept as they were)."""
+    for mark, codec in _WIDE_MARKS:
+        if b.startswith(mark):
+            body = b[len(mark):]
+            sample = body[:256]
+            return codec if _zero_pattern(body) == codec or (sample and sample.count(0) * 8 >= len(sample)) else None
+    return _zero_pattern(b)
+
+
 def marker(kind: str, secret: str, key: bytes) -> str:
     digest = hmac.new(key, secret.encode("utf-8", "surrogateescape"), hashlib.sha256).hexdigest()
     return "[REDACTED:%s:%s]" % (kind, digest[:8])
@@ -128,8 +151,20 @@ class Redactor:
         return "".join(chunk for chunk, _ in parts), count, found
 
     def bytes_(self, b: bytes) -> Tuple[bytes, int]:
-        out, n = self.text(b.decode("utf-8", "surrogateescape"))
-        return out.encode("utf-8", "surrogateescape"), n
+        """``b`` redacted in its own encoding: UTF-8 (bytes it cannot decode kept as they were), or, when its first bytes
+        say so, one of the wide encodings the report parsers also accept (FND-051), kept in that encoding."""
+        codec = _wide_codec(b)
+        if codec is None:
+            out, n = self.text(b.decode("utf-8", "surrogateescape"))
+            return out.encode("utf-8", "surrogateescape"), n
+        unit = 4 if codec.startswith("utf-32") else 2
+        body, rest = b[:len(b) - len(b) % unit], b[len(b) - len(b) % unit:]  # a stray last byte, as a cut may leave
+        try:
+            text = body.decode(codec, "surrogatepass")
+        except UnicodeDecodeError:  # not text in that encoding after all: its readable parts are still redacted
+            text = body.decode(codec, "replace")
+        out, n = self.text(text)
+        return out.encode(codec, "surrogatepass") + rest, n
 
     def obj(self, o: Any) -> Tuple[Any, int]:
         if isinstance(o, str):

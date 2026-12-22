@@ -10,6 +10,7 @@ Prints one JSON object:
     impacted_tests  [{path, why}]  the test files that are changed or that reach a changed file through imports, with the chain
     contracts       [{path, kind, tool, status}]  changed API or schema contracts and the tool that compares two versions
     unreached       product files no test reaches through the import graph
+    not_scanned     [{path, why}]  sources the import graph could not read or parse: they recommend the full suite
     selection       {full_suite_recommended, reason}
 
 The import graph is built from the head commit's files: Python through its ``import`` statements, JavaScript and TypeScript
@@ -58,11 +59,9 @@ def python_index(paths: Iterable[str]) -> Dict[str, str]:
 
 
 def python_imports(text: str, path: str, index: Dict[str, str]) -> Set[str]:
-    """The files of this repository that ``text`` (the Python file at ``path``) imports, packages' ``__init__`` included."""
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return set()
+    """The files of this repository that ``text`` (the Python file at ``path``) imports, packages' ``__init__`` included. Raises
+    SyntaxError or ValueError when the file does not parse: the caller lists it as not scanned."""
+    tree = ast.parse(text)
     here = python_module(path) or ""
     package = here.split(".") if path.endswith("__init__.py") else here.split(".")[:-1]
     names: List[str] = []
@@ -145,19 +144,25 @@ def label(path: str) -> str:
     return python_module(path) or path
 
 
-def build_graph(repo: "_change.Repo", head: str) -> Tuple[Dict[str, Set[str]], List[str]]:
+def build_graph(repo: "_change.Repo", head: str) -> Tuple[Dict[str, Set[str]], List[str], List[Dict[str, str]]]:
+    """The import graph, the head's files, and the sources left out of the graph with why: not read (binary, too large or
+    absent) or not parsed. A source left out cannot show that a test reaches a change through it."""
     files = repo.files(head)[:MAX_FILES]
     sources = [p for p in files if language_of(p) in GRAPH_LANGUAGES]
     texts = repo.blobs(head, sources)
     index = python_index(p for p in sources if p.endswith(".py"))
     known = set(files)
     graph: Dict[str, Set[str]] = {}
+    not_scanned = [{"path": p, "why": "not read (binary, too large or absent)"} for p in sources if p not in texts]
     for path in sorted(texts):
         if path.endswith(".py"):
-            graph[path] = python_imports(texts[path], path, index)
+            try:
+                graph[path] = python_imports(texts[path], path, index)
+            except (SyntaxError, ValueError) as exc:
+                not_scanned.append({"path": path, "why": "not parsed (%s)" % type(exc).__name__})
         else:
             graph[path] = js_imports(texts[path], path, known)
-    return graph, files
+    return graph, files, sorted(not_scanned, key=lambda item: item["path"])
 
 
 # --------------------------------------------------------------------------- the impact
@@ -182,7 +187,7 @@ def impact(repo: "_change.Repo", base: str, head: str) -> Dict[str, Any]:
         if found is not None:
             contracts.append({"path": item["path"], "kind": found[0], "tool": found[1], "status": item["status"]})
 
-    graph, files = build_graph(repo, head)
+    graph, files, not_scanned = build_graph(repo, head)
     tests_at_head = [p for p in files if is_test_file(p) and kind_of(p) == "test"]
     changed_paths = {c["path"] for c in changed if c["status"] != "D"}
     product = {c["path"] for c in changed if c["kind"] == "product" and c["status"] != "D"}
@@ -226,11 +231,14 @@ def impact(repo: "_change.Repo", base: str, head: str) -> Dict[str, Any]:
         reasons.append("no test reaches %s through the import graph" % ", ".join(unreached))
     if contracts:
         reasons.append("a contract changed: %s" % ", ".join(c["path"] for c in contracts))
+    if not_scanned:
+        reasons.append("the import graph could not parse or read %s, so a test may reach a change through it unseen"
+                       % ", ".join(item["path"] for item in not_scanned))
     selection = {"full_suite_recommended": bool(reasons),
                  "reason": "; ".join(reasons) if reasons else "every changed product file is reached by the impacted tests; run them "
                                                                "first, then the full suite before a verdict"}
     return {"ok": True, "base": base, "head": head, "changed": changed, "impacted_tests": impacted, "contracts": contracts,
-            "unreached": unreached, "selection": selection}
+            "unreached": unreached, "not_scanned": not_scanned, "selection": selection}
 
 
 def main(argv: Optional[List[str]] = None) -> int:

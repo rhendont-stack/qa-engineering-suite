@@ -82,7 +82,7 @@ def test_a_single_commit_has_no_base(tmp_path):
 
 def test_status_lists_changes_outside_the_workspace(repo):
     code, out = read(repo, "status", skill="qa-mutation")
-    assert code == 0 and out == {"ok": True, "clean": True, "entries": []}
+    assert code == 0 and out == {"ok": True, "clean": True, "entries": [], "left_out": [".qa/", "changes inside submodules"]}
     (repo / ".qa" / "work").mkdir(parents=True)
     (repo / ".qa" / "work" / "x.json").write_text("{}")   # the suite's own workspace is not the user's tree
     assert read(repo, "status", skill="qa-mutation")[1]["clean"] is True
@@ -272,3 +272,15 @@ def test_no_skill_text_names_a_raw_git_command():
             if RAW_GIT.search(line):
                 hits.append("%s:%d" % (path.relative_to(REPO), number))
     assert hits == []
+
+
+def test_status_names_the_paths_it_leaves_out(repo):
+    """FND-002 (S13): status reads the tree outside .qa/ and outside submodules, so `clean` is clean outside those; the reply
+    names them, so a message built on it can say what was not looked at. The three copies stay identical."""
+    (repo / ".qa" / "work").mkdir(parents=True)
+    (repo / ".qa" / "work" / "x.json").write_text("{}")
+    for skill in SKILLS:
+        code, out = read(repo, "status", skill=skill)
+        assert code == 0 and out["clean"] is True and out["entries"] == []
+        assert out["left_out"] == [".qa/", "changes inside submodules"]
+    test_the_three_skills_carry_the_same_helper()

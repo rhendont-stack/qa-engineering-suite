@@ -12,7 +12,8 @@
       ],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "accessibility"
     },
     {
       "skill": "qa-frontend",
@@ -26,7 +27,8 @@
       ],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "accessibility"
     },
     {
       "skill": "qa-release",
@@ -41,7 +43,8 @@
       ],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "pipeline"
     },
     {
       "skill": "qa-release",
@@ -54,7 +57,8 @@
       ],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "pipeline"
     },
     {
       "skill": "qa-mobile",
@@ -67,7 +71,8 @@
       ],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "security"
     },
     {
       "skill": "qa-security",
@@ -78,7 +83,8 @@
       "path_options": [],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "security"
     }
   ]
 }
