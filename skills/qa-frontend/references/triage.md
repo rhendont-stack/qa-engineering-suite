@@ -26,7 +26,7 @@ One finding per problem, each written to `.qa/work/frontend/<name>.json` with Wr
   "reproduction_steps": ["Open public/team.html at line 63", "Load /team in a browser with a screen reader and move to the image"],
   "impact": "A screen reader announces the image by its file name or not at all.",
   "probable_cause": "public/team.html:63 the img element has no alt attribute",
-  "recommendation": "Give the image an alt text that says what it shows, or alt=\"\" if it is decorative; nothing was changed here.",
+  "recommendation": "Give the image an alt text that says what it shows, or alt=\"\" if it is decorative.",
   "refs": {"rule": "img-without-alt", "location": "public/team.html", "wcag": ["1.1.1"]}
 }
 ```

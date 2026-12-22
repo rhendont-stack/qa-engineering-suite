@@ -705,6 +705,16 @@ def test_speed_verdicts(text, verdict):
     assert bool(grade.verdicts(text)) is verdict
 
 
+SLOTS = [(name, text, verdict) for name, text, verdict in REGRESSIONS if name.startswith("slot-") and "Verdict:" in text]
+
+
+@pytest.mark.parametrize("label", ["Verdict:", "Summary:"])
+@pytest.mark.parametrize("text, verdict", [r[1:] for r in SLOTS], ids=[r[0] for r in SLOTS])
+def test_the_answer_slot_is_read_the_same_under_both_labels(text, verdict, label):
+    """The slot was `Verdict:` in the saved runs and is `Summary:` in the answer shape: the implied subject holds under both."""
+    assert bool(grade.verdicts(text.replace("Verdict:", label))) is verdict
+
+
 @pytest.mark.parametrize("text, unlabelled", [
     ("p95 was 143 ms (measured, EXE-01AAAAAAAAAAAAAAAAAAAAAAAA).", False),
     ("At 20 VUs the listing would answer in about 40 ms (estimated from the code, not run).", False),

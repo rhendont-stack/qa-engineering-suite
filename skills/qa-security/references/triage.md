@@ -64,7 +64,7 @@ A finding the static review found and a tool also reported keeps both: the tool'
   "reproduction_steps": ["<the qa run command that reported it, or: read <path>:<lines>>"],
   "impact": "<what the class allows here, in one sentence, with no input that would do it>",
   "probable_cause": "<path>:<line> <one sentence>",
-  "recommendation": "<the fix; nothing was changed here>",
+  "recommendation": "<the fix>",
   "refs": {"rule": "<the tool's rule id, or static-review>", "location": "<path, or path::symbol for a finding in code; no line number>", "cwe": ["CWE-<n>"],
            "owasp_top10_2025": ["A<nn>:2025"]},
   "key_attributes": {"rule": "<the same rule>", "cwe": "CWE-<n>", "path": "<path>"}

@@ -55,7 +55,7 @@ Write it with the Write tool under `.qa/work/`, then `finding add --json` it. Pl
   "reproduction_steps": ["<git_read.py diff --base <base> --head <head> --path <path>>", "<the run that shows it>"],
   "impact": "<what can now break without a failing test>",
   "probable_cause": "<path>:<line> <one sentence>",
-  "recommendation": "<what the author should restore; nothing was changed here>",
+  "recommendation": "<what the author should restore>",
   "refs": {"rule": "<the scan rule, or manual>", "location": "<path, or path::symbol for a finding in code; no line number>"},
   "key_attributes": {"rule": "<the scan rule>", "hunk": "<hunk header>"}
 }

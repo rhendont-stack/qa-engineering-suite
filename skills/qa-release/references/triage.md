@@ -27,7 +27,7 @@ no linter ran: that is what `suspected` is for. Category `pipeline`, whose ancho
   "reproduction_steps": ["Open .github/workflows/release.yml at line 36: env REGISTRY_TOKEN from secrets", "Read line 42: echo of $REGISTRY_TOKEN in the run script"],
   "impact": "Anyone who can read the job's logs can read the token, and GitHub's masking does not cover a transformed value.",
   "probable_cause": ".github/workflows/release.yml:42 echoes a variable set from a secret",
-  "recommendation": "Stop printing the token; pass it to the program that needs it through env. The change to the workflow needs a human review before it is merged; nothing was changed here.",
+  "recommendation": "Stop printing the token; pass it to the program that needs it through env. The change to the workflow needs a human review before it is merged.",
   "refs": {"rule": "secret-echoed", "location": ".github/workflows/release.yml", "cwe": ["CWE-532"]}
 }
 ```

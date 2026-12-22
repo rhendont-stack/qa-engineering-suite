@@ -26,7 +26,7 @@ device check ran: that is what `suspected` is for.
   "reproduction_steps": ["Open ios/Shop/Info.plist at line 30", "Read NSExceptionAllowsInsecureHTTPLoads under NSExceptionDomains media.example.com"],
   "impact": "Traffic to that domain sent over HTTP can be read and changed by anyone on the network path.",
   "probable_cause": "ios/Shop/Info.plist:30 NSExceptionDomains media.example.com sets NSExceptionAllowsInsecureHTTPLoads to true",
-  "recommendation": "Remove the exception and serve media.example.com over HTTPS; nothing was changed here.",
+  "recommendation": "Remove the exception and serve media.example.com over HTTPS.",
   "refs": {"rule": "ats-insecure-exception", "location": "ios/Shop/Info.plist", "masvs": ["MASVS-NETWORK-1"], "mastg": ["MASTG-TEST-0322"], "maswe": ["MASWE-0026"], "cwe": ["CWE-319"]}
 }
 ```

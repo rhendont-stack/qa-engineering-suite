@@ -111,7 +111,7 @@ Write each finding with the Write tool under `.qa/work/api/`, then `python3 <ski
   "reproduction_steps": ["<the qa run command>", "<the test id in the JUnit report>"],
   "impact": "<what a client relying on the contract gets wrong>",
   "probable_cause": "<path>:<line> <one sentence>",
-  "recommendation": "<fix the code or the contract; nothing was changed here>",
+  "recommendation": "<fix the code or the contract>",
   "refs": {"rule": "<status-mismatch | undocumented-endpoint | unimplemented-endpoint | schema-mismatch | missing-authorization | bola | stack-trace-exposure | method-mismatch>", "location": "<path, or path::symbol for a finding in code; no line number>"},
   "key_attributes": {"rule": "<the same rule>", "operation": "<METHOD /path>"}
 }
