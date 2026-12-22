@@ -19,6 +19,11 @@ are stored, in name order, as ``attachments/A<nnn>.png`` under names the kernel 
 record lists them with the container's name as data. Everything else is counted in a limitation and never stored.
 Attachments are binary and stored as they came: they are not redacted (deviation 112).
 
+An alert report (SARIF, axe) decides the status and its alerts open provisional findings. With ``status_only`` it
+still decides the status, as a plain one does, but nothing is ingested: the run notes ``alerts_not_ingested``, and the
+findings an agent recorded from the same scan stay the records (R26). A ``status_only`` request with no alert report is
+refused as malformed (``status_only_without_alerts``). Coverage and other measurements are unchanged by it.
+
 A request with ``suite_script`` (``qa script run``, deviation 110) runs one of the suite's own pinned static scripts on
 the host as ``static-analysis``. Before any stage, it must be exactly what a fresh ``scripts.resolve`` composes: the
 policy entry, every file's pinned hash, every path argument inside the workspace and every output under ``.qa/work/``.
@@ -63,6 +68,8 @@ _INPUT_ROOT = [".qa", "work"]
 _MAX_INPUTS = 64
 _MAX_INPUT_BYTES = 16 * 2 ** 20
 _SCOPES = ("targeted", "full")
+_NOT_INGESTED = ("alerts_not_ingested: the alert report was declared status-only, so its results decide the status and open no "
+                 "finding; the findings recorded from the same scan are the records")
 _ATTEMPT_ACTIVITY = "test-execution-local"
 _DB_EPHEMERAL = "db-ephemeral"  # recorded with its basis when the run's own service gave it (authz.suite_created)
 _DEFAULT_ACTIVITY = "static-analysis"  # allowed without authority (§12.2)
@@ -133,6 +140,7 @@ class RunRequest:
     inputs: Tuple[str, ...] = ()     # files under .qa/work/, relative to the workspace root; they land at /work/.qa-input/
     suite_script: Optional[scripts.SuiteScript] = None  # set by `qa script run`: command is exactly its argv
     attach: Optional[str] = None     # with container: a directory relative to the working directory whose PNG files are kept
+    status_only: bool = False        # the alert report decides the status; its alerts are not ingested as findings (R26)
 
 
 class _Input(NamedTuple):
@@ -251,6 +259,8 @@ def _check_request(req: RunRequest) -> None:
     # A measurement report (coverage) goes beside either kind; test reports and alert reports do not go together.
     if len({ingest.FORMAT_KINDS[fmt] for fmt, _pattern in req.reports if not ingest.is_measurement(fmt)}) > 1:
         raise QaError("kind_mismatch", "one request cannot mix test reports and alert reports")
+    if req.status_only and not any(ingest.FORMAT_KINDS[fmt] == "alerts" for fmt, _pattern in req.reports):
+        raise QaError("status_only_without_alerts", "status-only applies to an alert report, and the request declares none")
     argv = [command] if isinstance(command, str) else command
     if not all(map(_encodable, argv + [pattern for _fmt, pattern in req.reports] + [req.attempt_of or ""])):
         raise QaError("invalid_command", "a command that cannot be recorded must not run: it holds text UTF-8 cannot encode")
@@ -418,9 +428,13 @@ def execute(ws: Workspace, actor: ledger.Actor, req: RunRequest, *, environ: Opt
     if kernel["status"] == "modified":
         run.note("kernel_modified")
     gate = _gate(run)
+    if req.status_only and not gate.blocked:
+        run.note(_NOT_INGESTED)
     recorded = _record_blocked(run, gate) if gate.blocked else _run_command(run, gate, grace_s)
     raised = {"opened": 0, "updated": 0}
-    if recorded.summary is not None and recorded.summary.kind == "alerts":  # a timed-out scan's partial alerts are real too
+    # A timed-out scan's partial alerts are real too. A status-only report decides the status and opens nothing: the
+    # findings an agent recorded from the same scan stay the records (R26).
+    if recorded.summary is not None and recorded.summary.kind == "alerts" and not req.status_only:
         raised = findings.ingest_alerts(ws, actor, _redacted(run.redactor, recorded.summary), execution_id=run.execution_id,
                                         category=req.category)
     return {

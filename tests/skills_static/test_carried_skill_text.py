@@ -17,7 +17,7 @@ DIRECT = re.compile(r"python3?\s+(?:-\S+\s+)*\S*scripts/(%s)" % NAMES)
 # `wcag_table.py --suspected ...`: a call written from the script's name, as a shorthand of a direct call
 SHORTHAND = re.compile(r"`(%s) " % NAMES)
 LAUNCHER_CALL = re.compile(r"python3 <skill-dir>/scripts/qa\.py [^`\n]*?script run")
-SCRIPT_RUN = re.compile(r"python3 <skill-dir>/scripts/qa\.py --role (\w+) --skill ([\w-]+) script run (\S+)(?: --report \S+)* --(?=[\s`])")  # --report: a scan whose SARIF the kernel reads (FND-038)
+SCRIPT_RUN = re.compile(r"python3 <skill-dir>/scripts/qa\.py --role (\w+) --skill ([\w-]+) script run (\S+)(?: --report \S+| --status-only)* --(?=[\s`])")  # --report: a scan whose SARIF the kernel reads (FND-038)
 ROLE = re.compile(r"^  role: (\S+)$", re.M)
 
 
@@ -140,3 +140,31 @@ def test_location_symbol_form_is_documented_and_used_by_the_skills():
                 seen.append(path.relative_to(REPO).as_posix())
                 assert "path::symbol" in found.group(1) and "no line number" in found.group(1), (path, found.group(0))
     assert len(seen) >= 5, seen
+
+
+HOST_SCANS = {"qa-frontend": ("static_ui_scan.py",), "qa-mobile": ("mobile_static.py",),
+              "qa-release": ("workflow_scan.py", "release_check.py")}
+HOST_SCAN_RUN = re.compile(r"script run (?P<opts>(?:--\S+ \S+ |--status-only )*)(?P<name>\S+) (?P<more>(?:--\S+ \S+ |--status-only )*)"
+                           r"-- (?P<args>[^`]*)`")
+
+
+def test_host_scanner_legs_declare_a_status_only_report_and_stay_record_first():
+    """R26: the host leg of each skill's own scanner declares the SARIF it writes as a status-only report, so a scan with
+    results is `failed` and the kernel ingests none of it; the agent's `finding add` stays the record, with no
+    `key_attributes`, and the container leg's results stay sightings of it."""
+    for skill, names in HOST_SCANS.items():
+        texts = {path: path.read_text(encoding="utf-8") for path in skill_text(SKILLS / skill)}
+        scans = []
+        for path, text in texts.items():
+            for m in HOST_SCAN_RUN.finditer(text):
+                if m.group("name") not in names or "--copy-to-work" in m.group("args") or m.group("args") == "<arguments>":
+                    continue
+                scans.append(m.group("name"))
+                options = m.group("opts") + m.group("more")
+                out = re.search(r"--out (\S+)", m.group("args"))
+                assert "--status-only" in options and out, (path, m.group(0))
+                assert "--report sarif:%s " % out.group(1) in options, (path, m.group(0))
+        assert set(scans) == set(names), (skill, scans)
+        whole = "\n".join(texts.values())
+        assert "no `key_attributes`" in whole and "new sightings of your findings" in whole, skill
+        assert "--status-only" in texts[SKILLS / skill / "references" / "tools.md"], skill

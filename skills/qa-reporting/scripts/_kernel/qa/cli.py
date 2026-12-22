@@ -15,6 +15,12 @@ Exit codes (deviation 20):
     5   run not_run
     6   gate READY_WITH_CONDITIONS
     70  internal error: a crash, written redacted to a crash log
+
+``run`` and ``script run`` take ``--report FORMAT:PATH`` (repeatable) and ``--status-only``. A declared alert report
+(``sarif``, ``axe``) decides the run's status, and its alerts open provisional findings. With ``--status-only`` it still
+decides the status (results give ``failed``, exit 1), but no alert is recorded as a finding: the findings an agent
+recorded from the same scan stay the records, and the run notes ``alerts_not_ingested``. ``--status-only`` with no alert
+report is malformed input (``status_only_without_alerts``, exit 2).
 """
 from __future__ import annotations
 
@@ -215,6 +221,8 @@ def _add_execution_commands(groups: Dict[str, Any]) -> None:
     run = _taking_command(_command(groups, "run", "run one command under the guard and record the evidence"))
     run.add_argument("--report", action="append", metavar="FORMAT:PATH", default=[],
                      help="a report the command writes; {evidence} is its evidence directory")
+    run.add_argument("--status-only", action="store_true",
+                     help="the alert report decides the status, and none of its alerts is recorded as a finding")
     run.add_argument("--timeout", type=seconds, metavar="S", help="seconds (default: defaults.timeout_seconds)")
     run.add_argument("--attempt-of", metavar="EXE", help="the execution this one repeats")
     run.add_argument("--environment", default=execution.RunRequest.environment, metavar="E")
@@ -255,6 +263,8 @@ def _add_script_commands(groups: Dict[str, Any]) -> None:
     run.add_argument("name", metavar="NAME", help="the script's file name, as static-scripts.json lists it for --skill")
     run.add_argument("--report", action="append", metavar="FORMAT:PATH", default=[],
                      help="a report the script writes; {evidence} is its evidence directory")
+    run.add_argument("--status-only", action="store_true",
+                     help="the alert report decides the status, and none of its alerts is recorded as a finding")
     run.add_argument("--scope", choices=("targeted", "full"), default=execution.RunRequest.scope)
     run.add_argument("--timeout", type=seconds, metavar="S", help="seconds (default: defaults.timeout_seconds)")
 
@@ -827,7 +837,7 @@ def cmd_run(args: argparse.Namespace, ctx: Context) -> int:
         timeout_s=args.timeout, attempt_of=args.attempt_of, activity=args.activity, environment=args.environment,
         scope=args.scope, allow_empty=args.allow_empty, category=args.category, container=args.container, install=args.install,
         service=args.service, service_run=args.service_run, service_user=args.service_user, inputs=tuple(args.inputs),
-        attach=args.attach)
+        attach=args.attach, status_only=args.status_only)
     result = execution.execute(ctx.ws, ctx.actor, request)
     ctx.reply(**result)
     return _RUN_EXIT[result["status"]]
@@ -860,7 +870,7 @@ def cmd_script_run(args: argparse.Namespace, ctx: Context) -> int:
         found = scripts.resolve(ctx.ws, args.skill, args.name, args.words)
         request = execution.RunRequest(
             command=list(found.argv), reports=reports, timeout_s=args.timeout, activity=scripts.ACTIVITY, scope=args.scope,
-            category=found.category, suite_script=found)
+            category=found.category, suite_script=found, status_only=args.status_only)
         result = execution.execute(ctx.ws, ctx.actor, request)
     except QaError as exc:
         if exc.code not in scripts.REFUSALS:

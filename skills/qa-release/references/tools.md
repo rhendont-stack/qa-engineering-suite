@@ -17,7 +17,7 @@ Every kernel call is written out in full, from the project root:
 |---|---|
 | `init`, `config show` | The workspace: the declared environments (a `ci` environment and its standing authorization), the grants, the trust |
 | `run --container IMAGE@DIGEST [--activity static-analysis] --category pipeline --timeout N [--input .qa/work/release/FILE] [--report sarif:{evidence}/FILE] --shell -- 'SHELL'` | One tool run in a container. The project is copied to `/work` (`.qa/` stays out) and the command starts there; an `--input` file is at `/work/.qa-input/release/<name>`; `{evidence}` is `/qa-evidence` inside. Without a `--report`, the run's stdout is what is kept (`.qa/evidence/<EXE>/stdout.log`). A container run on `local` needs no trust and no grant. Exit codes: 0 passed, 1 failed, 3 blocked, 4 inconclusive, 5 not_run |
-| `script run workflow_scan.py -- ARGS`, `script run release_check.py -- ARGS` | One run of the skill's own script on this machine, recorded as `static-analysis`: the kernel checks the script's bytes against the suite's pinned hash, refuses a path outside the project or an output outside `.qa/work/`, and runs it with no shell. What it printed is `stdout.log` in the reply's `evidence` directory |
+| `script run workflow_scan.py [--status-only --report sarif:PATH] -- ARGS`, `script run release_check.py [--status-only --report sarif:PATH] -- ARGS` | One run of the skill's own script on this machine, recorded as `static-analysis`: the kernel checks the script's bytes against the suite's pinned hash, refuses a path outside the project or an output outside `.qa/work/`, and runs it with no shell. What it printed is `stdout.log` in the reply's `evidence` directory. With `--status-only --report sarif:PATH` (the scan's own `--out`), the SARIF decides the status: a run with results is `failed`, and the kernel records none of them as a finding. Your `finding add` records are the findings, and the container leg's results are sightings of them. |
 | `ingest sarif .qa/work/release/<file>.sarif --from <EXE> --category pipeline` | Attach a converted SARIF report to the run that produced it |
 | `finding add --json .qa/work/release/<name>.json`, `finding update FND --json FILE`, `finding state FND duplicate --reason R --duplicate-of KEEP` | One finding, a change to one, one record of a problem marked as a duplicate of another (`references/triage.md`) |
 | `gate evaluate --profile release` | The release gate's verdict and each criterion's outcome (`references/release-criteria.md`) |
@@ -31,9 +31,9 @@ and an accepted override are the user's own decisions, made with their own words
 The skill's scripts read files and write only under `.qa/work/release/`. `workflow_scan.py` and `release_check.py` run
 through `script run`, and `actionlint_to_sarif.py` directly, from the project root:
 
-- `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release script run workflow_scan.py -- --root . --out .qa/work/release/workflow-scan.sarif`:
+- `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release script run workflow_scan.py --status-only --report sarif:.qa/work/release/workflow-scan.sarif -- --root . --out .qa/work/release/workflow-scan.sarif`:
   the GitHub workflows (below). `-- --copy-to-work` copies the script and its two modules (`_workflow_rules.py`, `_workflow_yaml.py`) to `.qa/work/release/` for its container leg.
-- `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release script run release_check.py -- --root . --out .qa/work/release/release-check.sarif`:
+- `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release script run release_check.py --status-only --report sarif:.qa/work/release/release-check.sarif -- --root . --out .qa/work/release/release-check.sarif`:
   rollback documentation, base images, other CI systems (below). `-- --copy-to-work` copies it to `.qa/work/release/release_check.py`.
 - `python3 <skill-dir>/scripts/actionlint_to_sarif.py --input .qa/evidence/<EXE>/stdout.log --out
   .qa/work/release/actionlint.sarif`: turns a stored actionlint JSON report into SARIF of category `pipeline`.
