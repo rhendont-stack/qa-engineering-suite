@@ -106,6 +106,10 @@
     {
       "key": "generate-ci-reexecution",
       "owner": "qa-release"
+    },
+    {
+      "key": "gate-evaluation",
+      "owner": "qa-reporting"
     }
   ]
 }

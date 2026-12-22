@@ -13,12 +13,13 @@ What to look for in a schema, its migrations and the code that uses them; how ea
 | A down step that fails or leaves tables behind | none | The roundtrip's `down` or "leaves no table" failure, with the SQLite error | `data-integrity`, `FUNC-M1` |
 | `NOT NULL` without a default, left out of an insert in the code | `not-null-without-value` | The insert fails in a test | `data-integrity`, `FUNC-M2` |
 | Read, then write, of the same value on two connections (stock, balance, counter) | Reading the code: a `SELECT` then an `UPDATE … SET x = ?` computed in Python, with no transaction or condition between them | The race test (below): both callers succeed where one should fail | `data-integrity`, `FUNC-H2` |
+| Statements of one operation that must all happen or none (a parent row and its children, a debit and its credit) | Reading the code: two or more writes with no transaction around them, or with a commit between them | A test that makes a later statement fail: the earlier rows stay | `data-integrity`, `FUNC-H2` |
 | One query per parent row (N+1) | Reading the code: a query inside a loop over rows | `query_trace.py`: the statement repeated once per row | `performance`, `PERF-M2` |
 | A lookup or join column with no index | `unindexed-foreign-key` | The PostgreSQL plan: `Seq Scan` on that table at realistic row counts (`references/tools.md`) | `performance`, `PERF-M1` |
 
 Read every `unreadable` statement that `schema_model.py` lists yourself; never guess what it does. Leads are `approximate`: a lead you could not show stays `suspected`, and you say which check would show it.
 
-Cite the line that holds the weakness: the column's line for a missing constraint, the `DROP` line for a loss, line 1 of the up file for a missing down step, the line of the query in the loop for N+1, the read and the write for a race.
+Cite the line that holds the weakness: the column's line for a missing constraint, the `DROP` line for a loss, line 1 of the up file for a missing down step, the line of the query in the loop for N+1, the read and the write for a race, the first and the last write for a non-atomic operation. Before you call an operation non-atomic, read how the connection is opened: a driver that starts a transaction on its own and commits once, after the last write, holds the statements together.
 
 ## The roundtrip
 
@@ -67,7 +68,7 @@ Write each finding with the Write tool under `.qa/work/database/`, then `python3
   "impact": "<the data that is lost, duplicated, orphaned or oversold, and when>",
   "probable_cause": "<path>:<line> <one sentence>",
   "recommendation": "<the constraint, the copy step, the down step, the transaction or conditional update>",
-  "refs": {"rule": "<missing-foreign-key | missing-uniqueness | drop-without-copy | missing-down-step | failing-down-step | lost-update | n-plus-one | unindexed-foreign-key | not-null-without-value>", "location": "<path, or path::symbol for a finding in code; no line number>"},
+  "refs": {"rule": "<missing-foreign-key | missing-uniqueness | drop-without-copy | missing-down-step | failing-down-step | lost-update | non-atomic-write | n-plus-one | unindexed-foreign-key | not-null-without-value>", "location": "<path, or path::symbol for a finding in code; no line number>"},
   "key_attributes": {"rule": "<the same rule>", "table": "<table>", "column": "<column or empty>"}
 }
 ```

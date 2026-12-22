@@ -5,6 +5,7 @@ import os
 
 import pytest
 
+from helpers import REPO
 from qa import catalog
 from qa.errors import QaError
 
@@ -143,3 +144,9 @@ def test_the_cli_lists_the_catalog(ws, qa_cli, tmp_path):
     assert code == 0 and [s["name"] for s in out["skills"]] == ["qa-security"] and "limitations" not in out
     code, out = qa_cli("catalog", "list", "--skills-dir", str(tmp_path / "nope"))
     assert (code, out["error"]["code"]) == (2, "skills_dir_not_found")
+
+
+def test_the_gate_evaluation_has_one_owner_in_the_suite_catalog():
+    """FND-029 (A2-1, R21): the key that check_catalog holds to exactly one owner, so a second one cannot be added unseen."""
+    entries = json.loads((REPO / "catalog.json").read_text(encoding="utf-8"))["responsibilities"]
+    assert [e["owner"] for e in entries if e["key"] == "gate-evaluation"] == ["qa-reporting"]

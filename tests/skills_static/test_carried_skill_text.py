@@ -434,3 +434,115 @@ def test_worked_examples_claim_only_what_a_step_showed(skill):
         if re.match(r"(?:Tools|Roundtrip|Linters|Secrets|Dependencies|Static analysis|Static check|Static scan|axe-core|Lighthouse|"
                     r"Playwright checks|Device checks|Run): ", line) and re.search(r"no (?:container )?engine|no container run reached", line):
             assert all("EXE-" in part for part in line.split(";") if "engine" in part), (skill, line)
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 10): what the domain skills record
+
+GATE_OWNER = ("- Who evaluates the gate: in an orchestrator's plan, only `qa-reporting` runs `gate evaluate`. Loaded with no "
+              "orchestrator plan, `qa-release` runs it with `--profile release` and `qa-regression-guard` with `--profile change`, "
+              "and the answer names that profile.")
+GATE_CALL = re.compile(r"--skill (qa-[a-z-]+) gate evaluate(?: --profile (\S+?))?(?=[`\s])")
+
+
+def flat(path_or_text):
+    text = path_or_text if isinstance(path_or_text, str) else path_or_text.read_text(encoding="utf-8")
+    return " ".join(text.split())
+
+
+def test_gate_evaluate_has_one_owner_rule_in_every_skill_that_names_it():
+    """FND-029 (A2-1, R21): every skill whose text names `gate evaluate` states the same ownership sentence; the two that may
+    run it on their own do so only outside a plan, each with its own profile, and say in a plan whose verdict it is."""
+    naming = [skill for skill in ALL_SKILLS if any("gate evaluate" in p.read_text(encoding="utf-8") for p in skill_text(SKILLS / skill))]
+    assert naming == ["qa-orchestrator", "qa-regression-guard", "qa-release", "qa-reporting"]
+    profiles = {}
+    for skill in naming:
+        assert GATE_OWNER in skill_section(skill_md(skill), "Boundaries").split("\n"), skill
+        for path in skill_text(SKILLS / skill):
+            for caller, profile in GATE_CALL.findall(path.read_text(encoding="utf-8")):
+                assert caller == skill, (path, caller)
+                profiles.setdefault(skill, set()).add(profile)
+    assert profiles == {"qa-reporting": {"<P>"}, "qa-release": {"release"}, "qa-regression-guard": {"change"}}
+    for skill, step in (("qa-release", "7. "), ("qa-regression-guard", "11. ")):
+        text = skill_md(skill)
+        [line] = [x for x in skill_section(text, "Procedure").split("\n") if x.startswith(step)]
+        assert line.startswith(step + "Gate, only when no orchestrator plan is loaded (Boundaries)."), line[:120]
+        assert "- In an orchestrator's plan, " in outputs(skill) and "`qa-reporting` evaluates the gate (<PLAN-id>)" in outputs(skill), skill
+    produced = json.loads((REPO / "catalog.json").read_text(encoding="utf-8"))["responsibilities"]
+    assert {"key": "gate-evaluation", "owner": "qa-reporting"} in produced
+
+
+MOBILE = SKILLS / "qa-mobile"
+# A statement that this machine has no device, or no grant for one, which no step of the skill looked for.
+DEVICE_ABSENT = re.compile(r"(?i)(?:which|that|as) this machine does not have|this (?:one|machine) (?:has none|has no|lacks|cannot run)|"
+                           r"no device, emulator or simulator here|there is no (?:device|emulator|simulator)|\bno-device\b")
+
+
+def test_mobile_states_device_absence_only_after_a_recorded_probe():
+    """FND-012 (S18, A1-4): the skill never looks for a device, so neither its text, its template and example answers nor its
+    script says that this machine has none; only a recorded run that looked can back that."""
+    texts = {path.name: flat(path) for path in skill_text(MOBILE) + [MOBILE / "scripts" / "dynamic_checks.py"]}
+    assert {name: DEVICE_ABSENT.findall(text) for name, text in texts.items() if DEVICE_ABSENT.search(text)} == {}
+    rule = ("Nor say that this machine has, or lacks, a device, an emulator, a simulator or an SDK: only a recorded run that looked "
+            "for one (its `EXE-`) can back that, and a run the guard blocked before it started looked for nothing.")
+    [second] = [line for line in skill_section(skill_md("qa-mobile"), "Safety rules").split("\n") if line.startswith("2. ")]
+    assert rule in second
+    line = ("Remediation: they need a device or emulator and a device-control grant; this skill never looks for a device here; run "
+            "them on a machine that has both, then attach the report here with qa ingest")
+    assert [x for lines in blocks(outputs("qa-mobile")) for x in lines if x.startswith("Remediation: ")] == [line]
+    assert line in skill_section(skill_md("qa-mobile"), "Example").split("\n")
+    assert "- `not_run`, reason `not-attempted`" in (MOBILE / "references" / "dynamic-checks.md").read_text(encoding="utf-8")
+
+
+def test_listed_sdk_levels_are_rated_or_marked_unverified():
+    """FND-071 (S16, R5): a level the skill lists is compared with a policy it cites, or marked as not verified; the skill
+    supplies no floor of its own, and its answer has the slot for it."""
+    rule = ("An SDK level you list (`minSdk`, `targetSdk`, an iOS minimum version) is rated against a cited policy or marked \"not "
+            "verified here\", never listed alone.")
+    skill = skill_md("qa-mobile")
+    [step] = [line for line in skill_section(skill, "Procedure").split("\n") if line.startswith("4. ")]
+    assert rule in step and "(`references/triage.md`, SDK levels)" in step
+    triage = flat(skill_section((MOBILE / "references" / "triage.md").read_text(encoding="utf-8"), "SDK levels"))
+    assert "a document that states the lowest level allowed, in the project (`path:line`) or named by the user" in triage
+    assert "Never supply a floor from memory" in triage and "`SEC-L1`" in triage
+    slot = ("SDK levels: <each level at path:line: FND id, below the floor of <policy path:line> | meets <policy path:line> | not "
+            "verified here: no policy to rate it against>")
+    assert slot in [line for lines in blocks(outputs("qa-mobile")) for line in lines]
+    [line] = [x for x in skill_section(skill, "Example").split("\n") if x.startswith("SDK levels: ")]
+    assert "not verified here: no policy to rate" in line and re.search(r"build\.gradle:\d+", line)
+
+
+def test_database_text_records_non_atomic_writes_as_findings():
+    """FND-017 (S12): statements that must all happen or none, run with no transaction, are a recorded and rated finding even
+    when only the reading shows them, never just a lead of the answer."""
+    rule = ("Statements of one operation that must all happen or none, with no transaction around them, are always a finding (rule "
+            "`non-atomic-write`), `suspected` when only the reading shows it, never only a lead in the answer.")
+    procedure = skill_section(skill_md("qa-database"), "Procedure").split("\n")
+    [review] = [line for line in procedure if line.startswith("2. ")]
+    [findings] = [line for line in procedure if line.startswith("7. ")]
+    assert "operations that write more than one row or table" in review and rule in findings
+    checks = (SKILLS / "qa-database" / "references" / "integrity-checks.md").read_text(encoding="utf-8")
+    [row] = [line for line in checks.split("\n") if line.startswith("| Statements of one operation that must all happen or none")]
+    assert "`data-integrity`, `FUNC-H2`" in row and "no transaction" in row
+    template = checks.split("```json\n", 1)[1].split("\n```", 1)[0]
+    assert re.search(r'"rule": "<[^">]*\bnon-atomic-write\b', template)
+    assert "every non-atomic write is a recorded finding" in skill_section(skill_md("qa-database"), "Acceptance criteria")
+
+
+@pytest.mark.parametrize("skill", ["qa-requirements", "qa-test-strategy"])
+def test_defects_seen_while_reading_are_recorded_and_rated(skill):
+    """FND-018 (S14): a defect met while reading the code is a finding with a rubric anchor, not a remark in the answer; one
+    already on record is updated by its ID. The answer has a slot for them, and the old hand-off wording is gone."""
+    rule = ("A defect you see in the code or its tests while reading is recorded and rated, never left as a remark in the answer: "
+            "`finding add` with the category it belongs to, the severity anchor of that category whose text fits best in "
+            "`<skill-dir>/scripts/_kernel/policies/severity-rubric.json`, `suspected`, and the `path:line` you read. When a recorded "
+            "finding already describes it, update that one by its ID (`finding update`) and do not add it again.")
+    text = skill_md(skill)
+    assert rule in skill_section(text, "Procedure")
+    tools = skill_section(text, "Tools")
+    assert "`finding add --json FILE`" in tools and "`finding update FND --json FILE`" in tools
+    assert "not verified\"" not in skill_section(text, "Boundaries") and "seen in <path:line>" not in text
+    slot = "Defects seen while reading: <FND-id severity, its recorded verification status, path:line: what goes wrong>, one per line | none"
+    assert slot in [line for lines in blocks(outputs(skill)) for line in lines]
+    assert "Defects seen while reading: " in skill_section(text, "Example")
+    produces = re.search(r'^  produces: "([^"]*)"$', text, re.M).group(1).split(", ")
+    assert "finding" in produces

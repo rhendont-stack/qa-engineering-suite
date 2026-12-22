@@ -10,11 +10,18 @@ How to choose the mode, which steps apply, and what to hold back. Read at step 1
 | Targeted review | "Review this PR", "review this change", "the agent says feature X is done" | `assets/plans/change.json` | `change` | I1, I2 recommended |
 | Fix verification | "Verify the fix for FND-012", "verify the fix the developer pushed" | `assets/plans/fix.json` | `fix` | I1 |
 | Full audit | "Audit this application", "what is the quality and risk of this system?" | `assets/plans/audit.json` | `audit` | I2 |
-| Pre-production validation | "Is release 2.3.0 ready for production?" | `assets/plans/release.json` | `release` | I2, I3 recommended |
+| Pre-production validation | "Is release 2.3.0 ready for production?", "can this service go live?", "can we rely on this project?" | `assets/plans/release.json` | `release` | I2, I3 recommended |
 
 Every mode but the single skill is planned from its own template. Do not assemble a plan by hand from another mode's steps. A full audit answers what the quality and risk of the whole system are; a pre-production validation answers whether one exact commit is fit to ship, so it is pinned to that commit on a clean tree and fails closed: the kernel refuses its plan when the tree has uncommitted changes or there is no commit (`release_target_not_clean`), and you report that and stop.
 
 When the request could be a single skill or a review, prefer the single skill if the user named an activity ("run", "map", "report") and the review if the user named a purpose ("review", "check what the agent did", "is this safe to merge"). A request to verify, confirm or check a fix someone pushed is a fix verification, even when no finding ID is named: the finding the fix claims to close is the one `state show findings` lists open, and if several are open, the one the request describes.
+
+## Questions that decide the mode
+
+Two kinds of question look like an audit or a single skill and are neither.
+
+- **Ship or trust.** A question whether the project can ship, be published, go live, stay in service or be relied on is a pre-production validation: template `assets/plans/release.json`, gate profile `release`. It is never answered from the `audit` profile, which is advisory. The question decides, not the occasion: a request to audit a project that mentions a coming release, and asks only what is wrong with it, stays a full audit; one that asks for both is a pre-production validation. When the question comes up after a full audit, that audit's verdict does not answer it: offer the pre-production validation. "Is this safe to merge" is still a targeted review. A tree with uncommitted changes, or with no commit, is refused as in Modes: do not turn the question into an audit to get a verdict.
+- **Trust in the tests.** A question whether the project's tests can be trusted, or would catch a defect, is a full audit scoped to the tests, never `qa-mutation` alone. S04 runs every suite the project has, in every language, each as its own recorded execution, before S13 measures any of them. Hold S05 to S12 as descoped, with the user's question quoted as the reason; S01, S02 and S03 stay, because they say what the tests should cover. The answer names every suite with its `EXE-` ID, or as not run with the reason. One suite's mutation score says nothing about another suite. A request to run the tests, or to measure one named suite, is still a single skill.
 
 ## The targeted review plan
 

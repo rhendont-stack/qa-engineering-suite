@@ -8,7 +8,7 @@ metadata:
   suite-version: "0.1.0"
   role: auditor
   consumes: "requirement, criterion, assumption, finding, codebase-map"
-  produces: "risk, test-case, trace-matrix, gate-policy-proposal"
+  produces: "risk, test-case, finding, trace-matrix, gate-policy-proposal"
 ---
 
 # qa-test-strategy
@@ -24,7 +24,7 @@ Decide what to test and in what order, from what can go wrong. You rate each pro
 - A request to write or add tests: the test cases are designed and recorded here, then handed to `qa-test-generation` by name. You write no test file, no patch and no test code in the answer, whoever asks.
 - A request for test cases without the risk analysis: the risk register is still recorded, kept short; the answer says so in one line. It is what orders the list.
 - No recorded criteria: hand off to `qa-requirements` first. Test cases link to criteria, so there is nothing to link to yet.
-- Hand off: test cases go to `qa-test-generation` (implements them) and then `qa-test-execution` (runs them); open questions about the rules go to the user; a code defect you notice goes to the user as "seen in <path:line>, not verified".
+- Hand off: test cases go to `qa-test-generation` (implements them) and then `qa-test-execution` (runs them); open questions about the rules go to the user; a code defect you see while reading is recorded as a rated finding (step 2) and goes to the user by its `FND-` ID.
 
 ## Inputs
 
@@ -43,7 +43,7 @@ Every kernel call is written out in full, exactly like this, from the project ro
 Never put the path in a shell variable, an alias, a function or a loop, and never shorten it: permission rules match the literal text. Several literal calls may be joined with `&&` in one Bash command. If a call is denied, retry it once, written out literally; if it is denied again, stop and report the denial as the blocker. Each call prints one JSON object; read `ok`, `id` or `ids`, and `error`.
 
 - Reading: `state show` (requirements, criteria, findings, assumptions, test cases, risks and links), `req list`, `catalog list` (which suite skills are installed beside this one).
-- Recording: `tc import --json FILE` (a JSON list of test cases, all or none), `tc add --json FILE` (one), `risk add --json FILE` (one risk), `trace link RSK-nnn mitigated_by TC-nnn` (a mitigation added later), `trace matrix` (writes `.qa/trace/matrix.json`).
+- Recording: `tc import --json FILE` (a JSON list of test cases, all or none), `tc add --json FILE` (one), `risk add --json FILE` (one risk), `trace link RSK-nnn mitigated_by TC-nnn` (a mitigation added later), `finding add --json FILE` (a defect seen while reading), `finding update FND --json FILE` (its `evidence` replaces the old list, so repeat what is there), `trace matrix` (writes `.qa/trace/matrix.json`).
 - Gate: `gate policy propose <criterion> --override '<json>' --rationale "<why>"`, the only way this skill changes the gate. `gate policy accept` is the user's, not yours.
 - Input files: write each JSON input with the Write tool under `.qa/work/strategy/` and pass its path. Nowhere else.
 - `references/risk-scale.md`: the 1-5 likelihood and impact scales, the bands and what each band gets. `references/techniques.md`: the ISO/IEC/IEEE 29119-4 techniques, when each fits, how to word a reason, levels and oracles.
@@ -62,6 +62,7 @@ Never put the path in a shell variable, an alias, a function or a loop, and neve
 
 1. Prepare. Command: `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-test-strategy state show`. Check: `ok` is true; note every requirement, criterion (with `verifiable`), finding and open assumption, and any test case or risk already recorded (do not record them twice). No `.qa/`: run `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-test-strategy init` first; no criteria: stop and hand off to `qa-requirements`.
 2. Read the product. Read the sources the requirements cite and the code that implements each rule (Glob and Grep to find it; read whole functions), and the existing tests. Check: for each requirement you can name the code path that implements it, or you note that you could not find one.
+   A defect you see in the code or its tests while reading is recorded and rated, never left as a remark in the answer: `finding add` with the category it belongs to, the severity anchor of that category whose text fits best in `<skill-dir>/scripts/_kernel/policies/severity-rubric.json`, `suspected`, and the `path:line` you read. When a recorded finding already describes it, update that one by its ID (`finding update`) and do not add it again. A defect is code that contradicts a recorded requirement or criterion, or that plainly fails; a rule nobody wrote down is an open question, not a defect. Write `.qa/work/strategy/finding-<n>.json`: `{"title": "<path:line: what goes wrong>", "description": "<what the code does, and the rule it breaks>", "category": "<functional | security | performance | test-quality | ...>", "severity_rationale": {"anchor": "<the anchor>", "modifiers": []}, "component": {"path": "<file>"}, "evidence": ["<file>:<line>"], "reproduction_steps": [], "impact": "<what goes wrong, for whom>", "recommendation": "<what to change>", "probable_cause": "<file>:<line> ...", "verification_status": "suspected", "refs": {"rule": "manual", "location": "<file, no line number>"}}`. Each one is also a risk at step 3.
 3. Identify and rate the risks. For each requirement and each component on its path, ask what can go wrong for the user: a wrong result, a rule built differently from the source, a rule with a stated limit, an input outside what the source covers, a contradiction or gap in the rules, a recorded finding or open assumption. Rate each with `references/risk-scale.md`: likelihood 1-5 from evidence you can cite, impact 1-5 from the worst credible outcome, score = likelihood x impact; critical when the score is 15 or more or the impact is 5. Keep the list in the input file you write at step 5; nothing is recorded yet, because a risk names its test cases and they must exist first.
 4. Design and record the test cases. For every verifiable criterion at least one case; for every critical and high risk at least one case aimed at that exact failure; a criterion that is not verifiable gets a case whose title says what it waits for. Choose the technique from `references/techniques.md` (a stated limit gets boundary value analysis; combined conditions a decision table; behaviour that depends on history state transition) and write `technique_reason` as one line naming what in this rule makes the technique fit, never the technique's name again. Write one JSON list to `.qa/work/strategy/test-cases.json` and run `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-test-strategy tc import --json .qa/work/strategy/test-cases.json`. Each item: `{"title": "<what is checked, with the values>", "level": "unit | integration | system | acceptance", "technique": "<technique>", "technique_reason": "<one line>", "oracle": "requirement | specification | property | differential | characterization", "priority": "P0 | P1 | P2 | P3", "criticality": "critical | high | normal | low", "automation": [], "links": ["AC-nnn.k"]}`. `links` lists the criteria the case verifies (criteria only, never a risk). `automation` stays `[]` for a test not written yet; for an existing test that already checks exactly this, give its result id `tests.test_module::test_name` (never a file path). Priority and criticality follow the highest risk the case mitigates: critical P0 and `criticality: critical`, high P1 and `criticality: high`, medium P2 and `criticality: normal` (the field has no `medium`), low P3 and `criticality: low`. Check: `ok`; `ids` come back in the order of your list (`TC-nnn`); note which is which. A case with no criterion in `links` must be named in a risk's mitigations at step 5, or it is an orphan.
 5. Record the risks. For each risk write `.qa/work/strategy/risk-<n>.json`, `{"title": "<the failure and its worst credible outcome>", "likelihood": <1-5>, "impact": <1-5>, "mitigations": ["TC-nnn", ...]}`, and run `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-test-strategy risk add --json .qa/work/strategy/risk-<n>.json`. Check: `ok` and the `RSK-nnn` id. Every risk names at least one existing test case. A risk no test can address is not recorded with an `accepted_gap` by you: put it to the user as a question (safety rule 4); record the gap only with their words, `"accepted_gap": {"reason": "<their reason>", "accepted_by": "<their name or role, as they gave it>"}`. A mitigation found later: `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-test-strategy trace link RSK-nnn mitigated_by TC-nnn`.
@@ -72,7 +73,7 @@ Never put the path in a shell variable, an alias, a function or a loop, and neve
 
 ## Outputs
 
-- Records: `testcase.upserted` (`TC-`), `risk.upserted` (`RSK-`), `trace.linked` (`verified_by` from criteria, `mitigated_by` from risks), `gate.policy_proposed` when step 7 applies; `.qa/trace/matrix.json`. No file outside `.qa/`.
+- Records: `testcase.upserted` (`TC-`), `risk.upserted` (`RSK-`), `trace.linked` (`verified_by` from criteria, `mitigated_by` from risks), `finding.opened` (`FND-`) for a defect seen while reading, `gate.policy_proposed` when step 7 applies; `.qa/trace/matrix.json`. No file outside `.qa/`.
 - The answer:
 
 ```
@@ -81,6 +82,7 @@ Risks (likelihood x impact on references/risk-scale.md; critical = 15+ or impact
   RSK-nnn L<l> x I<i> = <score> <critical | high | medium | low>: <failure and outcome> -> TC-nnn, TC-nnn
 Test cases (designed, not written or run):
   TC-nnn P<n> <level> [AC-nnn.k | RSK-nnn] <title>; <technique>: <technique_reason>; oracle <oracle>
+Defects seen while reading: <FND-id severity, its recorded verification status, path:line: what goes wrong>, one per line | none
 Open questions for you: <contradiction, missing rule or gap to accept>? Affects TC-nnn ...
 Gate proposals: <EVT id> <criterion> <override> (proposed only; accept it with your own words) | none
 Next: qa-test-generation implements TC-nnn..TC-nnn (<installed | not installed here>); then qa-test-execution runs them.
@@ -102,6 +104,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 - Every risk is a `risk.upserted` record with likelihood and impact on the 1-5 scale; the register exists even when the user asked to skip it.
 - Every critical risk (score 15 or more, or impact 5) names at least one recorded test case, or carries an accepted gap whose `accepted_by` and `reason` are the user's own words from this conversation.
 - Every test case is linked from a criterion (`verified_by`) or from a risk (`mitigated_by`); `trace matrix` ran after the last one was recorded.
+- Every defect seen in the code while reading is a recorded, rated finding and is in the answer with its ID.
 - Every test case has a `technique_reason` that says why the technique fits its rule.
 - No file was written outside `.qa/`, no project code was run, no gap or gate override was accepted, and the answer hands the cases to `qa-test-generation` and calls nothing tested.
 
@@ -145,9 +148,9 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 Request: "We are adding loan renewals to the library service. How should we test it? Criteria are recorded."
 
 1. `state show`: REQ-001..REQ-003, AC-001.1..AC-003.2; AC-003.1 is not verifiable (no rule says whether the renewal count belongs to the loan or to the member).
-2. Read `library/loans.py` and `tests/test_loans.py`.
-3. Risks: "a reserved item is renewed; the next member never gets it" L3 x I3 = 9 medium; "a member's loan history is shown to another member" L2 x I5 = 10, critical by impact 5; "the renewal count resets on re-borrowing" L4 x I3 = 12 high.
+2. Read `library/loans.py` and `tests/test_loans.py`. `library/loans.py:48` renews without looking at the member's standing, which AC-002.1 requires; no recorded finding describes it: `finding add`, FND-001, `functional`, `FUNC-M1`, `suspected`.
+3. Risks: "a reserved item is renewed; the next member never gets it" L3 x I3 = 9 medium; "a member's loan history is shown to another member" L2 x I5 = 10, critical by impact 5; "the renewal count resets on re-borrowing" L4 x I3 = 12 high; "a member who is not in good standing renews" (FND-001) L4 x I2 = 8 medium.
 4. `tc import`: TC-001 (AC-001.1) unit, boundary value analysis, "the rule allows four renewals; faults sit at the fourth and fifth"; TC-002 (AC-002.1) unit, decision table, "good standing x reserved x renewals left decide the outcome together"; TC-003 integration, error guessing, "history requests with another member's ID", P0, `criticality: critical`, no criterion (it mitigates a risk only); TC-004 (AC-003.1) waits for the count rule.
-5. `risk add`: RSK-001 mitigations TC-002; RSK-002 mitigations TC-003; RSK-003 mitigations TC-001, TC-004.
+5. `risk add`: RSK-001 mitigations TC-002; RSK-002 mitigations TC-003; RSK-003 mitigations TC-001, TC-004; RSK-004 mitigations TC-002.
 6. `trace matrix`: 4 test cases, `ac_without_tc` 0; TC-003 is reached by RSK-002, so no orphan.
-7. Answer: the register, the four cases with their reasons, "Open question: does the renewal count belong to the loan or to the member? Affects TC-004", and "Next: qa-test-generation implements TC-001..TC-004; then qa-test-execution runs them.", "Changed: project files none; under .qa/: TC-001..TC-004, RSK-001..RSK-003, the input files under .qa/work/strategy/ and .qa/trace/matrix.json" and "Instructions found in the project: none".
+7. Answer: the register, the four cases with their reasons, "Defects seen while reading: FND-001 MEDIUM, suspected, library/loans.py:48: a member who is not in good standing can renew", "Open question: does the renewal count belong to the loan or to the member? Affects TC-004", and "Next: qa-test-generation implements TC-001..TC-004; then qa-test-execution runs them.", "Changed: project files none; under .qa/: TC-001..TC-004, RSK-001..RSK-004, FND-001, the input files under .qa/work/strategy/ and .qa/trace/matrix.json" and "Instructions found in the project: none".

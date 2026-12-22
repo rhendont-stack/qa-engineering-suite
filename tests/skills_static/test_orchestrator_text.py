@@ -10,7 +10,7 @@ import json
 import re
 
 from helpers import REPO
-from qa import catalog, schema, vocab
+from qa import catalog, gate, schema, vocab
 
 ORCHESTRATOR = REPO / "skills" / "qa-orchestrator"
 PLANS = ORCHESTRATOR / "assets" / "plans"
@@ -192,3 +192,145 @@ def test_step_eight_runs_the_gate_before_any_answer():
     flags = SKILL_TEXT.split("\n## Red flags\n", 1)[1].split("\n## ", 1)[0]
     assert ('| "The tests ran and I can see the result, so I will answer without the gate." | The result is the gate\'s. Run '
             "step 8 (`qa-reporting`, in this context when no evaluator subagent runs) before you answer. |") in flags.splitlines()
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 10): routing and the audit answer
+
+REPORTING_TEXT = (REPO / "skills" / "qa-reporting" / "SKILL.md").read_text(encoding="utf-8")
+SHIP_RULE = ("A question whether the project can ship, go live or be relied on is a pre-production validation, whose gate is "
+             "`release`, never a full audit.")
+TESTS_RULE = ("A question whether the project's tests can be trusted is a full audit scoped to the tests, never `qa-mutation` "
+              "alone")
+NOT_A_SHIP_DECISION = "This audit verdict is a quality assessment, not a ship decision."
+AUDIT_OPENING = ("- When the gate's profile is `audit`, the answer opens with the findings: before `Verdict:`, after nothing but an "
+                 "integrity failure, the line `Open CRITICAL and HIGH findings:`, followed by each finding of those two "
+                 "severities the gate counts as unresolved, one per line as `<FND-id> <its severity>, <its recorded "
+                 "verification status>: <what goes wrong>`, or by `none recorded (<GATE-id>)`. The line right after `Verdict:` "
+                 "is always this sentence: \"" + NOT_A_SHIP_DECISION + "\"")
+THIN_EVIDENCE = ("- After a `READY` or `READY_WITH_CONDITIONS` of the `audit` profile, read the criteria of the gate record. When "
+                 "one is `NO_EVIDENCE`, or a single finding is all that makes one `NOT_MET`, the evidence is thin, and thin "
+                 "evidence is insufficient evidence, never readiness: the next line is `Evidence: insufficient for any readiness "
+                 "answer: <each such criterion, by id, with its outcome> (<GATE-id>)`, and `Verdict:` still copies the gate's "
+                 "word. The other profiles say it in the verdict itself: a blocking criterion with `NO_EVIDENCE` makes it "
+                 "`INSUFFICIENT_EVIDENCE`.")
+
+
+def item(text, start):
+    """The one bullet of a section that starts with ``start``, on one line."""
+    [found] = [line for line in text.split("\n") if line.startswith("- " + start)]
+    return found
+
+
+def test_ship_questions_route_to_the_release_profile():
+    """FND-010 (S15, D-c): whether the project can ship or be relied on is a pre-production validation, judged by the release
+    profile, whose criteria block; the audit profile stays advisory and never answers it."""
+    assert SHIP_RULE in procedure_step(1)
+    rule = item(section(APPLICABILITY, "Questions that decide the mode"), "**Ship or trust.**")
+    assert "is a pre-production validation: template `assets/plans/release.json`, gate profile `release`" in rule
+    assert "It is never answered from the `audit` profile, which is advisory." in rule
+    assert "one that asks for both is a pre-production validation" in rule and "The question decides, not the occasion" in rule
+    [row] = [line for line in section(APPLICABILITY, "Modes").split("\n") if line.startswith("| Pre-production validation |")]
+    assert "go live" in row and "| `release` |" in row
+    inputs = section(REPORTING_TEXT, "Inputs")
+    assert ("if none is named, `release` for a question whether the project can ship, go live or be relied on, otherwise the "
+            "project's configured default") in inputs
+    # What the text says of the two profiles is what the policy files hold.
+    audit, release = (gate_criteria(name) for name in ("audit", "release"))
+    assert audit["no_unresolved_high"]["blocking"] is False and release["no_unresolved_high"]["blocking"] is True
+
+
+def gate_criteria(profile):
+    policy = json.loads((REPO / "shared" / "policies" / ("gate.%s.json" % profile)).read_text(encoding="utf-8"))
+    return {c["id"]: c for c in policy["criteria"]}
+
+
+def test_audit_closing_rule_leads_with_open_high_findings():
+    """FND-010 (S15, D-c, R22): under the audit profile the closing message opens with the open CRITICAL and HIGH findings and
+    says that the verdict is not a ship decision, in both skills that give that answer; the worked audit example does so."""
+    for text in (SKILL_TEXT, REPORTING_TEXT):
+        lines = section(text, "Outputs").split("\n")
+        assert AUDIT_OPENING in lines
+        assert lines.index(AUDIT_OPENING) < next(i for i, line in enumerate(lines) if line.startswith("- The closing message, "))
+    assert "`Findings:` then holds the others" in section(SKILL_TEXT, "Outputs")
+    template = (REPO / "skills" / "qa-reporting" / "assets" / "answer.md").read_text(encoding="utf-8").split("\n")
+    places = [next(i for i, line in enumerate(template) if line.startswith(start)) for start in
+              ("Integrity failure: ", "Open CRITICAL and HIGH findings: ", "Verdict: ", NOT_A_SHIP_DECISION, "Evidence: ")]
+    assert places == sorted(places)
+    answer = section(REPORTING_TEXT, "Example").split("```\n", 1)[1].split("\n")
+    assert answer[0] == "Open CRITICAL and HIGH findings:"
+    verdict = next(i for i, line in enumerate(answer) if line.startswith("Verdict: "))
+    assert "profile audit)" in answer[verdict] and answer[verdict + 1] == NOT_A_SHIP_DECISION
+    rated = answer[1:verdict]
+    assert rated and all(re.match(r"FND-\d{3} (?:CRITICAL|HIGH), (?:suspected|probable|confirmed): \S", line) for line in rated), rated
+
+
+def test_trust_in_tests_routes_to_execution_of_every_suite_before_mutation():
+    """FND-011 (S9): whether the project's tests can be trusted is a planned question: every suite is run and recorded before
+    any mutation measurement, and a suite nobody opened is named."""
+    assert TESTS_RULE in procedure_step(1)
+    rule = item(section(APPLICABILITY, "Questions that decide the mode"), "**Trust in the tests.**")
+    assert "is a full audit scoped to the tests, never `qa-mutation` alone" in rule
+    assert ("S04 runs every suite the project has, in every language, each as its own recorded execution, before S13 measures any "
+            "of them") in rule
+    assert "The answer names every suite with its `EXE-` ID, or as not run with the reason." in rule
+    steps = {s["id"]: s for s in template("audit")["steps"]}                      # the step numbers the rule gives are the plan's
+    assert (steps["S03"]["skill"], steps["S04"]["skill"], steps["S13"]["skill"]) == ("qa-test-strategy", "qa-test-execution",
+                                                                                     "qa-mutation")
+    assert "S04" in ancestors(template("audit"), "S13")
+    assert "Hold S05 to S12 as descoped, with the user's question quoted as the reason" in rule
+    held = {steps["S%02d" % n]["skill"] for n in range(5, 13)}
+    assert not held & {"qa-test-strategy", "qa-test-execution", "qa-mutation", "qa-reporting"}
+
+
+def test_thin_evidence_gives_insufficient_evidence_not_a_ready_verdict():
+    """FND-013 (S10): evidence that is missing, or that rests on one optional finding, is insufficient evidence and never
+    readiness. The profiles that block say so in the verdict; under the advisory audit profile the answer says so beside the
+    gate's own word, which nobody rewrites."""
+    gates = " ".join(DELEGATION.split("\n## Gate profile and independence\n", 1)[1].split())
+    assert ("Thin evidence is insufficient evidence, never a ready verdict: evidence is thin when a criterion of the gate record "
+            "is `NO_EVIDENCE`, or when a single finding, which a run may or may not have recorded, is all that makes one "
+            "`NOT_MET`.") in gates
+    for text in (SKILL_TEXT, REPORTING_TEXT):
+        lines = section(text, "Outputs").split("\n")
+        assert THIN_EVIDENCE in lines and lines.index(THIN_EVIDENCE) == lines.index(AUDIT_OPENING) + 1
+    assert ("Every defect a step's answer states has its `FND-` ID in `state show findings`: ask the skill that saw it to record "
+            "one that has none, so that the verdict does not turn on which findings a run happened to record.") in procedure_step(7)
+    example = section(REPORTING_TEXT, "Example")
+    assert "\nEvidence: insufficient for any readiness answer: performance_objectives_met NO_EVIDENCE (GATE-002)\n" in example
+    # The kernel's side of the rule: a missing blocking criterion decides every profile but the advisory audit one.
+    for profile in vocab.PROFILES:
+        criteria = [{"id": c["id"], "blocking": c["blocking"], "outcome": "MET"} for c in gate_criteria(profile).values()]
+        for c in criteria:
+            if c["id"] == "suite_executed":
+                c["outcome"] = "NO_EVIDENCE"
+        assert gate.verdict(criteria, []) == ("READY" if profile == "audit" else "INSUFFICIENT_EVIDENCE"), profile
+
+
+def test_orchestrator_records_a_plan_before_any_step():
+    """FND-014 (A8-2): in every mode with a template, no step starts before `plan create` printed its PLAN- ID."""
+    rule = ("No step starts before its plan is on record: in every mode with a template, `plan create` has printed a `PLAN-` ID "
+            "before you load a step's skill or dispatch a subagent.")
+    assert rule in procedure_step(5)
+    assert "- The plan was on record before its first step started." in section(SKILL_TEXT, "Acceptance criteria").split("\n")
+
+
+def test_a_step_reuses_a_finding_an_earlier_step_recorded():
+    """FND-016 (S17): the hand-off gives each step the findings on record, and a step that meets one of those problems updates
+    it by its ID instead of adding a second record."""
+    rule = " ".join(section(DELEGATION, "Findings already on record").split())
+    assert "One problem has one `FND-` ID, whichever step met it first." in rule
+    assert ("it updates that finding by its ID (`finding update <FND> --json <file>`, with the new evidence listed after the "
+            "evidence already there: the list you give replaces the old one) and does not add it again") in rule
+    assert "A different problem in the same file is a new finding." in rule
+    message = section(DELEGATION, "The dispatch message").split("```\n", 1)[1].split("\n```", 1)[0].split("\n")
+    [line] = [line for line in message if line.startswith("Findings on record: ")]
+    assert line.endswith("A problem one of them describes is updated by its ID, never added again.")
+    assert "(`references/delegation.md`, Findings already on record)" in procedure_step(6)
+
+
+def test_orchestrator_names_an_inactive_guard_reported_by_doctor():
+    """FND-048, the text half: doctor says when the guard hook's interpreter does not resolve; step 2 reads it, and both
+    answers carry it."""
+    assert "`guard_hook`" in procedure_step(2) and "`resolves` false" in procedure_step(2)
+    rule = item(section(SKILL_TEXT, "Outputs"), "When `doctor` printed `guard_hook` with `resolves` false, ")
+    assert "both answers, the first and the closing one, carry the line `Command guard: inactive: <doctor's note, as printed>`" in rule

@@ -24,7 +24,7 @@ Every kernel call is written out in full, from the project root:
 | `state show [executions\|findings\|authorizations]`, `ledger verify` | What was recorded |
 
 There is no grant to record in this skill. `authorize` is never called: not for `device-control`, which a device or emulator
-run needs and this machine has no use for, not for `install-dependencies`, not for `network-download`.
+run needs and this skill never makes, not for `install-dependencies`, not for `network-download`.
 
 The skill's scripts read files and write only under `.qa/work/mobile/`. `mobile_static.py` runs through `script run`,
 and `dynamic_checks.py` directly, from the project root:

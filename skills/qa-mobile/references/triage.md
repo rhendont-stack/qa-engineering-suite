@@ -55,6 +55,19 @@ device check ran: that is what `suspected` is for.
 
 The anchors are rated in the `SEC` column of `<skill-dir>/scripts/_kernel/policies/severity-rubric.json`.
 
+## SDK levels
+
+`minSdk`, `targetSdk` and an iOS minimum version are facts of the configuration. Whether one is too low is a question of
+policy, so rate each level you list against a policy you can cite: a document that states the lowest level allowed, in the
+project (`path:line`) or named by the user.
+
+- Below that floor: a finding of category `security`, rule `static-review`, anchor `SEC-L1`, `suspected`, whose `evidence`
+  holds the `path:line` of the level and that of the policy. Leave the MASVS, MASTG and MASWE references out:
+  `references/masvs-mapping.md` lists none for a level, and an identifier is never supplied from memory.
+- At or above it: say that it meets the policy, and cite the policy.
+- No such policy: write the level with "not verified here: no policy to rate it against". Never supply a floor from memory,
+  whether a store's rule, a vendor's support window or a common practice: these change, and nothing here can check them.
+
 ## Negative evidence: what is not a finding
 
 - The launcher activity (an intent filter with the `MAIN` action and the `LAUNCHER` category) is exported by design. The

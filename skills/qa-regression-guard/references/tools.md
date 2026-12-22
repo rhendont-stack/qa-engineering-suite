@@ -13,7 +13,7 @@ Nothing here is installed by this skill. A missing tool makes a run `blocked`; r
 | `run --container IMAGE@DIGEST -- <command>` | The same in a container with no network, from an archive of the project root; refused inside a worktree |
 | `compare BASE HEAD` | Test-by-test difference of two recorded runs: `new_failures`, `fixed`, `appeared`, `disappeared`, `flaky`. Read-only |
 | `finding add --json FILE`, `fix add --json FILE`, `revalidate FIX --f2p B:H --p2p B:H --defect-test ID` | The records of this skill |
-| `gate evaluate --profile change` | The change gate's verdict, recorded |
+| `gate evaluate --profile change` | The change gate's verdict, recorded. Only with no orchestrator plan: in a plan, `qa-reporting` runs the gate |
 | `state show [KEY]` | The state, read through the kernel |
 
 ## Report flags

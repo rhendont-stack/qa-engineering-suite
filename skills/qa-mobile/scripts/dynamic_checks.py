@@ -5,9 +5,10 @@ Usage: python3 dynamic_checks.py [--blocked-execution EXE]
 
 The checks are the MASTG tests whose published steps install the app and exercise it on a device or emulator, among the tests
 of the weaknesses the static rules map to (MASWE-0026, MASWE-0006, MASWE-0018; MASWE-0063 lists static tests only). Each
-entry's status is ``not_run`` with reason ``no-device`` (no device, emulator or simulator here, and no ``device-control``
-grant), or ``blocked`` with ``--blocked-execution EXE``, the recorded device run that the guard blocked. No option writes any
-other status: a result for one of these checks comes only from a report attached with ``qa ingest``, never from this table.
+entry's status is ``not_run`` with reason ``not-attempted`` (this skill runs no device check and never looks for a device,
+emulator or simulator), or ``blocked`` with ``--blocked-execution EXE``, the recorded device run that the guard blocked. No
+option writes any other status: a result for one of these checks comes only from a report attached with ``qa
+ingest``, never from this table.
 
 Writes ``.qa/work/mobile/dynamic-checks.json`` through no link (a fresh temporary file by exclusive create, then a rename onto
 the name, replacing an earlier table). Prints one JSON summary. Exit 0 when written, 2 on bad arguments or a refused path.
@@ -28,8 +29,8 @@ from typing import Any, Dict, List, Optional, Sequence
 HERE = Path(__file__).resolve().parent
 OUT = ".qa/work/mobile/dynamic-checks.json"
 EXECUTION = re.compile(r"EXE-[0-9A-Z]{26}")
-REMEDIATION = ("It needs a device or emulator and a device-control grant, which this machine does not have. "
-               "Run it on a machine that has them, then attach the report with qa ingest.")
+REMEDIATION = ("It needs a device or emulator and a device-control grant; this skill never looks for a device here. "
+               "Run it on a machine that has both, then attach the report with qa ingest.")
 ATTACH = ("qa ingest bundle FILE imports an evidence bundle made on the machine that ran it; qa ingest junit FILE --from EXE "
           "(or sarif) attaches a report file to this check's blocked execution, recorded as attested: what the file says, "
           "not a run here.")
@@ -73,7 +74,7 @@ def table(execution: Optional[str]) -> Dict[str, Any]:
             "url": "%s%s/%s/%s/" % (BASE, first, category, test), "steps": steps,
             "status": "blocked" if execution else "not_run",
             "reason": ("device-control is not granted: the device run %s was blocked" % execution) if execution
-            else "no-device: no device, emulator or simulator here, and no device-control grant",
+            else "not-attempted: this skill runs no device check, and it never looked for a device, emulator or simulator",
             "execution": execution, "remediation": REMEDIATION, "attach": ATTACH})
     return {"generated_by": "qa-mobile dynamic_checks.py", "checks": checks, "not_listed": NOT_LISTED,
             "note": "A reading of the configuration decides none of these checks. Each one stays not_run or blocked until a report "
