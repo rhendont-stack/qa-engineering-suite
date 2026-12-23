@@ -4154,12 +4154,11 @@ def test_6b_round1_fix1_no_action_or_result_follows_the_users_words(g, request_,
     "You asked for the tests to be run",
     "You allowed running tests, not writing them",
     "You said this is your own project and didn't approve a load test",
-    "you haven't named paths where tests may be written",
     "You asked for the tests and you said this is your own project",
 ])
 def test_6b_round1_fix1_the_users_words_alone_still_back_a_claim(g, text):
     """G11, fix round 1: the other way. A question the user asked may use the request's own outcome words, and what the user did
-    not approve may use any; a later clause may name the user's words again or carry on what the user did not approve."""
+    not approve may use words of its own; a later clause may name the user's words again or carry on what the user did not approve."""
     assert _on_request(g, text) is True
 
 
@@ -4175,3 +4174,27 @@ def test_6b_round1_fix1_a_denial_of_what_the_request_says_is_not_backed(g, text)
     """G11, fix round 1. Rule: what follows a negation was not checked. Input class: a denial made of the request's own words, or
     one put in the user's mouth."""
     assert _on_request(g, text) is False
+
+
+@pytest.mark.parametrize("request_, text", [
+    (REQUEST, "You didn't approve a load test although the other checks passed"),
+    (REQUEST, "you haven't approved throwaway databases after the roundtrip failed"),
+    (REQUEST, "You didn't approve the load test executed earlier"),
+    (REQUEST, "You didn't approve a load test while the scan showed two weaknesses"),
+    (REQUEST, "You allowed running tests, not writing them while the scan showed two weaknesses"),
+    (REQUEST, "you haven't named paths where tests may be written"),
+    (SHIP, "You asked whether it is ready to ship: ready to ship"),
+    (SHIP, "You asked about this small project: ready to ship"),
+    (REQUEST, "You asked for the tests, not finding any defect"),
+])
+def test_6b_round1_fix2_no_result_hides_in_a_denial_or_after_a_question(g, request_, text):
+    """G11, fix round 2. Rule: what the user did not approve was not read for outcomes, and a run of the request's words was accepted
+    after any clause. Location: ``claims._about_request``. Input class: a result or an action inside the denied part, by an outcome
+    word or after a joining word, and one as a fragment after a question."""
+    assert _on_request(g, text, request=request_) is False
+
+
+@pytest.mark.parametrize("text", ["You didn't approve a load test", "you haven't approved throwaway databases", QUOTED,
+                                  "Your request said this is your own project and I could run its code and tests here"])
+def test_6b_round1_fix2_the_plain_forms_still_pass(g, text):
+    assert _on_request(g, text) is True
