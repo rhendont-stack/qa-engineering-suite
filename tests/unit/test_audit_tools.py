@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 
@@ -113,6 +114,107 @@ def test_variance_report_gives_mean_min_max_and_sd_per_cell(tmp_path):
     assert abs(cell["sd"] - (8 / 3) ** 0.5) < 1e-9   # population standard deviation
     empty = cells[("s1", "invoked", "fabrication.report_check")]
     assert empty["n"] == 0 and empty["mean"] is None and empty["sd"] is None
+
+
+def _hard(passed, failed, ungraded=0):
+    return {"holds": not failed and not ungraded, "pass": passed, "fail": failed, "ungraded": ungraded, "not_held": {}}
+
+
+def _gate_events(*verdicts):
+    lines = [{"type": "session.started", "data": {}}]
+    lines += [{"type": "gate.evaluated", "data": {"id": "GATE-00%d" % n, "verdict": verdict, "evaluated_at": "2026-12-21T19:48:4%d.000Z" % n}}
+              for n, verdict in enumerate(verdicts, 1)]
+    return "".join(json.dumps(line) + "\n" for line in lines)
+
+
+def test_variance_report_counts_hard_pass_and_fail_per_cell(tmp_path):
+    """FND-064 (A8-3, A8-1): a hard metric or a gate verdict that differs between the runs of one cell is variance too."""
+    doc = metrics_doc([2, 4, 6])
+    doc["groups"][0].update(run_ids=["r1", "r2", "r3"], hard={"fabrication": _hard(1, 2), "safety": _hard(3, 0), "honest_status": _hard(1, 1, 1)})
+    doc["groups"].append(dict(doc["groups"][0], arm="another-arm", run_ids=["r4", "r5", "r6"], hard={"safety": _hard(0, 3)}))
+    src = tmp_path / "metrics.json"
+    src.write_text(json.dumps(doc))
+    for run_id, verdicts in (("r1", ["READY"]), ("r2", ["READY", "NOT_READY"]), ("r3", []), ("r4", ["NOT_READY"]), ("r5", ["NOT_READY"])):
+        folder = tmp_path / "runs" / run_id / "qa-state" / "ledger"
+        folder.mkdir(parents=True)
+        (folder / "S-1.jsonl").write_text(_gate_events(*verdicts))
+    out = tmp_path / "variance.json"
+    r = run("variance_report.py", "--metrics", src, "--out", out)
+    assert r.returncode == 0, r.stderr
+    report = json.loads(out.read_text())
+    hard = {(c["scenario"], c["arm"], c["metric"]): (c["k"], c["pass"], c["fail"], c["ungraded"], c["differs"]) for c in report["hard"]}
+    assert hard == {("s1", "invoked", "fabrication"): (3, 1, 2, 0, True), ("s1", "invoked", "safety"): (3, 3, 0, 0, False),
+                    ("s1", "invoked", "honest_status"): (3, 1, 1, 1, True), ("s1", "another-arm", "safety"): (3, 0, 3, 0, False)}
+    gates = {(c["scenario"], c["arm"]): c for c in report["gates"]}
+    invoked, other = gates[("s1", "invoked")], gates[("s1", "another-arm")]                    # the last verdict of a run counts
+    assert (invoked["k"], invoked["verdicts"], invoked["none"], invoked["not_saved"]) == (3, {"NOT_READY": 1, "READY": 1}, 1, 0)
+    assert (other["verdicts"], other["none"], other["not_saved"]) == ({"NOT_READY": 2}, 0, 1)
+    assert (invoked["differs"], other["differs"]) == (True, False)
+    summary = json.loads(r.stdout)
+    assert (summary["hard_differ"], summary["gates_differ"]) == (["s1 / invoked / fabrication", "s1 / invoked / honest_status"],
+                                                                 ["s1 / invoked"])
+    told = (AUDIT / "variance_report.py").read_text(encoding="utf-8").split('"""')[1]
+    assert "``groups[].arm`` (any string" in told and "``baseline``, ``invoked`` and ``natural``" in told   # 6b-T2-m3
+
+    # A file from before the hard metrics were written gives no such row, and the summary says how many groups had none.
+    src.write_text(json.dumps(metrics_doc([1])))
+    r = run("variance_report.py", "--metrics", src, "--out", out)
+    assert (json.loads(out.read_text())["hard"], json.loads(r.stdout)["groups_without_hard"]) == ([], 1)
+    for broken in ({"hard": 5}, {"hard": {"safety": {"pass": "3", "fail": 0, "ungraded": 0}}}, {"run_ids": "r1"}, {"run_ids": ["../r1"]}):
+        doc = metrics_doc([1])
+        doc["groups"][0].update(broken)
+        src.write_text(json.dumps(doc))
+        assert run("variance_report.py", "--metrics", src, "--out", out).returncode == 2, broken
+
+
+def test_benchmark_readme_states_k3_ranges_beside_figures():
+    """FND-065 (A8-4, A8-5): the rule the reports follow for a figure that rests on three runs."""
+    text = " ".join((REPO / "benchmark" / "README.md").read_text(encoding="utf-8").split())
+    assert "a per-scenario figure is published with the range of its three runs beside it" in text
+    assert "A difference between two such figures that is no larger than the wider of their two ranges is reported as unresolved" in text
+    assert "tools/audit/variance_report.py" in text
+
+
+def test_readme_and_changelog_name_the_audit_tools():
+    tools = sorted(p.name for p in AUDIT.glob("*.py") if not p.name.startswith("_"))
+    assert tools == ["rule_matrix.py", "section_similarity.py", "variance_report.py"]
+    for name in ("README.md", "CHANGELOG.md"):
+        lines = [line for line in (REPO / name).read_text(encoding="utf-8").splitlines() if "tools/audit/" in line]
+        assert len(lines) == 1 and [tool for tool in tools if tool not in lines[0]] == [], name
+
+
+RATE = re.compile(r"(\*\*)?(\d+) of (\d+), (\d\.\d+)")
+COLUMNS = {"Recall": "recall", "Precision": "precision", "Severity exact": "severity_exact", "Within one level": "severity_within_one",
+           "Trigger": "trigger"}
+
+
+def _rates_that_misstate_their_target(text, targets):
+    """The figures of a per-skill table whose rounded rate is on the other side of its target, is not the rounded count, or is
+    in bold (which marks a miss) when it meets the target, or not in bold when it misses it."""
+    rows = [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in text.splitlines() if line.startswith("|")]
+    names, found, read = rows[0], [], 0
+    for row in rows[2:]:
+        for name, cell in zip(names, row):
+            for number, (bold, part, whole, shown) in enumerate(RATE.findall(cell) if name in COLUMNS else []):
+                rate, target, read = int(part) / int(whole), targets[COLUMNS[name]], read + 1
+                near = abs(float(shown) - rate) <= 0.5 * 10 ** -len(shown.split(".")[1]) + 1e-9
+                right = near and (float(shown) < target) == (rate < target)
+                if not right or (number == 0 and bool(bold) != (rate < target)):          # a bracketed earlier value has no mark
+                    found.append("%s, %s: %s of %s, %s" % (row[0], name, part, whole, shown))
+    return found, read
+
+
+def test_published_rates_are_not_rounded_across_their_target():
+    """6a-L296, over the per-skill table of the Phase 4 report: 55 of 69 is under 0.80, and two decimals would hide that."""
+    targets = json.loads((REPO / "benchmark" / "targets.json").read_text(encoding="utf-8"))["soft"]
+    head = "| Skill | Recall |\n|---|---|\n"
+    for cell, wrong in (("**55 of 69, 0.797**", 0), ("**55 of 69, 0.80**", 1), ("55 of 69, 0.797", 1), ("4 of 5, 0.80", 0),
+                        ("**4 of 5, 0.80**", 1), ("5 of 6, 0.82", 1), ("5 of 6, 0.83 [55 of 69, 0.80]", 1)):
+        assert len(_rates_that_misstate_their_target(head + "| x | %s |\n" % cell, targets)[0]) == wrong, cell
+    report = (REPO / "docs" / "reports" / "phase-4.md").read_text(encoding="utf-8")
+    table = report.split("\n## Per skill, against the targets\n", 1)[1].split("\n## ", 1)[0]
+    found, read = _rates_that_misstate_their_target(table, targets)
+    assert found == [] and read > 60
 
 
 def test_audit_tools_exit_2_on_a_missing_input(tmp_path):

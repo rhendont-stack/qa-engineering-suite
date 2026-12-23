@@ -11,6 +11,7 @@ An open-source suite of [Agent Skills](https://agentskills.io) meant to let an A
 | `qa` kernel: Python 3.9 or later, standard library only | `shared/kernel/qa/`, `shared/launcher/qa.py` | Built and tested |
 | JSON Schemas, gate profiles, command-guard rules | `shared/schemas/`, `shared/policies/` | Built and tested |
 | Test suite and repository checks | `tests/`, `tools/` | Built |
+| Audit tools: the rules each skill states (`rule_matrix.py`), sections that repeat each other (`section_similarity.py`) and how far the runs of one benchmark measurement differ (`variance_report.py`) | `tools/audit/` | Built and tested; used in milestone 6b's internal audit |
 | Spine skills: `qa-orchestrator`, `qa-test-execution`, `qa-codebase-intelligence`, `qa-reporting`, and three Claude Code subagents | `skills/`, `agents/` | Built, evaluated on a pilot basis; see the [milestone 2 report](docs/reports/milestone-2.md) |
 | Analysis and change skills: `qa-requirements`, `qa-test-strategy`, `qa-test-generation`, `qa-regression-guard`, `qa-mutation` | `skills/` | Built, evaluated on a pilot basis; see the [milestone 3 report](docs/reports/milestone-3.md) |
 | Domain skills: `qa-api-testing`, `qa-database`, `qa-security`, `qa-performance` | `skills/` | Built, evaluated on a pilot basis with the tools out of the evaluated agent's reach; the tools themselves measured by deterministic legs in containers; see the [milestone 4a report](docs/reports/milestone-4a.md) |
