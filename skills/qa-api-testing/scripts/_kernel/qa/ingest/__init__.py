@@ -7,7 +7,7 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from qa.errors import QaError
 from qa.workspace import FileTooLarge, read_limited
@@ -241,12 +241,14 @@ def merge(summaries: List[ReportSummary]) -> ReportSummary:
     )
 
 
+COUNT_DIGITS = 15
+_COUNT = re.compile(r"[0-9]{1,%d}" % COUNT_DIGITS)
+
+
 def is_count(value: object) -> bool:
-    """An integer a JSON report wrote; a boolean, a text or a fraction is not a count."""
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-_COUNT = re.compile(r"[0-9]{1,15}")
+    """A count as a JSON report wrote it: an integer that ``count`` would read. A boolean, a text, a fraction, a negative number
+    or one of more than ``COUNT_DIGITS`` digits is not one."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10 ** COUNT_DIGITS
 
 
 def count(value: object, what: str) -> int:
@@ -301,6 +303,25 @@ FORMAT_KINDS = {"junit": "tests", "ctrf": "tests", "sarif": "alerts", "lcov": "c
                 "jacoco": "coverage", "mutation": "mutants", "k6": "tests", "axe": "alerts", "lighthouse": "metrics"}
 # Where a JSON report writes its own counts under a name the redaction policy reads as a password's: they stay as written.
 COUNTS = {"ctrf": _ctrf.counts, "k6": _k6.counts}
+
+
+def count_paths(fmt: str, data: bytes) -> Optional[Callable[[object], List[Tuple]]]:
+    """``COUNTS`` of a format for the document in ``data``, or ``None`` for a format that has none. A document the format's own
+    parser does not accept is no report of it, and holds no counts."""
+    find = COUNTS.get(fmt)
+    if find is None:
+        return None
+
+    def paths(doc: object) -> List[Tuple]:
+        found = find(doc)
+        try:
+            return found if found and parse_bytes(fmt, data) else []
+        except Exception:  # refused, or a value the parser trips over: either way it did not accept the document
+            return []
+
+    return paths
+
+
 # Load-test summaries: their thresholds decide the run, but a load test is not the project's suite (gate.py).
 LOAD_TEST_FORMATS = ("k6",)
 # Measurement reports are numbers a tool measured (Lighthouse's are lab metrics). They are recorded beside a run and never

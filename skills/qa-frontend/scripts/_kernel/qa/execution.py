@@ -926,9 +926,9 @@ def redacted_report(redactor: redact.Redactor, fmt: str, data: bytes) -> Tuple[b
     """A declared report's bytes as stored, and the number of redactions. A JSON report that parses is redacted value by
     value and serialised again, so a match cannot cut through one of its strings and leave a report that no longer parses
     (the byte-level pass did that to mutant source text holding a secret-like assignment); anything else is redacted as bytes.
-    The counts a format defines (``ingest.COUNTS``) stay numbers."""
+    The counts a format defines stay numbers in a document its parser accepts (``ingest.count_paths``)."""
     if _MEDIA_TYPES[fmt].endswith("json"):
-        done = redactor.json_document(data, ingest.COUNTS.get(fmt))
+        done = redactor.json_document(data, ingest.count_paths(fmt, data))
         if done is not None:
             return done
     return redactor.bytes_(data)

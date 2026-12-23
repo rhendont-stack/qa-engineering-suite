@@ -329,7 +329,7 @@ class Redactor:
 _COLLISION = object()
 _JSON_EDGES = "{}[],:"
 _JSON_CLOSERS = "]}"
-_JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[\[\]{},:]|[^\s\[\]{},:"]+')
+_JSON_TOKEN = re.compile(r'"|[\[\]{},:]|[^\s\[\]{},:"]+')   # of a string, its opening quote only (``_string_end``)
 
 
 def _scalar_text(node: Any) -> str:
@@ -342,14 +342,31 @@ def _at(doc: Any, path: Tuple) -> Any:
     return doc
 
 
+def _string_end(source: str, start: int) -> int:
+    """The end of the JSON string whose opening quote is at ``start``: after the first quote that no backslash escapes. Not a
+    pattern, because the regex engine keeps state for each repetition of a group, and the project decides how long a string is."""
+    end = start
+    while True:
+        end = source.index('"', end + 1)
+        first = end
+        while source[first - 1] == "\\":
+            first -= 1
+        if (end - first) % 2 == 0:
+            return end + 1
+
+
 def _value_spans(source: str, paths: Iterable[Tuple]) -> List[Tuple[int, int]]:
     """Where ``source``, one valid JSON document, writes the scalar value at each of ``paths``."""
     wanted = set(paths)
     depths = {len(path) for path in wanted}
     spans: List[Tuple[int, int]] = []
     place: List[Any] = []  # the path of what is read next: an index in a list; a key, or None before one, in an object
-    for token in _JSON_TOKEN.finditer(source):
-        shown = token.group()
+    token = _JSON_TOKEN.search(source)
+    while token is not None:
+        start, end, shown = token.start(), token.end(), token.group()
+        if shown == '"':
+            end = _string_end(source, start)
+        token = _JSON_TOKEN.search(source, end)
         if shown in "{[":
             place.append(None if shown == "{" else 0)
         elif shown in "}]":
@@ -359,9 +376,9 @@ def _value_spans(source: str, paths: Iterable[Tuple]) -> List[Tuple[int, int]]:
         elif shown == ":":
             continue
         elif place and place[-1] is None:
-            place[-1] = json.loads(shown)
+            place[-1] = json.loads(source[start:end])
         elif len(place) in depths and tuple(place) in wanted:
-            spans.append(token.span())
+            spans.append((start, end))
     return spans
 
 

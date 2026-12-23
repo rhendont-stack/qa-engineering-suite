@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -535,6 +536,77 @@ def test_an_environment_value_equal_to_a_count_is_still_redacted(fmt, build):
     redactor = redact.Redactor(b"k" * 32, redact.load_patterns(), {"QA_X_TOKEN": secret})
     data, count = stored(redactor, fmt, build(count=int(secret)))
     assert count >= 1 and secret not in data.decode("utf-8")
+
+
+@pytest.mark.parametrize("separators", [None, (",", ":")], ids=["spaced", "compact"])
+@pytest.mark.parametrize("fmt, build", [("k6", k6_document), ("ctrf", ctrf_document)], ids=["k6", "ctrf"])
+@pytest.mark.parametrize("value, kept", [(0, True), (COUNT, True), (10 ** 15 - 1, True), (10 ** 15, False), (10 ** 29, False), (-COUNT, False)],
+                         ids=["zero", "count", "15_digits", "16_digits", "30_digits", "negative"])
+def test_only_a_number_that_can_be_a_count_is_kept(redactor, fmt, build, value, kept, separators):
+    """R54: a count is not negative and has at most 15 digits, as ``ingest.count`` reads one. Any other integer at the same
+    place is stored as the shared rule alone stores it."""
+    data = json.dumps(build(count=value), separators=separators).encode("utf-8")
+    ruled = redactor.json_document(data)
+    out = execution.redacted_report(redactor, fmt, data)
+    assert out == ((data, 0) if kept else ruled)
+    assert kept or (ruled[1] >= 1 and str(value) not in out[0].decode("utf-8"))
+
+
+REFUSED = {   # a document that holds a count where the format writes one, and that the format's reader refuses
+    "ctrf_without_tests": ("ctrf", {"results": {"summary": {"tests": COUNT, "passed": COUNT}}}),
+    "ctrf_with_a_test_that_is_no_object": ("ctrf", ctrf_document(tests=["one"])),
+    "k6_without_metrics": ("k6", {"root_group": k6_document()["root_group"]}),
+    "k6_with_a_metric_of_no_known_type": ("k6", k6_document(metrics=dict(k6_document()["metrics"], other={"type": "x", "values": {}}))),
+    "k6_with_an_unreadable_threshold": ("k6", k6_document(metrics={"checks": {
+        "type": "rate", "values": {"passes": COUNT}, "thresholds": {"rate>0.9": {"ok": "yes"}}}})),
+}
+
+
+@pytest.mark.parametrize("separators", [None, (",", ":")], ids=["spaced", "compact"])
+@pytest.mark.parametrize("case", list(REFUSED))
+def test_a_document_its_reader_refuses_keeps_no_count(redactor, case, separators):
+    """R54: such a file is no report of that format, so nothing in it is that format's count, and its stored copy is the shared
+    rule's."""
+    fmt, doc = REFUSED[case]
+    data = json.dumps(doc, separators=separators).encode("utf-8")
+    with pytest.raises(ingest.ReportInvalid):
+        ingest.parse_bytes(fmt, data)
+    out, count = execution.redacted_report(redactor, fmt, data)
+    assert (out, count) == redactor.json_document(data) and count >= 1 and str(COUNT) not in out.decode("utf-8")
+
+
+def test_a_count_is_kept_beside_a_number_that_is_none(redactor):
+    doc = k6_document(metrics={"checks": {"type": "rate", "values": {"passes": 10 ** 15, "fails": 0}}})
+    out, count = stored(redactor, "k6", doc)
+    read = json.loads(out)
+    assert count == 1 and read["root_group"] == doc["root_group"] and str(10 ** 15) not in out.decode("utf-8")
+
+
+_PEAK = """
+import json, resource, sys, tracemalloc
+resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+sys.path.insert(0, sys.argv[1])
+from qa import execution, redact
+text = {"plain": "x" * 2, "quotes": '"' * 2, "backslashes": chr(92) * 2, "lines": "x" + chr(10)}[sys.argv[2]] * (1 << 19)
+doc = {"results": {"tests": [{"name": "n", "status": "passed", "message": text}], "summary": {"tests": 48213, "passed": 48213}}}
+data = json.dumps(doc).encode("utf-8")
+redactor = redact.Redactor(b"k" * 32, redact.load_patterns(), {})
+del doc, text
+tracemalloc.start()
+kept = execution.redacted_report(redactor, "ctrf", data) == (data, 0)
+print(json.dumps([kept, len(data), tracemalloc.get_traced_memory()[1]]))
+"""
+
+
+@pytest.mark.parametrize("text", ["plain", "quotes", "backslashes", "lines"])
+def test_a_long_string_beside_a_count_costs_memory_in_proportion(text):
+    """Input class: a report with a count and one long string, plain or made of escapes. What the project writes there must not
+    decide how much memory the kernel takes. In a process of its own, with a memory limit; the string has 1 MiB characters."""
+    done = subprocess.run([sys.executable, "-I", "-c", _PEAK, str(Path(redact.__file__).resolve().parents[1]), text],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-600:]
+    kept, size, peak = json.loads(done.stdout)
+    assert kept and peak < 24 * size, (size, peak)
 
 
 def test_a_count_is_kept_only_in_the_format_that_defines_it(redactor):
