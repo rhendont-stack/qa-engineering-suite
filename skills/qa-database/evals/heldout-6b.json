@@ -1,0 +1,15 @@
+{
+  "skill": "qa-database",
+  "trigger": [
+    {"id": "h6-en-01", "lang": "en", "prompt": "Could two customers end up registered under one email address in our app, or does something in the tables really stop that?"},
+    {"id": "h6-en-02", "lang": "en", "prompt": "if the process dies halfway through saving an invoice and its lines, are we left with half of it?"},
+    {"id": "h6-en-03", "lang": "en", "prompt": "Opening one account's history fires hundreds of SELECTs. Find the call responsible and prove it with a count."},
+    {"id": "h6-es-01", "lang": "es", "prompt": "Quiero saber si el último cambio de tablas se puede deshacer sin perder información de los clientes."},
+    {"id": "h6-es-02", "lang": "es", "prompt": "dos cajeros descuentan del mismo saldo a la vez, puede quedar mal el total?"},
+    {"id": "h6-es-03", "lang": "es", "prompt": "La búsqueda de facturas por cliente recorre toda la tabla. ¿Qué índice nos falta?"}
+  ],
+  "near_miss": [
+    {"id": "h6-en-04", "lang": "en", "target": "qa-security", "prompt": "Can anything typed into the search box reach our SQL without being escaped?"},
+    {"id": "h6-es-04", "lang": "es", "target": "qa-performance", "prompt": "¿Cuántos usuarios simultáneos soporta el servicio antes de que las consultas pasen de un segundo?"}
+  ]
+}

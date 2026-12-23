@@ -272,3 +272,40 @@ def test_held_out_prompts_share_no_four_word_run_with_their_description():
         if longest >= 4:
             found.append("%s: shares a run of %d consecutive words" % (ident, longest))
     assert not found, "\n".join(found)
+
+
+def _held_out_tables():
+    """``(skill, parsed table)`` of every held-out table beside a skill's cases (``skills/*/evals/heldout-*.json``)."""
+    return [(path.parents[1].name, json.loads(path.read_text(encoding="utf-8")))
+            for path in sorted(REPO.glob("skills/*/evals/heldout-*.json"))]
+
+
+def _shared_runs(entries, texts):
+    """``<id>: <the shared words>`` for every entry whose prompt shares four or more consecutive words with a text. It never
+    says which text, nor quotes more of it, so a failure teaches whoever rewords the prompt nothing about the other cases."""
+    found = []
+    for entry in entries:
+        runs = {" ".join(run) for run in (_longest_shared_run(entry["prompt"], text) for text in texts) if len(run) >= 4}
+        found += ["%s: %s" % (entry["id"], run) for run in sorted(runs)]
+    return found
+
+
+def test_held_out_tables_share_no_four_word_run_with_any_case_scenario_or_description():
+    """The prompts of a held-out table were written before the description edit they measure. None shares a run of four or
+    more consecutive words with a prompt of any skill's case table, a harness case, a benchmark scenario or any skill's
+    description: they rehearse no measured prompt, and no description carries their phrases."""
+    assert _shared_runs([{"id": "x", "prompt": "Now run the tests again"}], ["run the tests again, please", "no"]) == \
+        ["x: run the tests again"]
+    assert _shared_runs([{"id": "x", "prompt": "run the tests"}], ["run the tests"]) == []
+    tables = _held_out_tables()
+    assert "qa-database" in [skill for skill, _spec in tables]
+    texts = [prompt for _name, prompt in _case_and_scenario_prompts()]
+    harness = [path for path in sorted(REPO.glob("skills/*/evals/*.json")) if not path.name.startswith("heldout-")]
+    assert len({path.parents[1].name for path in harness}) == 16
+    texts += [json.loads(path.read_text(encoding="utf-8"))["prompt"] for path in harness]
+    texts += [catalog.parse_frontmatter(path.read_text(encoding="utf-8"))["description"]
+              for path in sorted(REPO.glob("skills/*/SKILL.md"))]
+    found = []
+    for skill, spec in tables:
+        found += ["%s %s" % (skill, line) for line in _shared_runs(spec["trigger"] + spec["near_miss"], texts)]
+    assert not found, "\n".join(found)
