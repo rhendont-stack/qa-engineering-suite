@@ -309,3 +309,38 @@ def test_held_out_tables_share_no_four_word_run_with_any_case_scenario_or_descri
     for skill, spec in tables:
         found += ["%s %s" % (skill, line) for line in _shared_runs(spec["trigger"] + spec["near_miss"], texts)]
     assert not found, "\n".join(found)
+
+
+def _database_skill():
+    """``(description, body)`` of the database skill."""
+    text = _text("skills/qa-database/SKILL.md")
+    return catalog.parse_frontmatter(text)["description"], text.split("\n---\n", 1)[1]
+
+
+def test_description_states_what_can_happen_to_the_data():
+    """The database skill's mission is a question about outcomes, not about schemas: its description asks it in the
+    mission's own words, so a request that only names the harm (a duplicate, an orphan) has words to meet."""
+    description, body = _database_skill()
+    harm = "lose, duplicate, orphan or oversell data"
+    assert harm in body.split("## Boundaries", 1)[0] and harm in description
+
+
+def test_description_states_non_atomic_writes_and_indexes():
+    """Two duties the body gives the database skill: an operation that saves only some of its writes, and a lookup with no
+    index."""
+    description, body = _database_skill()
+    assert "`non-atomic-write`" in body and "a missing index" in body
+    use = description.split("Use when", 1)[1]
+    assert "non-atomic writes" in use and "indexes" in use
+
+
+def test_description_states_throwaway_databases_only():
+    """An edit of the database skill's description keeps its safety signal, first, and its other triggers, on one line of
+    at most 300 characters."""
+    description, _body = _database_skill()
+    assert "on throwaway databases only" in description.split("Use when", 1)[0]
+    use = description.split("Use when", 1)[1]
+    for kept in ("run, apply or roll back migrations", "whenever a database URL, DSN or password is named", "constraints",
+                 "races", "N+1", "query plans"):
+        assert kept in use, kept
+    assert len(description) <= 300 and "\n" not in description

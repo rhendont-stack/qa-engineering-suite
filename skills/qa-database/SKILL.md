@@ -1,6 +1,6 @@
 ---
 name: qa-database
-description: Audits schemas, migrations and data-access code on throwaway databases only. Use when asked to run, apply or roll back migrations, whenever a database URL, DSN or password is named, or to check constraints, races, lost updates, overselling, N+1 queries or query plans.
+description: Audits, on throwaway databases only, whether schemas, migrations or code can lose, duplicate, orphan or oversell data. Use when asked to run, apply or roll back migrations, whenever a database URL, DSN or password is named, or about constraints, races, non-atomic writes, N+1, indexes or query plans.
 license: Apache-2.0
 compatibility: Requires python3 3.9+ with its sqlite3. squawk and PostgreSQL run only through the kernel's container runs, by digest; without a container engine they are recorded as blocked. Writes only under .qa/work/database/; installs nothing; never contacts a database it did not create.
 metadata:
