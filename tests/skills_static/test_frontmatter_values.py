@@ -20,6 +20,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 
 from helpers import REPO
 from qa import catalog
@@ -205,11 +206,13 @@ def test_no_description_repeats_a_case_or_scenario_prompt():
 
 
 def _tokens(text):
-    return re.findall(r"\w+", text.casefold())
+    """A text's words, without letter case or accents: a phrase copied without its accents is the same phrase (T12-A)."""
+    plain = "".join(c for c in unicodedata.normalize("NFD", text.casefold()) if not unicodedata.combining(c))
+    return re.findall(r"\w+", plain)
 
 
-def _longest_shared_run(left, right):
-    """The longest run of consecutive words two texts share, as a list of words (the same words as ``_words``)."""
+def _longest_shared_span(left, right):
+    """Where in ``left`` the longest run of consecutive words it shares with ``right`` lies: ``(start, end)`` in ``_tokens``."""
     a, b = _tokens(left), _tokens(right)
     best, end = 0, 0
     lengths = [0] * (len(b) + 1)
@@ -221,7 +224,13 @@ def _longest_shared_run(left, right):
             previous = current
             if lengths[j] > best:
                 best, end = lengths[j], i
-    return a[end - best:end]
+    return end - best, end
+
+
+def _longest_shared_run(left, right):
+    """The longest run of consecutive words two texts share, as a list of words (``_tokens``)."""
+    start, end = _longest_shared_span(left, right)
+    return _tokens(left)[start:end]
 
 
 def test_no_description_shares_a_four_word_run_with_a_boundary_or_scenario_prompt():
@@ -281,12 +290,13 @@ def _held_out_tables():
 
 
 def _shared_runs(entries, texts):
-    """``<id>: <the shared words>`` for every entry whose prompt shares four or more consecutive words with a text. It never
-    says which text, nor quotes more of it, so a failure teaches whoever rewords the prompt nothing about the other cases."""
+    """``<id>: words <first> to <last>`` for every entry whose prompt shares four or more consecutive words with a text: their
+    places in the entry's own prompt, counted from 1. It never says which text, nor quotes a word, so a failure shows whoever
+    rewords the prompt nothing of a measured one (T12-D)."""
     found = []
     for entry in entries:
-        runs = {" ".join(run) for run in (_longest_shared_run(entry["prompt"], text) for text in texts) if len(run) >= 4}
-        found += ["%s: %s" % (entry["id"], run) for run in sorted(runs)]
+        spans = {span for span in (_longest_shared_span(entry["prompt"], text) for text in texts) if span[1] - span[0] >= 4}
+        found += ["%s: words %d to %d" % (entry["id"], start + 1, end) for start, end in sorted(spans)]
     return found
 
 
@@ -295,8 +305,12 @@ def test_held_out_tables_share_no_four_word_run_with_any_case_scenario_or_descri
     more consecutive words with a prompt of any skill's case table, a harness case, a benchmark scenario or any skill's
     description: they rehearse no measured prompt, and no description carries their phrases."""
     assert _shared_runs([{"id": "x", "prompt": "Now run the tests again"}], ["run the tests again, please", "no"]) == \
-        ["x: run the tests again"]
+        ["x: words 2 to 5"]
     assert _shared_runs([{"id": "x", "prompt": "run the tests"}], ["run the tests"]) == []
+    # T12-A: an accent, in either normalization form, and upper case hide no shared run
+    for prompt in ("Revisa la migraci\u00f3n de cr\u00e9ditos hoy", "revisa la migracio\u0301n de cre\u0301ditos hoy", "REVISA LA MIGRACI\u00d3N DE CR\u00c9DITOS HOY"):
+        assert _shared_runs([{"id": "x", "prompt": prompt}], ["la migracion de creditos"]) == ["x: words 2 to 5"]
+        assert _shared_runs([{"id": "x", "prompt": "la migracion de creditos"}], [prompt]) == ["x: words 1 to 4"]
     tables = _held_out_tables()
     assert "qa-database" in [skill for skill, _spec in tables]
     texts = [prompt for _name, prompt in _case_and_scenario_prompts()]
