@@ -130,12 +130,18 @@ _WS_FIXTURE = object()  # qa_cli's default workspace: the ws fixture's root, cre
 
 @pytest.fixture
 def qa_cli(request):
-    """``qa_cli(*args, cwd=None, env=None, workspace=<ws>) -> (exit code, the one JSON object stdout carried)``."""
-    def run(*args, cwd=None, env=None, workspace=_WS_FIXTURE):
+    """``qa_cli(*args, cwd=None, env=None, workspace=<ws>, now=None) -> (exit code, the one JSON object stdout carried)``.
+
+    ``now`` ("2031-01-05T23:59:59.500+00:00") fixes the kernel's clock through ``qa_at.py``, with UTC as the local zone, so a
+    test of something that ends with the local day does not depend on when it runs. Choose a day after today: the ledger
+    never writes a time before its last event's."""
+    def run(*args, cwd=None, env=None, workspace=_WS_FIXTURE, now=None):
         if workspace is _WS_FIXTURE:
             workspace = request.getfixturevalue("ws").root
         target = [] if workspace is None else ["--workspace", workspace]
-        done = subprocess.run([sys.executable, LAUNCHER, *target, *args], cwd=cwd, env=dict(os.environ, **(env or {})),
+        entry = [LAUNCHER] if now is None else [REPO / "tests" / "qa_at.py", now, LAUNCHER]
+        done = subprocess.run([sys.executable, *entry, *target, *args],
+                              cwd=cwd, env=dict(os.environ, **({} if now is None else {"TZ": "UTC0"}), **(env or {})),
                               capture_output=True, timeout=120)
         return done.returncode, json.loads(done.stdout)
     return run

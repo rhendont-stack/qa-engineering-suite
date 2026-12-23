@@ -52,10 +52,11 @@ def test_newer_schema_refuses_writes_and_flags_reads(ws, qa_cli):
     cfg = json.loads(ws.path("config.json").read_text()); cfg["schema_version"] = "2"; ws.path("config.json").write_bytes(workspace.config_bytes(cfg))
     code, out = qa_cli("state", "rebuild"); assert code == 3 and out["error"]["code"] == "schema_too_new"
     code, out = qa_cli("ledger", "show"); assert code == 0 and "schema_newer" in out["limitations"]
+MIDDAY = "2031-01-05T12:00:00+00:00"   # T11-A: a grant with no --expires is refused in the last second of the local day
 # One round trip per command group that the tests above do not reach: exit codes and JSON keys.
 def test_authorize_list_revoke_round_trip(ws, qa_cli):
     code, out = qa_cli("authorize", "--environment", "local", "--activity", "load-test", "--target", "localhost", "--limit", "load-test.max_vus=5",
-                       "--limit", "load-test.max_rps=10", "--limit", "load-test.max_duration_s=60", "--approval", "ok for today")
+                       "--limit", "load-test.max_rps=10", "--limit", "load-test.max_duration_s=60", "--approval", "ok for today", now=MIDDAY)
     assert code == 0 and out["id"] == "AUTH-001" and out["event"].startswith("EVT-")
     assert qa_cli("auth", "list")[1]["authorizations"]["AUTH-001"]["limits"] == {"load-test": {"max_vus": 5, "max_rps": 10, "max_duration_s": 60}}
     assert qa_cli("auth", "revoke", "AUTH-001", "--reason", "done")[0] == 0 and qa_cli("auth", "list")[1]["authorizations"]["AUTH-001"]["revoked_at"]
@@ -196,7 +197,7 @@ def test_limit_needs_an_activity_a_key_and_a_value(ws, qa_cli, limit):  # T18-R4
 def test_limit_value_is_json_when_it_parses_and_text_otherwise(ws, qa_cli):
     code, out = qa_cli("authorize", "--environment", "local", "--activity", "data-egress", "write-tests",
                        "--limit", "data-egress.service=a=b", "--limit", "data-egress.data=logs",
-                       "--limit", 'write-tests.paths=["tests/**"]', "--approval", "ok")
+                       "--limit", 'write-tests.paths=["tests/**"]', "--approval", "ok", now=MIDDAY)
     assert code == 0
     assert qa_cli("auth", "list")[1]["authorizations"][out["id"]]["limits"] == {
         "data-egress": {"service": "a=b", "data": "logs"}, "write-tests": {"paths": ["tests/**"]}}
@@ -281,7 +282,7 @@ def test_stdout_is_one_line_of_canonical_json(ws):  # T18-R6
                          ids=["c-locale", "ascii-stdio", "both"])
 def test_non_ascii_data_prints_whatever_the_locale(ws, qa_cli, env):  # T18-R6
     quote = "¿Apruebas la traducción?"
-    assert qa_cli("authorize", "--environment", "local", "--activity", "db-ephemeral", "--approval", quote)[0] == 0
+    assert qa_cli("authorize", "--environment", "local", "--activity", "db-ephemeral", "--approval", quote, now=MIDDAY)[0] == 0
     code, data = _raw(ws, "auth", "list", env=env)
     assert code == 0 and quote.encode("utf-8") in data
 
@@ -664,15 +665,32 @@ def test_report_check_prints_its_problems_as_objects(ws, qa_cli, tmp_path):  # T
 GRANT = ("authorize", "--environment", "local", "--activity", "db-ephemeral", "--approval", "ok for today")
 
 
-def test_authorize_on_a_drifted_config_records_the_grant_and_says_so(trusted, qa_cli):  # T18-R12
+# T11-A: a grant with no --expires ends with the local day, at 23:59:59. These are its last moment before that and the next
+# day's first; in the second between them such a grant would cover nothing, and is refused.
+AROUND_MIDNIGHT = pytest.mark.parametrize("now", ["2031-01-05T23:59:58.999+00:00", "2031-01-06T00:00:00+00:00"],
+                                          ids=["before-the-day-ends", "after-midnight"])
+
+
+@AROUND_MIDNIGHT
+def test_authorize_on_a_drifted_config_records_the_grant_and_says_so(trusted, qa_cli, now):  # T18-R12
     trusted.path("config.json").write_bytes(trusted.path("config.json").read_bytes() + b" ")
-    code, out = qa_cli(*GRANT)
+    code, out = qa_cli(*GRANT, now=now)
     assert (code, out["limitations"]) == (0, ["config_drift"]) and out["id"] in qa_cli("auth", "list")[1]["authorizations"]
 
 
-def test_authorize_on_an_accepted_config_has_no_limitations(trusted, qa_cli):  # T18-R12
-    code, out = qa_cli(*GRANT)
+@AROUND_MIDNIGHT
+def test_authorize_on_an_accepted_config_has_no_limitations(trusted, qa_cli, now):  # T18-R12
+    code, out = qa_cli(*GRANT, now=now)
     assert code == 0 and "limitations" not in out
+
+
+@pytest.mark.parametrize("now", ["2031-01-05T23:59:59+00:00", "2031-01-05T23:59:59.999+00:00"], ids=["first", "last"])
+def test_authorize_in_the_last_second_of_the_day_is_refused_with_the_way_out(trusted, qa_cli, now):  # T11-A
+    code, out = qa_cli(*GRANT, now=now)
+    assert (code, out["error"]["code"]) == (2, "invalid_expiry")
+    assert "the local day ends at 2031-01-05T23:59:59.000Z" in out["error"]["message"] and "expires" in out["error"]["message"]
+    assert qa_cli("auth", "list")[1]["authorizations"] == {}
+    assert qa_cli(*GRANT, "--expires", "2031-01-06T12:00:00.000Z", now=now)[0] == 0
 
 
 LATER = "2031-01-01T00:00:00.000Z"

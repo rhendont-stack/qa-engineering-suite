@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 import pytest
 
@@ -50,6 +51,55 @@ def test_junit_refuses_doctype_with_declared_latin1(tmp_path):
     p.write_bytes(text.encode("iso-8859-1"))
     with pytest.raises(ingest.ReportInvalid):
         ingest.parse_report("junit", p, 10**6)
+
+
+COBERTURA_DOCTYPE = '<!DOCTYPE coverage SYSTEM "http://cobertura.sourceforge.net/xml/coverage-04.dtd">'
+XML_REFUSALS = {   # format, document, encoding -> the reason the refusal gives
+    "internal_subset_with_an_entity": ("junit", '<!DOCTYPE x [<!ENTITY a "b">]><testsuite/>', "utf-8", "doctype_or_entity"),
+    "doctype_alone": ("junit", '<!DOCTYPE testsuite><testsuite/>', "utf-8", "doctype_or_entity"),
+    "external_dtd": ("junit", '<!DOCTYPE testsuite SYSTEM "x.dtd"><testsuite/>', "utf-8", "doctype_or_entity"),
+    "entity_outside_a_doctype": ("junit", '<!ENTITY a "b"><testsuite/>', "utf-8", "malformed_xml"),
+    "doctype_in_utf16": ("junit", '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x><testsuite/>', "utf-16", "doctype_or_entity"),
+    "doctype_in_declared_latin1": ("junit", '<?xml version="1.0" encoding="iso-8859-1"?><!DOCTYPE x><testsuite/>', "iso-8859-1",
+                                   "doctype_or_entity"),
+    "not_xml": ("junit", "no document", "utf-8", "malformed_xml"),
+    "encoding_nobody_knows": ("junit", '<?xml version="1.0" encoding="x-none"?><testsuite/>', "utf-8", "unsupported_encoding"),
+    "allowed_doctype_with_an_internal_subset": ("cobertura", COBERTURA_DOCTYPE[:-1] + " [<!ELEMENT a ANY>]><coverage/>", "utf-8",
+                                                "doctype_or_entity"),
+    "allowed_doctype_with_an_undeclared_entity": ("cobertura", COBERTURA_DOCTYPE + '<coverage version="&x;"/>', "utf-8",
+                                                  "doctype_or_entity"),
+    "allowed_doctype_in_utf16": ("cobertura", '<?xml version="1.0" encoding="UTF-16"?>' + COBERTURA_DOCTYPE + "<coverage/>", "utf-16",
+                                 "unsupported_encoding"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(XML_REFUSALS))
+def test_xml_refusals_name_their_reason(name):
+    """FND-056 (A5-8): each class is refused by its own rule. A document refused for another reason would leave the rule that
+    should have stopped it untested."""
+    fmt, text, encoding, detail = XML_REFUSALS[name]
+    with pytest.raises(ingest.ReportInvalid) as e:
+        ingest.parse_bytes(fmt, text.encode(encoding))
+    assert e.value.details["detail"] == detail
+
+
+@pytest.mark.parametrize("fmt,doc", [
+    ("ctrf", {"results": {"tests": [{"name": "a", "status": "passed"}]}}),
+    ("k6", {"metrics": {}, "state": {"testRunDurationMs": 1}}),
+    ("sarif", {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "t"}}, "results": []}]}),
+], ids=["ctrf", "k6", "sarif"])
+def test_long_numeric_literal_within_the_size_cap(fmt, doc):
+    """FND-056 (A5-12). Input class: a JSON report far under the size cap that holds one very long integer. The bound is the
+    interpreter's own (``sys.get_int_max_str_digits``), so the literal is refused as unreadable JSON, never a crash, and never
+    read at a cost that grows with the square of its length."""
+    limit = sys.get_int_max_str_digits()                # both pinned interpreters have it, switched on
+    assert 0 < limit <= 10000
+    template = json.dumps(dict(doc, extra="@"))
+    assert ingest.parse_bytes(fmt, template.replace('"@"', "9" * limit).encode()).format == fmt
+    for digits in (limit + 1, 10**6):
+        with pytest.raises(ingest.ReportInvalid) as e:
+            ingest.parse_bytes(fmt, template.replace('"@"', "9" * digits).encode())
+        assert e.value.details["detail"] == "invalid_json"
 
 
 def test_junit_malformed_xml_is_report_invalid(tmp_path):

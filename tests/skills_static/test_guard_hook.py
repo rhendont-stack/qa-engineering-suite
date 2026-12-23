@@ -27,9 +27,15 @@ JOINED = [c for c in CASES if c["expect"] == "deny"]
 
 
 def load_hook():
+    """The hook as a module of this process, whose ``qa`` is the shared kernel ``conftest`` imported: it shows what the hook
+    does with the guard's answer, not which kernel it ships with. The path entry its import adds is taken off again."""
     spec = importlib.util.spec_from_file_location("guard_hook_under_test", str(HOOK))
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    before = list(sys.path)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = before
     return module
 
 
@@ -54,6 +60,28 @@ def run_hook(stdin_text, cwd):
     return r.returncode, r.stdout, r.stderr
 
 
+def grant_or_silence(out):
+    """What a guard ``allow`` may become: no decision, or an ``ask`` for a grant. The hook declares static-analysis, so an
+    allow that rests on the corpus row's declared activity is a grant here. An ``ask`` that could not check is neither."""
+    if out is None:
+        return True
+    verdict, reason = decision(out)
+    return verdict == "ask" and "could not check" not in reason
+
+
+def test_guard_corpus_allow_cases_never_pass_on_could_not_check(hook, ws, monkeypatch):
+    """5a-L78: a hook that could check nothing answers ``ask`` to every command, and must fail every allow row."""
+    allowed = [c for c in CASES if c["expect"] == "allow"]
+    assert allowed
+    assert [c["id"] for c in allowed if not grant_or_silence(hook.decide(payload(c["command"], ws.root)))] == []
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no answer")
+
+    monkeypatch.setattr(hook.guard, "classify", broken)
+    assert [c["id"] for c in allowed if grant_or_silence(hook.decide(payload(c["command"], ws.root)))] == []
+
+
 @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
 def test_hook_denies_and_asks_from_the_guard_corpus(hook, ws, case):
     out = hook.decide(payload(case["command"], ws.root))
@@ -66,8 +94,7 @@ def test_hook_denies_and_asks_from_the_guard_corpus(hook, ws, case):
         for activity in case["adds"]:
             assert activity in reason
     else:
-        # the hook declares static-analysis, so an allow that rests on the declared activity covering a rule is a grant here
-        assert out is None or decision(out)[0] == "ask"
+        assert grant_or_silence(out), out
 
 
 def test_hook_declares_the_least_activity(hook, ws):
@@ -272,10 +299,27 @@ def test_hook_launcher_passthrough_needs_the_kernel_beside_the_launcher(hook, ws
     assert hook.launcher_call("python3 %s run" % shlex.quote(str(launcher.relative_to(ws.root))), ws.root)   # a relative path reads against cwd
 
 
-def test_vendored_kernel_is_the_one_the_hook_imports(hook):
-    assert (PLUGIN / "scripts" / "_kernel" / "MANIFEST.sha256").is_file()
-    assert not (PLUGIN / "scripts" / "qa.py").exists() and not (PLUGIN / "scripts" / "_kernel" / "qa.py").exists()
-    assert str(PLUGIN / "scripts" / "_kernel") in sys.path
+def test_vendored_kernel_is_the_one_the_hook_imports(tmp_path):
+    """5a-L80: in a process of its own, started as the plugin starts it (``-I``), every kernel module the hook loads and the
+    policies it reads come from the ``_kernel/`` beside it, whatever PYTHONPATH and the working directory offer."""
+    kernel = PLUGIN / "scripts" / "_kernel"
+    assert (kernel / "MANIFEST.sha256").is_file()
+    assert not (PLUGIN / "scripts" / "qa.py").exists() and not (kernel / "qa.py").exists()
+    (tmp_path / "qa").mkdir()
+    (tmp_path / "qa" / "__init__.py").write_text("raise RuntimeError('another qa package')\n")
+    code = ("import json, runpy, sys; runpy.run_path(sys.argv[1], run_name='hook'); import qa; "
+            "print(json.dumps([str(qa.resource_dir('policies')), {n: m.__file__ for n, m in sys.modules.items() "
+            "if n.split('.')[0] == 'qa'}]))")
+    r = subprocess.run([sys.executable, "-I", "-c", code, str(HOOK)], capture_output=True, text=True, timeout=60, cwd=str(tmp_path),
+                       env=dict(os.environ, PYTHONPATH=str(tmp_path)))
+    assert r.returncode == 0, r.stderr
+    policies, files = json.loads(r.stdout)
+    assert {"qa", "qa.config", "qa.guard", "qa.integrity", "qa.workspace"} <= set(files)
+    assert [n for n, path in sorted(files.items()) if not os.path.realpath(path).startswith(os.path.realpath(str(kernel)) + os.sep)] == []
+    assert os.path.realpath(policies) == os.path.realpath(str(kernel / "policies"))
+    before = list(sys.path)
+    load_hook()
+    assert sys.path == before
 
 
 def test_hooks_json_has_the_documented_shape():

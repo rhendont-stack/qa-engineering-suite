@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from helpers import CORPUS, REPO, finishes
-from qa import guard, workspace
+from qa import execution, guard, workspace
 from qa.errors import QaError
 
 CASES = json.loads((CORPUS / "guard" / "cases.json").read_text(encoding="utf-8"))
@@ -45,6 +45,15 @@ def test_secret_in_argv_denied(ws):
     for argv in (["tool", "--header=Authorization: token " + tok], ["tool", "--token", "hunter22"], ["tool", "--api-key=hunter22"], ["tool", "--secret", "hunter22"]):
         d = guard.classify(argv, shell=False, ws_root=ws.root, qa_dir=ws.qa_dir, config=workspace.default_config("x"), declared_activity="test-execution-local")
         assert (d.decision, d.required_activities) == ("deny", ("test-execution-local",)), argv
+
+
+def test_guard_corpus_covers_the_overwrite_class():
+    """FND-053 (A5-3). Rule: ``delete-outside-qa``. Input class: an ordinary project file overwritten through a copy or move
+    command, beside the same overwrite through a shell redirect. The rows pin today's verdicts, which differ; the difference
+    is a limitation on record (deviation 30, ``guard.py`` unchanged), not a decision that the first form is harmless."""
+    pinned = {c["id"]: (c["expect"], c["rule_id"]) for c in CASES if c["id"].startswith("overwrite-project-file-")}
+    assert pinned == {"overwrite-project-file-copy": ("allow", None), "overwrite-project-file-move": ("allow", None),
+                      "overwrite-project-file-redirect": ("deny", "delete-outside-qa")}
 
 
 def test_every_rule_has_a_corpus_case():
@@ -408,6 +417,22 @@ def test_writing_into_work_stays_allowed(ws):
 @pytest.mark.parametrize("argv", [["GIT", "push"], ["Rm", "-rf", "/"], ["SUDO", "ls"], ["ENV", "git", "push"]])
 def test_program_names_are_read_as_a_case_insensitive_filesystem_does(ws, argv):
     assert classify(argv, ws).decision == "deny", argv
+
+
+_FOLDS_LESS = pytest.mark.xfail(strict=True, reason="FND-056: the guard lowers a program's name with str.lower(); it neither "
+                                                    "normalizes it nor folds its case in full (guard.py unchanged, R19)")
+
+
+@pytest.mark.parametrize("name,same", [
+    ("MA\u00d1ANA", "ma\u00f1ana"),                                              # one letter, two cases
+    pytest.param("man\u0303ana", "ma\u00f1ana", marks=_FOLDS_LESS),              # one letter, two normalization forms
+    pytest.param("stra\u00dfe", "strasse", marks=_FOLDS_LESS),                   # a letter whose full folding is two
+], ids=["case", "normalization", "full-folding"])
+def test_program_name_folding_with_non_ascii_names(name, same):
+    """FND-056 (A5-6). Rule: ``_program_name`` reads a name "as a case-insensitive filesystem (APFS) would find it", which the
+    kernel's own ``execution._name_key`` models. Input class: two spellings of one name that differ by a non-ASCII letter."""
+    assert execution._name_key(name) == execution._name_key(same) and name != same
+    assert guard._program_name("/opt/tools/" + name) == guard._program_name(same)
 
 
 @pytest.mark.parametrize("option", ["--namespace", "--super-prefix", "--config-env", "--attr-source"])
