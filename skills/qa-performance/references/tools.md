@@ -20,7 +20,7 @@ The kernel compares a k6 report with the grant that covered its run: `vus_max.ma
 
 The skill's scripts run directly, from the project root:
 
-- `python3 <skill-dir>/scripts/k6_script.py --workload .qa/work/performance/<name>.json --max-vus N --max-duration-s S --max-rps R --out .qa/work/performance/<name>.js` writes the k6 script from `assets/k6-template.js` and the workload (`references/workload-model.md`). It refuses users or a rate above the limits, a duration that does not leave 5 seconds of the grant's for the stop, a duration above 272 seconds (the most the leg's `--timeout 300` can finish), any URL, and a workload without thresholds. Pass the limits the user's grant carries, or the ones you will propose to them. It prints the path the run sees, `/work/.qa-input/performance/<name>.js`.
+- `python3 <skill-dir>/scripts/k6_script.py --workload .qa/work/performance/<name>.json --max-vus N --max-duration-s S --max-rps R --out .qa/work/performance/<name>.js` writes the k6 script from `assets/k6-template.js` and the workload (`references/workload-model.md`). It refuses users (a stress workload's peak included) or a rate above the limits, a duration that does not leave 5 seconds of the grant's for the stop, a duration above 272 seconds (the most the leg's `--timeout 300` can finish), any URL, and a workload without thresholds. Pass the limits the user's grant carries, or the ones you will propose to them. It prints the path the run sees, `/work/.qa-input/performance/<name>.js`.
 - `python3 <skill-dir>/scripts/perf_table.py --execution EXE-…` reads one recorded run through the kernel and lists its numbers with their labels (`references/labels.md`): percentiles, error rate, throughput, peak users, the threshold verdicts. A run that is not `passed` or `failed` gives `"measured": false` and no number. A k6 summary attached to the run that the run did not produce is listed under `attested` and gives no number. It writes `.qa/work/performance/perf-<EXE>.json`.
 
 ## The images
@@ -35,12 +35,12 @@ A service in another runtime uses its image from `<skill-dir>/scripts/_kernel/po
 ## k6: load on the project's own service
 
 1. Function: sends HTTP requests from many virtual users (VUs) or at a fixed arrival rate, measures every request (duration and its phases, failures, throughput), and checks thresholds (objectives such as `p(95)<200` on `http_req_duration`) during and after the run. `abortOnFail` stops the run as soon as a threshold is crossed.
-2. Use cases: whether a service holds its latency, error-rate and throughput objectives under a stated load; how latency grows with users or data; a comparison of two runs of one workload.
+2. Use cases: whether a service holds its latency, error-rate and throughput objectives under a stated load; whether they still hold when the users climb past that load (a stress run), and how many were active when they did not; how latency grows with users or data; a comparison of two runs of one workload.
 3. Compatibility: any HTTP service. Scripts are JavaScript; this skill writes them from its template, never by hand. Output: the summary object that `handleSummary` writes as JSON, which the kernel reads as a `k6` report (each threshold is a test, the metrics are kept beside them).
 4. Dependencies: the image above; a service image and the shell text that starts the service (`<serve>`) on `127.0.0.1:8080` in the foreground; the script written by `k6_script.py` and passed with `--input`; a `load-test` grant with the three limits, recorded with the user's words, on `local` for `127.0.0.1`.
 5. Alternatives: Locust (MIT, Python), Gatling (Apache-2.0, JVM), Apache JMeter (Apache-2.0), Vegeta (MIT, fixed rate), wrk (Apache-2.0).
 6. License, costs, restrictions: AGPL-3.0, used unmodified from its image; free. `--no-usage-report` turns its usage report off; the container has no network anyway. The script loads no remote module.
-7. Reason selected: thresholds that are the run's pass or fail, `abortOnFail`, both closed and open workload models, and a summary object the kernel reads as tests with measured metrics.
+7. Reason selected: thresholds that are the run's pass or fail, `abortOnFail`, closed, open and ramping (stress) workload models, and a summary object the kernel reads as tests with measured metrics.
 
 Write the script first (`k6_script.py`, above), then, with the `load-test` grant recorded:
 

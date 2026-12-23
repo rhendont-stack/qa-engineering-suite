@@ -65,7 +65,8 @@ ROWS = (("http_req_duration", ("avg", "med", "p(90)", "p(95)", "p(99)", "max"), 
         ("http_reqs", ("count",), "requests"),
         ("http_reqs", ("rate",), "requests/s"),
         ("iterations", ("count",), "iterations"),
-        ("vus_max", ("max",), "VUs"))
+        ("vus", ("max",), "VUs"),        # the users active at once: what a stress run reached before it ended
+        ("vus_max", ("max",), "VUs"))    # the users k6 set up, which a stress run sets up at its start for its peak
 
 
 class Refused(Exception):
