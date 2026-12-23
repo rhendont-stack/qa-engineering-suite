@@ -34,7 +34,8 @@ Refused (one JSON line with ``"ok": false``, exit 2, nothing written):
   (the kernel's ``init`` makes it).
 
 On success it prints one JSON line: the written path, its sha256, the path the container run sees
-(``/work/.qa-input/performance/<name>.js``), the workload's shape and the limits it was checked against. Standard library only.
+(``/work/.qa-input/performance/<name>.js``), the workload's shape and the limits it was checked against. Standard library and the vendored
+kernel only.
 """
 from __future__ import annotations
 
@@ -44,14 +45,24 @@ import json
 import math
 import os
 import re
-import secrets
 import stat
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-HERE = Path(__file__).resolve().parent
-TEMPLATE = HERE.parent / "assets" / "k6-template.js"
+HERE = os.path.dirname(os.path.realpath(__file__))
+KERNEL = os.path.join(HERE, "_kernel")
+if not os.path.isdir(KERNEL):  # run from the source tree, before the kernel is vendored
+    KERNEL = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "shared", "kernel")
+if not sys.path or sys.path[0] != KERNEL:
+    sys.path.insert(0, KERNEL)  # first: this directory holds qa.py, the launcher, which would shadow the kernel package
+if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
+    del sys.modules["qa"]  # the launcher module, not the package
+
+from qa import workspace  # noqa: E402
+
+TEMPLATE = Path(HERE).parent / "assets" / "k6-template.js"
 WORK = (".qa", "work", "performance")
 MAX_WORKLOAD = 64 * 1024
 STOP_S = 2
@@ -129,20 +140,10 @@ def read_workload(root: Path, text: str) -> bytes:
 
 
 def write_script(root: Path, text: str, data: bytes) -> str:
-    """A fresh temporary file beside the target, then a rename that replaces the name itself; never through a link."""
+    """Through the kernel's atomic write, which replaces the name itself; never through a link."""
     parts = work_parts(text, ".js", "--out")
     no_link_on_the_way(root, parts[:-1], create=True)
-    folder = root.joinpath(*parts[:-1])
-    temporary = folder / (".%s.%s.tmp" % (parts[-1], secrets.token_hex(8)))
-    fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(str(temporary), str(folder / parts[-1]))
-    except BaseException:
-        if os.path.lexists(str(temporary)):
-            os.unlink(str(temporary))
-        raise
+    workspace.write_atomic(root.joinpath(*parts), data)
     return "/".join(parts)
 
 

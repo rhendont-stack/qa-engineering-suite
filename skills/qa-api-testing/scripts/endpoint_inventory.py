@@ -9,8 +9,8 @@ Usage, from the project root:
 ``scan`` reads an OpenAPI 3.x document: JSON (and the JSON-compatible subset of YAML) with the standard library, and the
 block-style YAML subset that paths, methods, responses and security need with a small reader of its own. A line that reader
 cannot read (anchors, aliases, tags, nested flow collections, a key it cannot parse) is listed under ``unreadable`` with
-its line number, never guessed. A contract or a source file over 2 MiB is listed there too, as ``{"file": PATH, "reason":
-"too_large"}``, and not read; so is a source file that cannot be read (``not_read``), and a Python one that does not parse
+its line number, never guessed; so is the first line of a part nested deeper than 64 levels, which is skipped. A contract or a
+source file over 2 MiB is listed there too, as ``{"file": PATH, "reason": "too_large"}``, and not read; so is a source file that cannot be read (``not_read``), and a Python one that does not parse
 (``not_parsed``: its routes are still found by pattern, its handlers' statuses are not). It then scans the code under
 ``--root`` for routes declared in the usual forms (a ``("METHOD", "/path", handler, ...)`` route table on the standard
 library, Flask ``@x.route``, Flask or FastAPI ``@x.get`` and the like, Express ``app.get('/path', ...)``), each cited by file and line
@@ -20,8 +20,10 @@ literals the handler returns (``reply(200, ...)``, ``abort(404)``, ``return body
 Drift compares the two: ``undocumented`` (routed, not in the contract), ``unimplemented`` (in the contract, no route
 found), ``method_mismatch`` (one path, different methods on each side) and ``status_mismatch`` (a status literal the
 handler returns that the operation does not document). Every operation starts ``not_run``: a status comes only from a
-recorded check, through ``mark``. ``mark`` sets ``verified`` only with an execution ID, and ``not_run`` or ``blocked``
-only with a reason.
+recorded check, through ``mark``. ``mark`` sets ``verified`` only with the ID of an execution that ran, and ``not_run`` or
+``blocked`` only with a reason. An execution it is given must be one the workspace's kernel has recorded: it asks the launcher
+(``state show executions``). Where there is no workspace nothing is recorded, so ``mark`` then refuses any ``--execution``, and
+so ``verified``; ``scan``, ``assets`` and a ``mark`` with only a reason need no workspace.
 
 ``assets`` copies the skill's tool configurations (``spectral.yaml``, ``schemathesis-baseline.toml``, ``smoke.hurl``) into
 ``.qa/work/api/``, where ``qa run --input`` takes them from; a file already there is kept, never overwritten.
@@ -40,6 +42,7 @@ import contextlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -63,6 +66,11 @@ SKIP_DIRS = {".git", ".qa", ".claude", "node_modules", "__pycache__", ".venv", "
              "tests", "test", "__tests__", "spec", "fixtures"}
 CODE_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts")
 MAX_BYTES = 2 << 20   # a contract or source file over this is listed as unreadable (too_large), never read
+MAX_INVENTORY = 16 << 20   # ``mark`` reads back what ``scan`` wrote, which cites every route of every source file: over one file's limit
+MAX_DEPTH = 64         # levels of a YAML contract, as qa-release's workflow reader allows
+PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)  # all that ast and json raise on text they cannot read
+LAUNCHER = os.path.join(HERE, "qa.py")
+NEVER_RAN = ("blocked", "not_run")   # a recorded execution with one of these checked nothing
 NOT_RUN_REASON = "no recorded check covers it yet"
 ASSETS = ("spectral.yaml", "schemathesis-baseline.toml", "smoke.hurl")
 
@@ -115,6 +123,7 @@ class BlockYaml:
             if re.search(r"(?::|^-)\s*[|>][-+0-9]*$", body):
                 block_indent = indent
         self.pos = 0
+        self.depth = 0
 
     def bad(self, line: _Line, why: str) -> None:
         self.unreadable.append({"line": line.number, "text": line.text[:120], "why": why})
@@ -136,7 +145,30 @@ class BlockYaml:
     def _dash(text: str) -> bool:
         return text == "-" or text.startswith("- ")
 
-    def mapping(self, indent: int) -> Dict[str, Any]:
+    def mapping(self, indent: int) -> Any:
+        return self.nested(self._mapping, indent, False)
+
+    def sequence(self, indent: int) -> Any:
+        return self.nested(self._sequence, indent, True)
+
+    def nested(self, read: Any, indent: int, dashes: bool) -> Any:
+        """What ``read`` gives one level down; None, with its first line listed and its lines skipped, past ``MAX_DEPTH``."""
+        if self.depth >= MAX_DEPTH:
+            self.bad(self.lines[self.pos], "nested deeper than %d levels" % MAX_DEPTH)
+            self.pos += 1
+            while self.pos < len(self.lines):
+                line = self.lines[self.pos]
+                if line.indent < indent or (line.indent == indent and self._dash(line.text) != dashes):
+                    break
+                self.pos += 1
+            return None
+        self.depth += 1
+        try:
+            return read(indent)
+        finally:
+            self.depth -= 1
+
+    def _mapping(self, indent: int) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
         while self.pos < len(self.lines):
             line = self.lines[self.pos]
@@ -158,7 +190,7 @@ class BlockYaml:
             out[key] = self.value_after(line, indent, value)
         return out
 
-    def sequence(self, indent: int) -> List[Any]:
+    def _sequence(self, indent: int) -> List[Any]:
         out: List[Any] = []
         while self.pos < len(self.lines):
             line = self.lines[self.pos]
@@ -210,7 +242,12 @@ class BlockYaml:
     def scalar_key(text: str) -> str:
         text = text.strip()
         if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
-            return text[1:-1].replace("''", "'") if text[0] == "'" else json.loads(text)
+            if text[0] == "'":
+                return text[1:-1].replace("''", "'")
+            try:
+                return json.loads(text)
+            except ValueError:                          # an escape JSON does not have: the key as written
+                return text[1:-1]
         return text
 
     def scalar(self, text: str, line: _Line) -> Any:
@@ -229,8 +266,8 @@ class BlockYaml:
         if text.startswith("{"):
             try:
                 return json.loads(text)
-            except ValueError:
-                self.bad(line, "a flow mapping that is not JSON")
+            except PARSE_ERRORS:
+                self.bad(line, "a flow mapping that is not JSON, or is nested too deeply")
                 return None
         if len(text) >= 2 and text[0] == text[-1] == '"':
             try:
@@ -244,19 +281,36 @@ class BlockYaml:
         if text in ("null", "~"):
             return None
         if re.fullmatch(r"-?\d+", text):
-            return int(text)
+            try:
+                return int(text)
+            except ValueError:                          # more digits than the interpreter converts
+                return text
         return text
 
 
-def read_contract(path: Path) -> Tuple[Optional[Dict[str, Any]], str, List[Dict[str, Any]]]:
+def read_text(path: Path, limit: int = MAX_BYTES) -> Tuple[Optional[str], str]:
+    """``(text, "")``, or ``(None, reason)`` for a file over ``limit`` (``too_large``), not regular or not readable (``not_read``)."""
+    try:
+        return workspace.read_limited(path, limit, follow=True).decode("utf-8", errors="replace"), ""
+    except workspace.FileTooLarge:
+        return None, "too_large"
+    except OSError:
+        return None, "not_read"
+
+
+def read_contract(path: Path, shown: str = "") -> Tuple[Optional[Dict[str, Any]], str, List[Dict[str, Any]]]:
     """``(document, format, unreadable)``; the document is None when nothing could be read."""
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text, reason = read_text(path)
+    if text is None:
+        return None, "unread", [{"file": shown or str(path), "reason": reason}]
     if text.lstrip().startswith("{"):
         try:
             document = json.loads(text)
         except ValueError as exc:
             line = getattr(exc, "lineno", 1)
             return None, "json", [{"line": line, "text": "", "why": "not valid JSON: %s" % exc}]
+        except RecursionError:
+            return None, "json", [{"line": 1, "text": "", "why": "nested too deeply to read"}]
         return (document if isinstance(document, dict) else None), "json", []
     reader = BlockYaml(text)
     document = reader.parse()
@@ -369,32 +423,20 @@ def _decorated(tree: ast.AST) -> Dict[int, Any]:
     return found
 
 
-def too_large(path: Path) -> bool:
-    try:
-        return path.stat().st_size > MAX_BYTES
-    except OSError:
-        return False
-
-
 def scan_routes(root: Path, unreadable: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     routes: List[Dict[str, Any]] = []
     for path in _code_files(root):
         rel = path.relative_to(root).as_posix()
-        if too_large(path):
+        text, reason = read_text(path)
+        if text is None:
             if unreadable is not None:
-                unreadable.append({"file": rel, "reason": "too_large"})
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            if unreadable is not None:
-                unreadable.append({"file": rel, "reason": "not_read"})
+                unreadable.append({"file": rel, "reason": reason})
             continue
         tree = None
         if path.suffix == ".py":
             try:
                 tree = ast.parse(text)
-            except (SyntaxError, ValueError):
+            except PARSE_ERRORS:
                 tree = None  # its routes are still read by pattern; its handlers' statuses are not, and it is listed
                 if unreadable is not None:
                     unreadable.append({"file": rel, "reason": "not_parsed"})
@@ -437,10 +479,7 @@ def _documents_status(responses: List[str], status: int) -> bool:
 
 
 def build(spec_path: Path, spec_rel: str, root: Path) -> Tuple[Dict[str, Any], bool]:
-    if too_large(spec_path):
-        document, fmt, unreadable = None, "unread", [{"file": spec_rel, "reason": "too_large"}]
-    else:
-        document, fmt, unreadable = read_contract(spec_path)
+    document, fmt, unreadable = read_contract(spec_path, spec_rel)
     documented = documented_operations(document) if document else []
     routes = scan_routes(root, unreadable)
     by_doc = {normal(d["method"], d["path"]): d for d in documented}
@@ -545,6 +584,39 @@ def cmd_scan(args: argparse.Namespace) -> int:
                  "drift": {k: [d.get("operation") or d.get("path") for d in v] for k, v in drift.items()}}, 0 if readable else 1)
 
 
+def execution_problem(execution: str, status: str) -> Optional[str]:
+    """Why ``execution`` cannot be cited for ``status``, or None: the workspace's kernel is asked, through the launcher."""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-B", LAUNCHER, "--role", "verifier", "--skill", "qa-api-testing", "state", "show",
+                               "executions"], capture_output=True, timeout=120)
+        answer = json.loads(done.stdout.decode("utf-8"))
+        if answer.get("ok") is not True:
+            code = answer["error"]["code"]
+            if code == "no_workspace":
+                return "there is no workspace here, so no execution is recorded: %s cannot be cited" % execution
+            return "the kernel did not say which executions are recorded (%s): %s cannot be checked" % (code, execution)
+        record = answer["state"].get(execution)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return "the kernel did not say which executions are recorded (%s): %s cannot be checked" % (type(exc).__name__, execution)
+    if not isinstance(record, dict):
+        return "not a recorded execution: %s" % execution
+    if status == "verified" and record.get("status") in NEVER_RAN:
+        return "%s is recorded as %s: it checked nothing, so it verifies no operation" % (execution, record.get("status"))
+    return None
+
+
+def read_inventory(path: Path) -> Optional[Dict[str, Any]]:
+    """The inventory ``scan`` wrote, or None when it is not one: over ``MAX_INVENTORY``, not JSON, or without its operations."""
+    text, _ = read_text(path, MAX_INVENTORY)
+    try:
+        inventory = json.loads(text or "")
+        operations = inventory["operations"]
+        good = isinstance(operations, list) and all(isinstance(o["operation"], str) and " " in o["operation"] for o in operations)
+    except PARSE_ERRORS + (KeyError, TypeError):
+        return None
+    return inventory if good else None
+
+
 def cmd_mark(args: argparse.Namespace) -> int:
     path = Path(args.inventory)
     if not inside_work(path) or not path.is_file():
@@ -555,7 +627,12 @@ def cmd_mark(args: argparse.Namespace) -> int:
         return emit({"ok": False, "error": "%s needs --reason" % args.status}, 2)
     if args.execution and not EXE.match(args.execution):
         return emit({"ok": False, "error": "not an execution ID: %s" % args.execution}, 2)
-    inventory = json.loads(path.read_text(encoding="utf-8"))
+    problem = execution_problem(args.execution, args.status) if args.execution else None
+    if problem:
+        return emit({"ok": False, "error": problem}, 2)
+    inventory = read_inventory(path)
+    if inventory is None:
+        return emit({"ok": False, "error": "the inventory at %s cannot be read: run scan again" % args.inventory}, 2)
     wanted = {normal(*op.strip().split(" ", 1)) for op in args.operation if " " in op.strip()}
     if len(wanted) != len(args.operation):
         return emit({"ok": False, "error": "each --operation is METHOD /path"}, 2)

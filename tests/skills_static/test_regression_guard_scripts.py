@@ -503,3 +503,12 @@ def test_files_a_scan_cannot_parse_or_read_are_listed_and_not_counted():
     found = f2p.changed_tests(_FakeRepo(), "B", "H", {"tests.test_broken::test_a", "tests.test_broken::test_b"}, left_out)
     assert found == {"tests.test_broken::test_a", "tests.test_broken::test_b"}
     assert left_out == [{"path": "tests/test_broken.py", "why": "not parsed (SyntaxError)"}]
+
+
+def test_a_changed_test_file_nested_too_deeply_to_parse_is_matched_by_file_and_named():
+    """FND-072: the parser gives up on such a file with something other than a SyntaxError; it is still named, never a crash."""
+    class Deep(_FakeRepo):
+        TEXTS = dict(_FakeRepo.TEXTS, **{"tests/test_broken.py": "x = " + "-" * 20000 + "1\n"})
+    left_out = []
+    assert f2p.changed_tests(Deep(), "B", "H", {"tests.test_broken::test_a"}, left_out) == {"tests.test_broken::test_a"}
+    assert [item["path"] for item in left_out] == ["tests/test_broken.py"] and left_out[0]["why"].startswith("not parsed (")

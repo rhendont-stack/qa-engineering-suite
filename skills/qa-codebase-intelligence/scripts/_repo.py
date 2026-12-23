@@ -34,6 +34,7 @@ LANGUAGES = {".py": "python", ".js": "javascript", ".mjs": "javascript", ".cjs":
              ".ts": "typescript", ".tsx": "typescript", ".java": "java", ".kt": "kotlin", ".go": "go", ".rs": "rust",
              ".rb": "ruby", ".php": "php", ".cs": "csharp"}
 MAX_FILE_BYTES = 1 << 20
+PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)  # all that ast and json raise on text they cannot read
 MAX_FILES = 20000
 
 

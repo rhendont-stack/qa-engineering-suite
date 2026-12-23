@@ -52,7 +52,7 @@ def declared_scripts(root: Path, names: List[str]) -> Dict[str, Any]:
             continue
         try:
             doc = json.loads(_repo.read_text(root, rel) or "")
-        except ValueError:
+        except _repo.PARSE_ERRORS:
             continue
         if isinstance(doc, dict):
             deps = {}

@@ -48,7 +48,7 @@ The `cd` stays in effect for the Bash calls that follow. So the first call meant
 The bundled scripts:
 
 - `mutmut_to_report.py`: converts mutmut's results to a mutation-testing-report-schema file. It never runs on its own. It runs inside the kernel's mutation run (step 6), right after `mutmut run`, writing into the run's evidence. That makes the converted file that run's own report: the kernel records it as the run's `mutants` measurement, and `ingest` of it is `structured`. A `mutation_score_min` gate reads the `mutants` measurement of any recorded run (one that passed or failed) at the commit, or a `structured` ingest; it does not check that a mutation tool made it, so the score is worth only what the run that recorded it is worth. Converted anywhere else, the file is `attested` (the kernel cannot tell it from one a person wrote), and no gate ever reads its score.
-- `pit_to_report.py`: the same for PIT, run as its own kernel run (`references/tools.md`).
+- `pit_to_report.py`: the same for PIT, run as its own kernel run (`references/tools.md`). Both write only under `.qa/work/` or `.qa/evidence/`, and refuse output that names a source outside its root.
 - `python3 <skill-dir>/scripts/test_smells.py <test files>`, from the root: assertion-free, tautological, over-mocked, sleep-based, catch-all and snapshot-only tests, each with `path`, `line` and `test`. Leads, not verdicts.
 - `python3 <skill-dir>/scripts/git_read.py status`, from the root: the working tree's changes outside `.qa/`, untracked files included, read through the kernel's neutralised git session (`clean`, and each `entries` path with its status). `python3 <skill-dir>/scripts/git_read.py log --count 1` gives the commit.
 

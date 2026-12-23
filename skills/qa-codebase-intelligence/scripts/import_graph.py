@@ -76,7 +76,7 @@ def first_description(text: str, language: str) -> Optional[str]:
     if language == "python":
         try:
             doc = ast.get_docstring(ast.parse(text))
-        except (SyntaxError, ValueError):
+        except _repo.PARSE_ERRORS:
             doc = None
         line = doc.strip().splitlines()[0] if doc and doc.strip() else None
     else:
@@ -233,7 +233,7 @@ def package_json_hints(root: Path, names: List[str]) -> List[Dict[str, Any]]:
         text = _repo.read_text(root, rel)
         try:
             doc = json.loads(text or "")
-        except ValueError:
+        except _repo.PARSE_ERRORS:
             continue
         if not isinstance(doc, dict):
             continue
@@ -264,7 +264,7 @@ def analyse(root: Path) -> Dict[str, Any]:
             continue
         try:
             parsed = python_module(root, rel, text, known) if language == "python" else regex_module(rel, text, known, language)
-        except (SyntaxError, ValueError) as exc:
+        except _repo.PARSE_ERRORS as exc:
             limitations.append("%s: not parsed (%s)" % (rel, type(exc).__name__))
             continue
         modules.append({"path": rel, "language": language, "imports": parsed["internal"], "external": parsed["external"],

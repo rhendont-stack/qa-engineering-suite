@@ -27,7 +27,8 @@ statistic the report does not hold is left out, never guessed. The threshold ver
 come from the stored summary when it can be read.
 
 Writes ``.qa/work/performance/perf-<EXE>.json`` (never through a link) and prints the same JSON. Exit 0 with a table or with
-``"measured": false``; 2 on a bad argument, an unknown execution, or a kernel answer that cannot be read. Standard library only.
+``"measured": false``; 2 on a bad argument, an unknown execution, or a kernel answer that cannot be read. Standard library and the
+vendored kernel only.
 """
 from __future__ import annotations
 
@@ -36,15 +37,25 @@ import json
 import math
 import os
 import re
-import secrets
 import stat
 import subprocess
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-HERE = Path(__file__).resolve().parent
-LAUNCHER = HERE / "qa.py"
+HERE = os.path.dirname(os.path.realpath(__file__))
+KERNEL = os.path.join(HERE, "_kernel")
+if not os.path.isdir(KERNEL):  # run from the source tree, before the kernel is vendored
+    KERNEL = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "shared", "kernel")
+if not sys.path or sys.path[0] != KERNEL:
+    sys.path.insert(0, KERNEL)  # first: this directory holds qa.py, the launcher, which would shadow the kernel package
+if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
+    del sys.modules["qa"]  # the launcher module, not the package
+
+from qa import workspace  # noqa: E402
+
+LAUNCHER = os.path.join(HERE, "qa.py")
 EXE = re.compile(r"EXE-[0-9A-Z]{26}")
 BELOW_STAGING = ("local", "ci", "ephemeral", "shared-test")
 AT_LEAST_STAGING = ("staging", "production")
@@ -249,16 +260,7 @@ def write_table(root: Path, execution: str, data: bytes) -> str:
             continue
         if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
             raise Refused("%s is a link or not a directory" % "/".join(parts[:position + 1]))
-    temporary = here / (".%s.%s.tmp" % (parts[-1], secrets.token_hex(8)))
-    fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(str(temporary), str(here / parts[-1]))
-    except BaseException:
-        if os.path.lexists(str(temporary)):
-            os.unlink(str(temporary))
-        raise
+    workspace.write_atomic(here / parts[-1], data)
     return "/".join(parts)
 
 

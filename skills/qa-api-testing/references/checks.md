@@ -48,7 +48,7 @@ Run it, then mark the inventory from the result:
 - `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-api-testing run --report junit:{evidence}/junit.xml -- python3 -B -m pytest -p no:cacheprovider .qa/work/api/test_contract.py --junitxml={evidence}/junit.xml`
 - `python3 <skill-dir>/scripts/endpoint_inventory.py mark --operation "POST /items" --operation "GET /items/{id}" --status verified --execution EXE-…`
 
-`verified` means a recorded execution checked the operation, whatever the outcome: a failing check is a verified operation with a finding. An operation no check reached stays `not_run` with the reason; one whose only check could not run is `blocked` with the reason.
+`verified` means a recorded execution checked the operation, whatever the outcome: a failing check is a verified operation with a finding. `mark` asks the kernel: an execution it has not recorded is refused, and so is one recorded as `blocked` or `not_run` for `verified`. An operation no check reached stays `not_run` with the reason; one whose only check could not run is `blocked` with the reason.
 
 The assertion is what the contract says, not what the code does. A test that fails is the result: do not change the expected status to make it pass.
 

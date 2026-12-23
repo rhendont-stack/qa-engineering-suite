@@ -41,7 +41,7 @@ Every kernel call is written out in full, exactly like this, from the project ro
 Never put the path in a shell variable, an alias or a function, and never abbreviate it in a command: permission rules match the literal text. If a call is denied, retry it once, literally; if it is denied again, stop and report the denial as the blocker. Each call prints one JSON object; read `ok`, `id` and `error`.
 
 - Kernel commands: `init`, `req import --json FILE` (a JSON list, all or none), `req add --json FILE` (one), `req list`, `ac add --json FILE` (one criterion), `asm add --json FILE` (one assumption), `finding add --json FILE`, `finding update FND --json FILE` (its `evidence` replaces the old list, so repeat what is there), `state show findings`, `trace link FND-nnn violates REQ-nnn` (or an `AC-` id), `trace matrix`. `req confirm` and `asm decide` exist; you use them only under safety rule 2.
-- Scanner: `python3 <skill-dir>/scripts/weak_words.py <file> [<file> ...]` prints every vague, open-ended, escape-clause, weak-modal or quantifier term in English and Spanish, with line and column. It reads only.
+- Scanner: `python3 <skill-dir>/scripts/weak_words.py <file> [<file> ...]` prints every vague, open-ended, escape-clause, weak-modal or quantifier term in English and Spanish, with line and column. It reads only, and a file of at most 2 MiB (`too_large` otherwise).
 - Input files: write each JSON input with the Write tool under `.qa/work/requirements/` and pass its path. Nowhere else.
 - `references/quality-checklist.md`: the ISO/IEC/IEEE 29148 characteristics and what each defect becomes. `references/nfr-thresholds.md`: measurable shapes for non-functional criteria and the questions that fill them.
 

@@ -6,11 +6,13 @@ PIT mutates bytecode in memory and writes ``mutations.xml`` (``outputFormats`` X
 ``build/reports/pitest/``, with Maven under ``target/pit-reports/``). Each ``<mutation>`` names its status, source file, class,
 method, line, mutator, description and killing test. The converter maps the status through a table fixed from PIT 1.30.2,
 names the file ``<source root>/<package path>/<source file>`` (``--source-root`` such as ``src/main/java``; the source text is
-read from there when it exists) and numbers the mutants in the order PIT wrote them. The XML goes through the kernel's hardened
-reader: a DOCTYPE or an entity is refused. The report is written only once the kernel's own parser accepts it.
+read from there when it exists: a regular file of at most 2 MiB that no link takes out of the source root) and numbers the
+mutants in the order PIT wrote them. The XML goes through the kernel's hardened reader: a DOCTYPE or an entity is refused. The report is written only once the kernel's own parser accepts it.
 
-Prints one JSON object (``ok``, ``out``, ``files``, ``mutants``, ``statuses``, ``score``, ``undetected``). Exit 0 when
-written, 2 when refused (``report_invalid``, ``unknown_status``, ``no_mutation_data``). Reads only; writes only ``--out``.
+Prints one JSON object (``ok``, ``out``, ``files``, ``mutants``, ``statuses``, ``score``, ``undetected``, and
+``sources_not_read`` when a source was there but not read, with why). Exit 0 when written, 2 when refused (``report_invalid``,
+``unknown_status``, ``no_mutation_data``, ``source_outside_root`` for a class or file name that leaves the source root,
+``invalid_out``, ``not_written``). Reads only; writes only ``--out``, a file under ``.qa/work/`` or ``.qa/evidence/``.
 
 PIT's own percentage counts every status it calls detected, NON_VIABLE, MEMORY_ERROR and RUN_ERROR among them; the schema's
 formula leaves those out. On a run without them the two numbers are the same.
@@ -41,12 +43,31 @@ def _text(element, name: str) -> str:
 
 
 def _path(source_root: Optional[str], mutated_class: str, source_file: str) -> str:
+    """The file a mutation names. PIT writes a bare file name and a dotted class: any other shape could name a path outside the
+    source root, so the report is refused."""
     package = mutated_class.split("$", 1)[0].rpartition(".")[0]
+    if source_file in (".", "..") or (package and "" in package.split(".")) or any(c in name for name in (source_file, package) for c in "/\\\0"):
+        raise _mutation.Refusal("source_outside_root", "a mutation names a source that is not a file of its package",
+                                source=source_file[:200], mutated_class=mutated_class[:200])
     parts = ([source_root.strip("/")] if source_root else []) + ([package.replace(".", "/")] if package else []) + [source_file]
     return str(PurePosixPath(*parts))
 
 
-def convert(data: bytes, source_root: Optional[str]) -> Dict[str, Dict[str, Any]]:
+def _source(path: str, source_root: Optional[str], not_read: List[Dict[str, str]]) -> str:
+    """The source's text, or an empty one: no root was given, the file is not there, or it is not read (named in ``not_read``)."""
+    if not source_root or not os.path.lexists(path):
+        return ""
+    if _mutation.leaves(Path(source_root.strip("/")), Path(path)):
+        not_read.append({"file": path, "why": "a link leads out of the source root"})
+        return ""
+    try:
+        return _mutation.read_file(Path(path), _mutation.MAX_SOURCE).decode("utf-8", "replace")
+    except OSError as exc:
+        not_read.append({"file": path, "why": exc.strerror or str(exc)})
+        return ""
+
+
+def convert(data: bytes, source_root: Optional[str], not_read: List[Dict[str, str]]) -> Dict[str, Dict[str, Any]]:
     root = _mutation.parse_xml(data)
     if root.tag != "mutations":
         raise _mutation.Refusal("report_invalid", "not a PIT mutations report", root=str(root.tag)[:40])
@@ -64,9 +85,7 @@ def convert(data: bytes, source_root: Optional[str]) -> Dict[str, Dict[str, Any]
         line = int(line_text)
         path = _path(source_root, mutated_class, source_file)
         if path not in files:
-            text = ""
-            if source_root and Path(path).is_file():
-                text = Path(path).read_text(encoding="utf-8", errors="replace")
+            text = _source(path, source_root, not_read)
             files[path] = {"language": "java" if source_file.endswith(".java") else "kotlin" if source_file.endswith(".kt") else "jvm",
                            "source": text, "mutants": []}
             sources[path] = text.splitlines()
@@ -86,14 +105,15 @@ def convert(data: bytes, source_root: Optional[str]) -> Dict[str, Dict[str, Any]
 def run(argv: Optional[List[str]]) -> Dict[str, Any]:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--xml", required=True, help="PIT's mutations.xml")
-    parser.add_argument("--out", required=True, help="the report file to write")
+    parser.add_argument("--out", required=True, help="the report file to write, under .qa/work/ or .qa/evidence/")
     parser.add_argument("--source-root", help="where the sources live, relative to the current directory (e.g. src/main/java)")
     args = parser.parse_args(argv)
     try:
-        data = Path(args.xml).read_bytes()
-    except OSError:
-        raise _mutation.Refusal("no_mutation_data", "the XML file cannot be read", xml=args.xml)
-    return _mutation.finish(convert(data, args.source_root), Path(args.out), "pit")
+        data = _mutation.read_file(Path(args.xml), _mutation.MAX_TOOL_FILE)
+    except OSError as exc:
+        raise _mutation.Refusal("no_mutation_data", "the XML file cannot be read: %s" % (exc.strerror or exc), xml=args.xml)
+    not_read: List[Dict[str, str]] = []
+    return _mutation.finish(convert(data, args.source_root, not_read), args.out, "pit", not_read)
 
 
 if __name__ == "__main__":

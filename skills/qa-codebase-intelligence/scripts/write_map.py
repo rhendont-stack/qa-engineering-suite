@@ -11,9 +11,11 @@ hotspots, tests), each already carrying its evidence, plus ``_todo`` and ``_sign
 decide; keys starting with ``_`` are dropped by ``write``. ``write`` starts from that draft (or from ``--draft``, a JSON file
 or ``-`` for stdin), applies the authoring flags, adds the commit, the dirty flag,
 the tree fingerprint and the time, checks the result against ``codebase-map.schema.json``, checks that every path it cites
-exists and every execution it cites is in the ledger, and only then writes the map. When a fresh map exists it refuses
+exists and every execution it cites is one the workspace's kernel has recorded (asked through the launcher; where there is no
+workspace nothing is recorded, so a map that cites one is refused), and only then writes the map. When a fresh map exists it refuses
 (exit 3) unless ``--force`` is given, which is for a rebuild the user asked for. Every write appends a line to
-``.qa/map/writes.jsonl``. ``validate`` checks any map file against the schema.
+``.qa/map/writes.jsonl``. ``validate`` checks any map file against the schema. A draft or a
+map is read as a regular file of at most 16 MiB.
 
 The authoring flags need no JSON on the command line (a shell or its safety checks may refuse braces and quotes). Each takes one
 quoted string whose fields are separated by ``|``; a path may end in ``:LINES`` (``src/a.py:10-20``). ``--summary TEXT`` with
@@ -30,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path
@@ -48,7 +51,7 @@ import inventory_tests  # noqa: E402
 # The sibling scripts put this directory first on the path, and its qa.py (the launcher) would shadow the kernel package: so the
 # kernel goes in front only after they are imported.
 sys.path.insert(0, KERNEL)
-from qa import ids, schema  # noqa: E402
+from qa import ids, schema, workspace  # noqa: E402
 
 SCHEMA = "codebase-map.schema.json"
 MAP_DIR = os.path.join(".qa", "map")
@@ -58,6 +61,8 @@ WRITES = "writes.jsonl"
 MANIFEST_LANGUAGES = {"package.json": ("javascript", "typescript"), "pyproject.toml": ("python",), "requirements.txt": ("python",),
                       "pytest.ini": ("python",), "build.gradle": ("java", "kotlin"), "build.gradle.kts": ("java", "kotlin"),
                       "pom.xml": ("java", "kotlin"), "go.mod": ("go",), "Cargo.toml": ("rust",)}
+MAX_MAP_BYTES = 16 << 20  # over a source file's limit: a map holds an entry for every module, of up to 20,000 files (_repo.MAX_FILES)
+LAUNCHER = os.path.join(HERE, "qa.py")
 EXIT_FAILED = 2
 EXIT_REFUSED = 3
 
@@ -77,8 +82,12 @@ def map_path(root: Path) -> Path:
 
 
 def load_map(root: Path) -> Optional[Dict[str, Any]]:
+    """The saved map, None when there is none, or an empty object for one over the limit, not a regular file or nested too
+    deeply: it is there, and no reader can use it."""
     try:
-        doc = json.loads(map_path(root).read_text(encoding="utf-8"))
+        doc = json.loads(workspace.read_limited(map_path(root), MAX_MAP_BYTES).decode("utf-8"))
+    except (workspace.FileRefused, RecursionError):
+        return {}
     except (OSError, ValueError):
         return None
     return doc if isinstance(doc, dict) else None
@@ -200,15 +209,21 @@ def _exes(node: Any) -> List[str]:
     return found
 
 
-def recorded(root: Path, exe: str) -> bool:
-    ledger = Path(root) / ".qa" / "ledger"
+def recorded_executions(root: Path) -> Optional[Dict[str, Any]]:
+    """The executions the workspace's kernel has recorded, asked through the launcher; None where there is no workspace."""
     try:
-        for entry in ledger.iterdir():
-            if entry.suffix == ".jsonl" and exe in entry.read_text(encoding="utf-8", errors="replace"):
-                return True
-    except OSError:
-        pass
-    return False
+        done = subprocess.run([sys.executable, "-I", "-B", LAUNCHER, "--role", "auditor", "--skill", "qa-codebase-intelligence",
+                               "state", "show", "executions"], cwd=str(root), capture_output=True, timeout=120)
+        answer = json.loads(done.stdout.decode("utf-8"))
+        if answer.get("ok") is True and isinstance(answer.get("state"), dict):
+            return answer["state"]
+        code = answer["error"]["code"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        code = type(exc).__name__
+    if code == "no_workspace":
+        return None
+    raise MapError("state_unavailable", "the kernel did not say which executions are recorded (%s), so the ones the map cites "
+                   "cannot be checked" % code)
 
 
 def finish(root: Path, source: Dict[str, Any]) -> Dict[str, Any]:
@@ -224,9 +239,12 @@ def finish(root: Path, source: Dict[str, Any]) -> Dict[str, Any]:
     missing = sorted({p for p in _paths(doc) if p not in existing})
     if missing:
         raise MapError("path_not_found", "the map cites paths that are not files of the repository", paths=missing[:10])
-    unknown = sorted({e for e in _exes(doc) if not recorded(root, e)})
+    cited = sorted(set(_exes(doc)))
+    known = recorded_executions(root) if cited else {}
+    unknown = [e for e in cited if e not in (known or {})]
     if unknown:
-        raise MapError("execution_not_recorded", "the map cites executions that are not in the ledger", executions=unknown[:10])
+        raise MapError("execution_not_recorded", "the map cites executions the kernel has not recorded"
+                       + (": there is no workspace here" if known is None else ""), executions=unknown[:10])
     return doc
 
 
@@ -280,12 +298,6 @@ def _guard(root: Path) -> Path:
         if os.path.islink(str(here / name)):
             raise MapError("unsafe_path", "%s/%s is a symbolic link: refusing to write through it" % (MAP_DIR.replace(os.sep, "/"), name))
     return here
-
-
-def _atomic(path: Path, data: str) -> None:
-    tmp = path.parent / (".%s.%s.tmp" % (path.name, os.urandom(4).hex()))
-    tmp.write_text(data, encoding="utf-8")
-    os.replace(str(tmp), str(path))
 
 
 def check_links(root: Path) -> None:
@@ -369,8 +381,8 @@ def write(root: Path, source: Dict[str, Any], force: bool = False) -> Dict[str, 
     body = json.dumps(doc, sort_keys=True, indent=2) + "\n"
     markdown = render(doc) + "\n"  # before anything is written: a failure here must leave no half a map
     _guard(root)
-    _atomic(map_path(root), body)
-    _atomic(map_path(root).with_name(MAP_MD), markdown)
+    workspace.write_atomic(map_path(root), body.encode("utf-8"))
+    workspace.write_atomic(map_path(root).with_name(MAP_MD), markdown.encode("utf-8"))
     line = json.dumps({"commit": doc["commit"], "tree": doc["tree"], "generated_at": doc["generated_at"], "forced": bool(force),
                        "sha256": "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()}, sort_keys=True)
     fd = os.open(str(map_path(root).with_name(WRITES)), os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o666)
@@ -383,8 +395,19 @@ def write(root: Path, source: Dict[str, Any], force: bool = False) -> Dict[str, 
 
 def read_draft(source: str) -> Dict[str, Any]:
     try:
-        text = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
-        doc = json.loads(text)
+        if source == "-":
+            data = sys.stdin.buffer.read(MAX_MAP_BYTES + 1)
+            if len(data) > MAX_MAP_BYTES:
+                raise MapError("bad_draft", "the draft is over 16 MiB")
+        else:
+            data = workspace.read_limited(Path(source), MAX_MAP_BYTES, follow=True)
+        doc = json.loads(data.decode("utf-8"))
+    except workspace.FileTooLarge:
+        raise MapError("bad_draft", "the draft is over 16 MiB") from None
+    except workspace.FileRefused:
+        raise MapError("bad_draft", "the draft is not a regular file") from None
+    except RecursionError:
+        raise MapError("bad_draft", "the draft is nested too deeply to read") from None
     except (OSError, ValueError) as exc:
         raise MapError("bad_draft", "the draft is not readable JSON: %s" % exc)
     if not isinstance(doc, dict):

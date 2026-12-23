@@ -11,7 +11,9 @@ out. The report is written only once the kernel's own parser accepts it.
 
 Prints one JSON object: ``ok``, ``out``, ``files``, ``mutants``, ``statuses`` (schema statuses), ``score`` (the schema's
 formula over them) and ``undetected`` (each Survived and NoCoverage mutant with its line and change). Exit 0 when written,
-2 when refused (``no_mutation_data``, ``unplaced_mutant``, ``report_invalid``). Reads only; writes only ``--out``.
+2 when refused (``no_mutation_data``, ``unplaced_mutant``, ``report_invalid``, ``source_outside_root`` for an original or a
+mutated copy that a link takes out of its directory, ``invalid_out``, ``not_written``). An original over 2 MiB, or a generated
+file over 50 MiB, is refused. Reads only; writes only ``--out``, a file under ``.qa/work/`` or ``.qa/evidence/``.
 
 The status table is fixed from mutmut 3.8.1 (``mutmut/stats.py``), checked against the corpus capture of that version.
 """
@@ -115,6 +117,13 @@ def _place(mutant: str, mutated: List[str], generated_functions: Dict[str, ast.A
             "before": old.strip(), "after": new.strip()}
 
 
+def _text(root: Path, relative: str, limit: int) -> str:
+    """The text of ``relative`` under ``root``; refused when a link takes it outside."""
+    if _mutation.leaves(root, root / relative):
+        raise _mutation.Refusal("source_outside_root", "a source mutmut names lies outside its directory", file=relative)
+    return _mutation.read_file(root / relative, limit).decode("utf-8")
+
+
 def convert(root: Path, mutants_dir: Path) -> Dict[str, Dict[str, Any]]:
     if not mutants_dir.is_dir():
         raise _mutation.Refusal("no_mutation_data", "no mutants directory: run mutmut first", mutants=str(mutants_dir))
@@ -123,18 +132,19 @@ def convert(root: Path, mutants_dir: Path) -> Dict[str, Dict[str, Any]]:
         relative = PurePosixPath(meta_path.relative_to(mutants_dir).as_posix())
         source_rel = str(relative)[:-len(".meta")]
         try:
-            codes = json.loads(meta_path.read_text(encoding="utf-8")).get("exit_code_by_key", {})
-        except (OSError, ValueError, AttributeError):
+            codes = json.loads(_text(mutants_dir, str(relative), _mutation.MAX_TOOL_FILE)).get("exit_code_by_key", {})
+        except (OSError, ValueError, AttributeError, RecursionError):
             raise _mutation.Refusal("no_mutation_data", "a mutmut meta file is not readable JSON", file=str(meta_path))
         if not isinstance(codes, dict) or not codes:
             continue
         try:
-            original_text = (root / source_rel).read_text(encoding="utf-8")
-            mutated_lines = (mutants_dir / source_rel).read_text(encoding="utf-8").splitlines()
+            original_text = _text(root, source_rel, _mutation.MAX_SOURCE)
+            mutated_lines = _text(mutants_dir, source_rel, _mutation.MAX_TOOL_FILE).splitlines()
             original = ast.parse(original_text)
             generated = _functions(ast.parse("\n".join(mutated_lines)))
-        except (OSError, SyntaxError, ValueError) as exc:
-            raise _mutation.Refusal("unplaced_mutant", "the original or the mutated source cannot be read: %s" % type(exc).__name__,
+        except (OSError,) + _mutation.PARSE_ERRORS as exc:
+            why = str(exc) if type(exc) is OSError else type(exc).__name__  # a plain OSError is read_file's own reason
+            raise _mutation.Refusal("unplaced_mutant", "the original or the mutated source cannot be read: %s" % why,
                                     file=source_rel)
         mutants = []
         for name in sorted(codes, key=_natural):
@@ -159,11 +169,11 @@ def run(argv: Optional[List[str]]) -> Dict[str, Any]:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", required=True, help="the directory mutmut ran in")
     parser.add_argument("--mutants", help="mutmut's mutants directory (default: ROOT/mutants)")
-    parser.add_argument("--out", required=True, help="the report file to write")
+    parser.add_argument("--out", required=True, help="the report file to write, under .qa/work/ or .qa/evidence/")
     args = parser.parse_args(argv)
     root = Path(args.root)
     files = convert(root, Path(args.mutants) if args.mutants else root / "mutants")
-    return _mutation.finish(files, Path(args.out), "mutmut")
+    return _mutation.finish(files, args.out, "mutmut")
 
 
 if __name__ == "__main__":

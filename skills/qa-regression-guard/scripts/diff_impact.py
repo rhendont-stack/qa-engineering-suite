@@ -61,7 +61,7 @@ def python_index(paths: Iterable[str]) -> Dict[str, str]:
 
 def python_imports(text: str, path: str, index: Dict[str, str]) -> Set[str]:
     """The files of this repository that ``text`` (the Python file at ``path``) imports, packages' ``__init__`` included. Raises
-    SyntaxError or ValueError when the file does not parse: the caller lists it as not scanned."""
+    one of ``_change.PARSE_ERRORS`` when the file does not parse: the caller lists it as not scanned."""
     tree = ast.parse(text)
     here = python_module(path) or ""
     package = here.split(".") if path.endswith("__init__.py") else here.split(".")[:-1]
@@ -159,7 +159,7 @@ def build_graph(repo: "_change.Repo", head: str) -> Tuple[Dict[str, Set[str]], L
         if path.endswith(".py"):
             try:
                 graph[path] = python_imports(texts[path], path, index)
-            except (SyntaxError, ValueError) as exc:
+            except _change.PARSE_ERRORS as exc:
                 not_scanned.append({"path": path, "why": "not parsed (%s)" % type(exc).__name__})
         else:
             graph[path] = js_imports(texts[path], path, known)

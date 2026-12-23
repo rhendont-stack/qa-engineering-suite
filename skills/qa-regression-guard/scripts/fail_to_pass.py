@@ -180,7 +180,7 @@ def changed_tests(repo: "_change.Repo", base: str, fix: str, known: Set[str],
             try:
                 ranges = test_function_ranges(texts[path]) if path in texts else None
                 why = "not read (binary, too large or absent)"
-            except (SyntaxError, ValueError) as exc:
+            except _change.PARSE_ERRORS as exc:
                 why = "not parsed (%s)" % type(exc).__name__
             if ranges is None and left_out is not None:
                 left_out.append({"path": path, "why": why})

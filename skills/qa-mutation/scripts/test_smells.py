@@ -20,7 +20,7 @@ Languages: Python (``test_*.py``, ``*_test.py``; read with ``ast``), JavaScript 
 ``.git``, ``.qa``, ``.claude``, ``mutants``, ``node_modules``, ``build``, ``target`` and virtual environments are skipped.
 
 Prints one JSON object: ``files_scanned`` (the files read and parsed), ``not_scanned`` (``path``, ``why``: each test file
-that could not be read or parsed, left out of the count), ``tests``, ``smells`` (``rule``, ``path``, ``line``, ``test``, ``language``,
+that is over 1 MiB, not a regular file, or could not be read or parsed, left out of the count), ``tests``, ``smells`` (``rule``, ``path``, ``line``, ``test``, ``language``,
 ``evidence``) sorted by path and line, ``by_rule``. A hit is a lead for review, never a verdict: read the test before
 recording it. Reads only; standard library only; deterministic. Exit 0, or 2 on a path that does not exist.
 """
@@ -30,6 +30,7 @@ import ast
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -41,6 +42,7 @@ JS_TEST = re.compile(r"^.*\.(?:test|spec)\.[cm]?[jt]sx?$")
 JVM_TEST = re.compile(r"^.*(?:Test|Tests|IT)\.(?:java|kt)$")
 RULES = ("assertion-free", "tautological", "over-mocked", "sleep-based", "catch-all", "snapshot-only")
 MOCK_LIMIT = 4
+MAX_BYTES = 1 << 20  # one source file: the limit of qa-codebase-intelligence's and qa-regression-guard's readers
 
 Hit = Dict[str, Any]
 
@@ -179,7 +181,8 @@ def _swallowing_handler(fn: ast.AST) -> Optional[ast.ExceptHandler]:
 
 
 def scan_python(path: str, text: str) -> Tuple[int, List[Hit]]:
-    """Raises SyntaxError or ValueError when the file does not parse: the caller lists it as not scanned."""
+    """Raises SyntaxError or ValueError, or RecursionError or MemoryError when it nests too deeply, when the file does not parse:
+    the caller lists it as not scanned."""
     tree = ast.parse(text)
     lines = text.splitlines()
     hits: List[Hit] = []
@@ -380,6 +383,18 @@ def test_files(paths: Iterable[str]) -> List[Tuple[str, str]]:
     return sorted(found)
 
 
+def read_text(path: str) -> str:
+    """The file's text, or an ``OSError``: a regular file of at most ``MAX_BYTES``, opened without waiting on a special file."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError("not a regular file")
+        data = handle.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise OSError("over 1 MiB")
+    return data.decode("utf-8", "replace")
+
+
 def scan(paths: Iterable[str]) -> Dict[str, Any]:
     hits: List[Hit] = []
     tests = 0
@@ -387,13 +402,13 @@ def scan(paths: Iterable[str]) -> Dict[str, Any]:
     not_scanned: List[Dict[str, str]] = []  # named with why, never counted: a file not read is not free of smells
     for path, language in test_files(paths):
         try:
-            text = Path(path).read_text(encoding="utf-8", errors="replace")
+            text = read_text(path)
         except OSError as exc:
-            not_scanned.append({"path": path, "why": "not read (%s)" % type(exc).__name__})
+            not_scanned.append({"path": path, "why": "not read (%s)" % (exc if exc.errno is None else type(exc).__name__)})
             continue
         try:
             count, found = {"python": scan_python, "javascript": scan_js, "java": scan_jvm}[language](path, text)
-        except (SyntaxError, ValueError) as exc:
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
             not_scanned.append({"path": path, "why": "not parsed (%s)" % type(exc).__name__})
             continue
         scanned += 1

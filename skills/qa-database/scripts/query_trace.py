@@ -86,12 +86,15 @@ def write_report(path: Path, data: bytes, root: Path) -> None:
 
 
 def write_new(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` through a fresh temporary file that is never a link, then move it into place."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.parent / (".%s.%s.tmp" % (path.name, secrets.token_hex(8)))
     fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
+        if path.is_symlink():
+            raise Refused("%s became a symlink" % path.name)
         os.replace(str(temp), str(path))
     finally:
         if temp.exists() and not temp.is_symlink():
