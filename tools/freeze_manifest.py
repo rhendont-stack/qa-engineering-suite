@@ -8,12 +8,13 @@ file under ``benchmark/graders/``, ``benchmark/harness/``, ``benchmark/scenarios
 files ``benchmark/targets.json``, ``tools/run_skill_eval.py``, ``tools/run_plugin_eval.py`` and ``tools/build_evals.py``: the
 modules that grade and run a benchmark, and every file those modules load from ``benchmark/`` or ``tools/``. It holds as well every file under
 ``fixtures/`` (the scenario projects) and ``shared/policies/severity-rubric.json`` (the rubric the audit grader scores severity with): both decide a
-measured number. The rest of ``shared/`` stays out. ``plugin_evals`` is one digest
-over every file under ``skills/*/evals/plugin/`` (case prompts, graders and prompt tables), each covered by its path and its
-bytes. The kernel (the rest of ``shared/``, and ``skills/*/scripts``) is the product under test and is not listed. Paths are POSIX,
-relative to the repository and sorted. Interpreter caches (``__pycache__``, ``*.pyc``), ``.DS_Store`` and the ``results/``
-folder of a local evaluation run (never part of the cases) are not covered. A link or any other file that is not a regular
-file among the covered paths is refused, by name, and so are a link among the directories above a covered path (6a-P7) and a
+measured number. The rest of ``shared/`` stays out. Every held-out prompt table, ``skills/*/evals/heldout-*.json``, is
+listed too (R57): ``run_plugin_eval.py --held-out`` measures with one. ``plugin_evals`` is one digest over every file under
+``skills/*/evals/plugin/`` (case prompts, graders and prompt tables), each covered by its path and its bytes. The kernel (the
+rest of ``shared/``, and ``skills/*/scripts``) is the product under test and is not listed, and neither is any other file under
+``skills/``. Paths are POSIX, relative to the repository and sorted. Interpreter caches (``__pycache__``, ``*.pyc``),
+``.DS_Store`` and the ``results/`` folder of a local evaluation run (never part of the cases) are not covered. A link or any
+other file that is not a regular file among the covered paths is refused, by name, and so are a link among the directories above a covered path (6a-P7) and a
 file name that is not UTF-8 (6a-L175).
 
 ``--write PATH`` writes the manifest of the repository. When PATH already holds a well-formed manifest, its ``rounds`` list is kept
@@ -28,6 +29,7 @@ them, or a name that is not UTF-8).
 """
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -51,6 +53,7 @@ FROZEN: Tuple[str, ...] = (
 )
 PLUGIN_EVALS_GLOB = "skills/*/evals/plugin"
 PLUGIN_EVALS_LABEL = "skills/*/evals/plugin"
+HELD_OUT_NAMES = "heldout-*.json"      # a held-out prompt table, directly under a skill's ``evals/`` (R57)
 MAX_ROUNDS = 2
 ROUND_KEYS = {"round", "files", "rule", "location", "input_class", "regraded"}
 MANIFEST_KEYS = ("files", "plugin_evals", "rounds")
@@ -128,27 +131,55 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _skill_names(repo: Path) -> List[str]:
+    """The names directly under skills/, sorted; empty when there is no such folder."""
+    skills = repo / "skills"
+    _parents(repo, "skills/x")
+    if not skills.is_dir():
+        return []
+    names = sorted(os.listdir(str(skills)))
+    for name in names:
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError:
+            raise Refused("skills holds a file name that is not UTF-8") from None
+    return names
+
+
+def held_out_files(repo: Path) -> List[str]:
+    """Every held-out prompt table, skills/*/evals/heldout-*.json (R57), sorted. The other files of ``evals/`` are not covered."""
+    paths: List[str] = []
+    for skill in _skill_names(repo):
+        folder = "skills/%s/evals" % skill
+        _parents(repo, folder + "/x")
+        if not (repo / folder).is_dir():
+            continue
+        for name in sorted(os.listdir(str(repo / folder))):
+            if not fnmatch.fnmatchcase(name, HELD_OUT_NAMES):
+                continue
+            try:
+                name.encode("utf-8")
+            except UnicodeEncodeError:
+                raise Refused("%s holds a file name that is not UTF-8" % folder) from None
+            paths += _walk(repo, folder + "/" + name)
+    return sorted(set(paths))
+
+
 def frozen_files(repo: Path) -> List[str]:
-    """Every frozen file, sorted. A frozen path that does not exist is not listed (``--check`` then reports it as missing)."""
+    """Every frozen file, the held-out prompt tables included, sorted. A frozen path that does not exist is not listed (``--check``
+    then reports it as missing)."""
     paths: List[str] = []
     for rel in FROZEN:
         _parents(repo, rel)
         paths += _walk(repo, rel)
+    paths += held_out_files(repo)
     return sorted(set(paths))
 
 
 def plugin_eval_files(repo: Path) -> List[str]:
     """Every file under skills/*/evals/plugin/ (the ``results/`` folder of a local run left out), sorted."""
-    skills = repo / "skills"
-    _parents(repo, "skills/x")
-    if not skills.is_dir():
-        return []
     paths: List[str] = []
-    for name in sorted(os.listdir(str(skills))):
-        try:
-            name.encode("utf-8")
-        except UnicodeEncodeError:
-            raise Refused("skills holds a file name that is not UTF-8") from None
+    for name in _skill_names(repo):
         _parents(repo, "skills/%s/evals/plugin" % name)
         paths += _walk(repo, "skills/%s/evals/plugin" % name, skip_results=True)
     return sorted(set(paths))

@@ -16,7 +16,7 @@ TOOL = REPO / "tools" / "freeze_manifest.py"
 FILES = ("benchmark/graders/grade_run.py", "benchmark/harness/judge.py", "benchmark/scenarios/f1-audit.json",
          "benchmark/answer-keys/rest-api.json", "benchmark/targets.json", "shared/policies/severity-rubric.json",
          "fixtures/rest-api/app.py", "tools/run_skill_eval.py", "tools/run_plugin_eval.py", "tools/build_evals.py",
-         "skills/qa-a/evals/plugin/prompts.json")
+         "skills/qa-a/evals/heldout-r1.json", "skills/qa-a/evals/plugin/prompts.json")
 
 
 def run_tool(root, *args):
@@ -54,8 +54,9 @@ def test_freeze_manifest_refuses_a_link_among_parent_directories(tree, tmp_path,
 def test_freeze_manifest_refuses_a_name_that_is_not_utf8(tree):
     """6a-L175. Rule: every file name was taken as text. Location: ``freeze_manifest._walk``. Input class: a file name among
     the covered paths that is not valid UTF-8. It is a refusal (exit 3) that names its folder, never a traceback."""
-    for folder in ("benchmark/graders", "skills/qa-a/evals/plugin"):
-        bad = os.path.join(os.fsencode(str(tree / folder)), b"name-\xff.md")
+    for folder, name in (("benchmark/graders", b"name-\xff.md"), ("skills/qa-a/evals/plugin", b"name-\xff.md"),
+                         ("skills/qa-a/evals", b"heldout-\xff.json")):
+        bad = os.path.join(os.fsencode(str(tree / folder)), name)
         try:
             with open(bad, "wb") as handle:
                 handle.write(b"x\n")
