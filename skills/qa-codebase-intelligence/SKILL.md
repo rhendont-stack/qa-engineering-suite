@@ -32,7 +32,7 @@ Produce a map of the repository that other people and other QA skills can rely o
 
 ## Tools
 
-`<skill-dir>` is the directory that holds this SKILL.md; the host shows it as the skill's base directory when the skill loads. Write it as that absolute path in every call below and in every command you give the user. Write that path in full in each call, never through a shell variable: the host's permission rules recognise the launcher only by its written path.
+`<skill-dir>` is the directory that holds this SKILL.md; the host shows it as the skill's base directory when the skill loads. Write it as that absolute path in every call below and in every command you give the user. Write that path in full in each call, never through a shell variable: the host's permission rules recognise the launcher only by its written path. One command per Bash call: never joined to another with `;`, `&&` or a pipe, and never redirected; what stands inside a quoted `--shell` text is one argument of its call.
 
 Every kernel call and every script call is written out in full, exactly like this, from the project root:
 
@@ -80,10 +80,10 @@ Every command prints one JSON object.
 ```
 Map: <path of the JSON>, commit <short hash>, <new | reused | rebuilt: reason>
 Stack: <languages and frameworks, each with a path>
-Layout: <the main modules, each with a path>
+Layout: <at most ten modules, by fan-in, each with a path; how many more the map holds>
 Entry points: <list with paths, or none found>
 Data stores and integrations: <list with paths, or none found>
-Hotspots and critical components: <top items with paths, and the limits of the ranking>
+Hotspots and critical components: <at most five hotspots by score, and each critical component, with paths; the limits of the ranking>
 Tests: <frameworks, counts, locations, commands>
 Unknown: <what could not be established, and what was searched>
 Seen, not verified: <defects noticed while reading, or none>

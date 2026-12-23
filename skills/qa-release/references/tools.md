@@ -166,7 +166,7 @@ of it: link the two as `references/triage.md` says. Quote rule ids and lines fro
 | The run's record | What it means | What you say |
 |---|---|---|
 | `blocked`, `dependency_unavailable`, limitation `container_engine_unavailable` | No container engine answered | "actionlint did not run: no container engine on this machine (EXE-…)". No result, no estimate of what it would find |
-| `blocked`, `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
+| `blocked`, `dependency_unavailable`, limitation `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
 | `blocked`, `policy_denied` | The guard refused the command | Read the reason; never rewrite the command to slip past it |
 | `blocked`, `not_authorized` | A grant or the trust the run needs is missing | Never record it; say what the run needs |
 | `failed` | The tool ran and reported problems | Its results, by rule and line, with the EXE; each a sighting of your findings or a new provisional finding |

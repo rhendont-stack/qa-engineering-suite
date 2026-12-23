@@ -13,11 +13,11 @@ thin, say so in the risk's title or in the answer; do not pad the number to make
 |---|---|---|
 | 1 | Rare | Simple, stable code on a well-specified rule, already exercised by passing tests. |
 | 2 | Unlikely | Simple code and a clear rule, but no test exercises it yet. |
-| 3 | Possible | Some of: branching logic, a rule with a stated limit, code that changed recently, no tests. |
-| 4 | Likely | Several of the above, or the rule itself is ambiguous, contradictory or incomplete, so two people would build it differently. |
+| 3 | Possible | One or two of these four: branching logic, a rule with a stated limit, code that changed in the last 30 days, no test that exercises it. |
+| 4 | Likely | Three or four of those, or the rule itself is ambiguous, contradictory or incomplete, so two people would build it differently. |
 | 5 | Almost certain | You can already point at code that does not match the rule, or a recorded finding says the rule cannot be built as written. |
 
-Cues that raise likelihood: a stated limit, input from outside the system, concurrency, new or heavily changed code, code no
+Cues that raise likelihood: a stated limit, input from outside the system, concurrency, code changed in the last 30 days, code no
 test exercises, and a requirement with an open finding or assumption.
 
 ## Impact: if it fails in use, how bad is it?
@@ -25,9 +25,9 @@ test exercises, and a requirement with an open finding or assumption.
 | Value | Label | Use when |
 |---|---|---|
 | 1 | Negligible | Cosmetic; nobody is misled and nothing is lost. |
-| 2 | Minor | A visible fault with a simple workaround; no data or financial effect. |
-| 3 | Moderate | A feature gives a wrong result some users will notice; a workaround exists. |
-| 4 | Major | A core feature gives a wrong result or is unavailable; no reasonable workaround; many users affected. |
+| 2 | Minor | A visible fault that stops nobody from reaching the goal; no data or financial effect. |
+| 3 | Moderate | A feature gives a wrong result, and there is another way to the right one: the user repeats a step, or staff correct it. |
+| 4 | Major | A feature the product exists for gives a wrong result or is unavailable, and neither the user nor staff has another way to the right one. |
 | 5 | Severe | Financial loss to users or to the business, data loss or corruption, a security or privacy breach, legal or safety harm. |
 
 Rate impact on the worst credible outcome, not the average one, and name that outcome in the risk's title.

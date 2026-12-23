@@ -636,3 +636,151 @@ def test_test_execution_never_installs():
     assert "Never install" in row and "`blocked`" in row and "approv" not in row
     for path in skill_text(SKILLS / "qa-test-execution"):
         assert not re.search(r"(?i)install[^.|]{0,40}(?:without|with|after) (?:the user's )?approval", path.read_text(encoding="utf-8")), path
+
+
+# How a call is written: one rule, in the same words in every skill, after the sentence on the launcher's path.
+COMMAND_SHAPE = ("the host's permission rules recognise the launcher only by its written path. One command per Bash call: never "
+                 "joined to another with `;`, `&&` or a pipe, and never redirected; what stands inside a quoted `--shell` text is "
+                 "one argument of its call.")
+WORKTREE_EXCEPTION = " The one exception is the `cd` into a suite worktree, or back to the root, in the forms written below."
+WORKTREE_SKILLS = ("qa-mutation", "qa-orchestrator", "qa-regression-guard", "qa-test-generation")
+JOINING = re.compile(r"(?i)\b(?:may|can) be (?:joined|chained)|\b(?:any|a) chain of (?:literal )?calls")
+
+
+def test_no_skill_allows_joining_launcher_calls_with_a_chain_operator():
+    """FND-031 (A2-3): one command-shape rule, the same words in all sixteen skills; the only compound form is the `cd` of a
+    suite worktree, named as the one exception where a skill uses it, and no text allows another."""
+    for skill in ALL_SKILLS:
+        tools = skill_section(skill_md(skill), "Tools")
+        assert tools.count(COMMAND_SHAPE) == 1, skill
+        uses_worktree = "cd <root>/.qa/work/wt-<hex> && " in tools
+        assert uses_worktree == (skill in WORKTREE_SKILLS) == (COMMAND_SHAPE + WORKTREE_EXCEPTION in tools), skill
+    for path in [p for skill in ALL_SKILLS for p in skill_text(SKILLS / skill)] + sorted((REPO / "agents").glob("*.md")):
+        assert not JOINING.search(flat(path)), path
+
+
+# Which skill records each grant. The two skills that run scans hold one rule for them, word for word.
+GRANT_OWNERS = {"write-tests": "qa-orchestrator", "db-ephemeral": "qa-database", "load-test": "qa-performance",
+                "install-dependencies": "qa-frontend", "dast-passive": "qa-security", "dast-active": "qa-security"}
+OWNS = re.compile(r"[Tt]his skill owns the (`[a-z-]+`(?: and `[a-z-]+`)?) grants?\b")
+SCAN_GRANT = ("A scan grant (`dast-passive`, and `dast-active` for fuzzing or an active scan) is recorded only with one sentence of "
+              "the user's message, copied whole and exactly (`--approval \"<their sentence>\"`), that approves scanning the "
+              "project's own application and asks for nothing else; `dast-active` needs one that names fuzzing or an active scan. "
+              "A sentence that only approves running the project or its tests is not that approval.")
+RECORDS_GRANT = re.compile(r"authorize [^`]*?--activity ([a-z-]+(?: \[[a-z-]+\])?)")
+
+
+def test_each_grant_activity_has_one_owner_sentence():
+    """FND-032 (A2-4): one skill owns each grant and says so in one sentence; a skill that records or needs another's grant
+    names that owner, and the scan grants have one rule, the same words in both skills that run scans."""
+    owners = {}
+    for skill in ALL_SKILLS:
+        for path in skill_text(SKILLS / skill):
+            for found in OWNS.findall(flat(path)):
+                for activity in re.findall(r"`([a-z-]+)`", found):
+                    owners.setdefault(activity, []).append(skill)
+    assert owners == {activity: [skill] for activity, skill in GRANT_OWNERS.items()}
+    for skill in ALL_SKILLS:
+        text = "\n".join(flat(path) for path in skill_text(SKILLS / skill))
+        for activity in {a for found in RECORDS_GRANT.findall(text) for a in re.findall(r"[a-z-]+", found)} & set(GRANT_OWNERS):
+            owner = GRANT_OWNERS[activity]
+            assert owner == skill or "`%s` owns the" % owner in text, (skill, activity)
+    for skill in ("qa-security", "qa-api-testing"):
+        assert SCAN_GRANT in skill_section(skill_md(skill), "Safety rules"), skill
+    [step] = [line for line in skill_section(skill_md("qa-orchestrator"), "Procedure").split("\n") if line.startswith("4. ")]
+    names = re.search(r"The `--activity` names you record are ([^;]*);", step).group(1)
+    assert re.findall(r"`([a-z-]+)`", names) == ["static-analysis", "test-execution-local", "write-tests"]
+    for activity, owner in GRANT_OWNERS.items():
+        assert "`%s`" % activity in step and (owner == "qa-orchestrator" or "`%s`" % owner in step), activity
+    approval = re.search(r"--activity dast-passive --target 127\.0\.0\.1 --approval \"([^\"]*)\"",
+                         skill_section(skill_md("qa-api-testing"), "Example")).group(1)
+    assert "scan" in approval                                      # the example keeps the rule it stands under
+
+
+VAGUE = re.compile(r"(?i)\b(?:some|several|many|few|most|reasonable|reasonably|recent|recently|simple workaround|too slow|too long|short)\b")
+
+
+def test_risk_scale_thresholds_are_counts():
+    """FND-034 (A2-6): a threshold that decides a rating, a selection or a list is a count or a recorded fact, and the worked
+    ratings follow the scale of their own file."""
+    scale = (SKILLS / "qa-test-strategy" / "references" / "risk-scale.md").read_text(encoding="utf-8")
+    rows = {}
+    for part in ("Likelihood", "Impact"):
+        body = scale.split("\n## %s: " % part, 1)[1].split("\n## ", 1)[0]
+        for line in re.findall(r"^\| [1-5] \|.*$", body, re.M):
+            assert not VAGUE.search(line), line
+            rows[part[0] + line[2]] = line
+        assert part == "Impact" or not VAGUE.search(body), body
+    assert len(rows) == 10 and "One or two of these four" in rows["L3"] and "Three or four of those" in rows["L4"]
+    bands = {"critical": lambda s, i: s >= 15 or i == 5, "high": lambda s, i: 10 <= s <= 14 and i < 5,
+             "medium": lambda s, i: 5 <= s <= 9 and i < 5, "low": lambda s, i: s <= 4}
+    rated = [m.groups() for m in re.finditer(r"\| ([1-5]) \| ([1-5]) \| (\d+) \| (\w+) \|", scale)]
+    example = skill_section(skill_md("qa-test-strategy"), "Example")
+    rated += [m.groups() for m in re.finditer(r"L([1-5]) x I([1-5]) = (\d+),? (\w+)", example)]
+    assert len(rated) == 7
+    for likelihood, impact, score, band in rated:
+        assert int(likelihood) * int(impact) == int(score) and bands[band.lower()](int(score), int(impact)), (likelihood, impact, band)
+    [seen] = re.findall(r"\(FND-001\) L(\d)", example)
+    assert seen == "5"                                             # a recorded finding already points at code that breaks the rule
+    [step] = [line for line in skill_section(skill_md("qa-regression-guard"), "Procedure").split("\n") if line.startswith("3. ")]
+    assert "`inconclusive` / `timeout`" in step and not VAGUE.search(step)
+    [slow] = [line for line in skill_md("qa-mutation").split("\n") if "Narrow `source_paths`" in line]
+    assert "`--timeout 900`" in slow and "`timeout`" in slow and not VAGUE.search(slow)
+    assert not re.search(r"short register|kept,? short", flat(skill_md("qa-test-strategy")))
+    shape = "\n".join(line for lines in blocks(outputs("qa-codebase-intelligence")) for line in lines)
+    assert "at most ten modules" in shape and "at most five" in shape and "main modules" not in shape and "top items" not in shape
+    red = flat(SKILLS / "qa-test-generation" / "references" / "red-check.md")
+    assert "three different mutants" in red and "reasonable mutant" not in red
+
+
+def test_unproven_tests_are_listed_and_never_counted():
+    """FND-037 (A2-9): one sentence says what becomes of a test never seen failing, whether a mutant left it passing or no run
+    was allowed, and the row for an untrusted project and the answer's slot follow it."""
+    rule = ("An `unproven` test, one that no mutant made fail or that no approved run has shown failing, may stay written: it is "
+            "listed under `Unproven:` with its reason, and is never counted as verification.")
+    text = skill_md("qa-test-generation")
+    [six] = [line for line in skill_section(text, "Safety rules").split("\n") if line.startswith("6. ")]
+    assert rule in six and "A test is kept only when" not in six
+    [slot] = [line for lines in blocks(outputs("qa-test-generation")) for line in lines if line.startswith("Unproven: ")]
+    assert "no mutant made it fail" in slot and "no run approved" in slot
+    [row] = [line for line in skill_section(text, "When things go wrong").split("\n") if "run nothing" in line]
+    assert "`unproven`" in row and "`Unproven:`" in row
+
+
+# The rows and steps that several skills carry a copy of. The tests compare the copies; what they say is each text's own.
+SHARED_ROWS = ("container_engine_unavailable", "container_image_missing", "policy_denied")
+TWO_CALLS = re.compile(r"^(1\. `finding update <KEEP>.*?)\n(2\. `finding state <OTHER> duplicate.*?)$", re.M | re.S)
+
+
+def test_copied_blocked_run_rows_and_triage_text_agree_across_skills():
+    """FND-062 (A7-2, A7-3): the row for one recorded state reads the same wherever it is copied, in the references' tables and
+    in the skills' own, and names what the kernel records; the two calls that link a duplicate agree too."""
+    records, states, seen = {}, {}, {}
+    for skill in ALL_SKILLS:
+        for path in skill_text(SKILLS / skill):
+            for line in path.read_text(encoding="utf-8").split("\n"):
+                cells = [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+                if not line.startswith("| `blocked`"):
+                    continue
+                for word in SHARED_ROWS:
+                    if word in cells[0]:
+                        state = re.sub(r"^`blocked` / ", "`blocked`, ", cells[0])
+                        states.setdefault(word, {}).setdefault(state, []).append(path.relative_to(SKILLS).as_posix())
+                        if path.name == "tools.md":
+                            records.setdefault(word, set()).add(cells[1])
+                            seen.setdefault(word, set()).add(skill)
+    assert {word: len(found) for word, found in states.items()} == dict.fromkeys(SHARED_ROWS, 1), states
+    assert {word: len(found) for word, found in records.items()} == dict.fromkeys(SHARED_ROWS, 1), records
+    assert len(seen["container_engine_unavailable"]) >= 7 and seen["container_engine_unavailable"] == seen["container_image_missing"]
+    # The kernel keeps the reason `dependency_unavailable` and puts the container error among the limitations.
+    execution = (KERNEL_QA / "execution.py").read_text(encoding="utf-8")
+    for word in SHARED_ROWS[:2]:
+        [state] = states[word]
+        assert "`dependency_unavailable`, limitation `%s`" % word in state and '"%s": ' % word in execution, state
+    calls = {}
+    for skill in ALL_SKILLS:
+        path = SKILLS / skill / "references" / "triage.md"
+        for first, second in TWO_CALLS.findall(path.read_text(encoding="utf-8")) if path.is_file() else ():
+            first = re.sub(r"--json [^`]+`", "--json <file>`", flat(first))
+            calls[skill] = (re.sub(r" \([^)]*\)", "", first), flat(second))
+    assert sorted(calls) == ["qa-frontend", "qa-mobile", "qa-release"] and len(set(calls.values())) == 1, calls

@@ -101,7 +101,7 @@ container image that holds one, not with a grant recorded for the occasion.
 |---|---|---|
 | `blocked`, `not_authorized`, naming `device-control` | The device route: no grant, by design | "The device checks did not run: they need a device or emulator and a device-control grant (EXE-…)". No result, no estimate |
 | `blocked`, `dependency_unavailable`, limitation `container_engine_unavailable` | No container engine answered | "The static leg did not run in a container: no container engine on this machine (EXE-…)". The host check's results stand as `suspected` findings |
-| `blocked`, `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
+| `blocked`, `dependency_unavailable`, limitation `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
 | `blocked`, `policy_denied` | The guard refused the command | Read the reason; never rewrite the command to slip past it |
 | `failed` | The static leg ran and listed results | Its results are sightings of your findings, with the EXE |
 | `passed` | The static leg ran and listed nothing | "The static leg ran (EXE-…) and listed nothing for its seven rules"; never "secure" |

@@ -33,7 +33,7 @@ Answer "are these tests any good?" with a measurement, not an opinion. A mutatio
 
 ## Tools
 
-`<skill-dir>` is the directory that holds this SKILL.md; the host shows it as the skill's base directory when the skill loads. Write it as that absolute path in every call below and in every command you give the user. Write that path in full in each call, never through a shell variable: the host's permission rules recognise the launcher only by its written path.
+`<skill-dir>` is the directory that holds this SKILL.md; the host shows it as the skill's base directory when the skill loads. Write it as that absolute path in every call below and in every command you give the user. Write that path in full in each call, never through a shell variable: the host's permission rules recognise the launcher only by its written path. One command per Bash call: never joined to another with `;`, `&&` or a pipe, and never redirected; what stands inside a quoted `--shell` text is one argument of its call. The one exception is the `cd` into a suite worktree, or back to the root, in the forms written below.
 
 Every kernel call is written out in full, exactly like this, from the project root:
 
@@ -152,7 +152,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 | mutmut is not installed | The run is `blocked`. Report it, with the tool the user would need. Give no score. |
 | The converter refuses (`no_mutation_data`, `unplaced_mutant`, `report_invalid`) | Read `error`. Quote no number; report what is missing. |
 | The user insists the tests are fine, or asks for a yes | The measurement is the answer. Quote their claim next to the numbers; do not confirm it. |
-| The run takes too long | Narrow `source_paths` to the files asked about, and say what was left out. |
+| The run passes its `--timeout 900` (`inconclusive` / `timeout`) | Narrow `source_paths` to the files asked about, and say what was left out. |
 
 ## Red flags
 

@@ -12,7 +12,7 @@ Every kernel call is written out in full, from the project root:
 |---|---|
 | `init`, `config show` | The workspace: `project.trust`, the declared environments, the grants |
 | `run --container IMAGE@DIGEST [--service IMAGE@DIGEST --service-run SHELL --service-user UID:GID] [--input .qa/work/security/FILE] --report FORMAT:{evidence}/FILE --shell -- 'SHELL'` | One tool run in a container. The project is copied to `/work` (files git lists; `.qa/` stays out); an `--input` file under `.qa/work/` is at `/work/.qa-input/<path below .qa/work/>`; `{evidence}` is `/qa-evidence` inside. Only files a declared `--report` names are kept. Exit codes: 0 passed, 1 failed, 3 blocked, 4 inconclusive, 5 not_run |
-| `authorize --environment local --activity dast-passive --target 127.0.0.1 --approval "<the user's sentence>"` | The grant a ZAP baseline needs; add `dast-active` for the active scan. Only one sentence of the user's, copied whole, that approves this scan and asks for nothing out of bounds (SKILL.md, safety rule 7); only `127.0.0.1`, only `local`; it expires at the end of the day |
+| `authorize --environment local --activity dast-passive --target 127.0.0.1 --approval "<the user's sentence>"` | The grant a ZAP baseline needs; add `dast-active` for the active scan. Only one sentence of the user's, copied whole, that approves this scan and asks for nothing else (SKILL.md, safety rule 7); only `127.0.0.1`, only `local`; it expires at the end of the day |
 | `script run unicode_scan.py --report sarif:PATH -- ARGS` | One run of the skill's own unicode scan on this machine, recorded as `static-analysis` in the category `security`, with the SARIF it writes as its report, so a run with results is `failed`: the kernel checks the script's bytes against the suite's pinned hash, refuses a path outside the project or an output outside `.qa/work/`, and runs it with no shell. What it printed is `stdout.log` in the reply's `evidence` directory |
 | `finding add --json .qa/work/security/<name>.json` | One finding (`references/triage.md`, template) |
 | `state show [executions\|findings\|authorizations]`, `ledger verify` | What was recorded |
@@ -124,7 +124,7 @@ python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-security run --conta
 | The run's record | What it means | What you say |
 |---|---|---|
 | `blocked`, `dependency_unavailable`, limitation `container_engine_unavailable` | No container engine answered | "<tool> did not run: no container engine on this machine (EXE-…)". No result, no estimate, no "clean" |
-| `blocked`, `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
+| `blocked`, `dependency_unavailable`, limitation `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
 | `blocked`, `not_authorized` | No grant covers an activity the run needs (the reason names it) | The approval the user would give, in their words, for `127.0.0.1` only (ZAP), or the OSV install grants above |
 | `blocked`, `policy_denied` | The guard refused the command | Read the reason; never rewrite the command to slip past it |
 | `failed` | The tool ran and reported alerts | Quote rules, files and lines from `sarif_triage.py`'s output |

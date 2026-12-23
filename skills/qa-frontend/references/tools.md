@@ -119,7 +119,7 @@ For another page, run the leg again with that page's path after `http://127.0.0.
 | The run's record | What it means | What you say |
 |---|---|---|
 | `blocked`, `dependency_unavailable`, limitation `container_engine_unavailable` | No container engine answered | "<tool> did not run: no container engine on this machine (EXE-…)". No result, no estimate, no score |
-| `blocked`, `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
+| `blocked`, `dependency_unavailable`, limitation `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
 | `blocked`, `not_authorized`, the reason naming `install-dependencies` | No grant for the install step | The approval the user would give, in their own words: installing the runner's locked packages inside the container |
 | `blocked`, `policy_denied` | The guard refused the command | Read the reason; never rewrite the command to slip past it |
 | `failed` | The tool ran and reported failures or violations | Quote them from the stored report, with the page and viewport |

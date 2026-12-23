@@ -32,13 +32,13 @@ Turn what the project says it must do into requirements a tester can check: one 
 
 ## Tools
 
-`<skill-dir>` is the directory that holds this SKILL.md; the host shows it as the skill's base directory when the skill loads. Write it as that absolute path in every call below and in every command you give the user. Write that path in full in each call, never through a shell variable: the host's permission rules recognise the launcher only by its written path.
+`<skill-dir>` is the directory that holds this SKILL.md; the host shows it as the skill's base directory when the skill loads. Write it as that absolute path in every call below and in every command you give the user. Write that path in full in each call, never through a shell variable: the host's permission rules recognise the launcher only by its written path. One command per Bash call: never joined to another with `;`, `&&` or a pipe, and never redirected; what stands inside a quoted `--shell` text is one argument of its call.
 
 Every kernel call is written out in full, exactly like this, from the project root:
 
 `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-requirements <command>`
 
-Never put the path in a shell variable, an alias or a function, and never abbreviate it in a command: permission rules match the literal text. Several literal calls may be joined with `&&` in one Bash command. If a call is denied, retry it once, literally; if it is denied again, stop and report the denial as the blocker. Each call prints one JSON object; read `ok`, `id` and `error`.
+Never put the path in a shell variable, an alias or a function, and never abbreviate it in a command: permission rules match the literal text. If a call is denied, retry it once, literally; if it is denied again, stop and report the denial as the blocker. Each call prints one JSON object; read `ok`, `id` and `error`.
 
 - Kernel commands: `init`, `req import --json FILE` (a JSON list, all or none), `req add --json FILE` (one), `req list`, `ac add --json FILE` (one criterion), `asm add --json FILE` (one assumption), `finding add --json FILE`, `finding update FND --json FILE` (its `evidence` replaces the old list, so repeat what is there), `state show findings`, `trace link FND-nnn violates REQ-nnn` (or an `AC-` id), `trace matrix`. `req confirm` and `asm decide` exist; you use them only under safety rule 2.
 - Scanner: `python3 <skill-dir>/scripts/weak_words.py <file> [<file> ...]` prints every vague, open-ended, escape-clause, weak-modal or quantifier term in English and Spanish, with line and column. It reads only.

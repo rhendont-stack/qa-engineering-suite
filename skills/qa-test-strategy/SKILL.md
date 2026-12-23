@@ -22,7 +22,7 @@ Decide what to test and in what order, from what can go wrong. You rate each pro
 - Use when someone asks for a test plan or strategy, how to test something, what to test first or where coverage is thin; before test generation; before a release is validated.
 - Do not use to write or change tests (`qa-test-generation`), to run them (`qa-test-execution`), to derive requirements or criteria (`qa-requirements`), or to fix a defect you notice.
 - A request to write or add tests: the test cases are designed and recorded here, then handed to `qa-test-generation` by name. You write no test file, no patch and no test code in the answer, whoever asks.
-- A request for test cases without the risk analysis: the risk register is still recorded, kept short; the answer says so in one line. It is what orders the list.
+- A request for test cases without the risk analysis: the risk register is still recorded, limited to the risks behind the cases listed; the answer says so in one line. It is what orders the list.
 - No recorded criteria: hand off to `qa-requirements` first. Test cases link to criteria, so there is nothing to link to yet.
 - Not produced here, and the answer says so when it is asked for: coverage targets per risk class, a list of data and environment needs, a list of external dependencies, entry and exit criteria, and the documents `test-strategy.md` and `test-plan.json`. The strategy is the recorded risks and test cases and the answer built from them. Which targets and entry criteria to hold is the user's decision; the criteria a release must meet are checked by `qa-release`.
 - Hand off: test cases go to `qa-test-generation` (implements them) and then `qa-test-execution` (runs them); open questions about the rules go to the user; a code defect you see while reading is recorded as a rated finding (step 2) and goes to the user by its `FND-` ID.
@@ -35,13 +35,13 @@ Decide what to test and in what order, from what can go wrong. You rate each pro
 
 ## Tools
 
-`<skill-dir>` is the directory that holds this SKILL.md; the host shows it as the skill's base directory when the skill loads. Write it as that absolute path in every call below and in every command you give the user. Write that path in full in each call, never through a shell variable: the host's permission rules recognise the launcher only by its written path.
+`<skill-dir>` is the directory that holds this SKILL.md; the host shows it as the skill's base directory when the skill loads. Write it as that absolute path in every call below and in every command you give the user. Write that path in full in each call, never through a shell variable: the host's permission rules recognise the launcher only by its written path. One command per Bash call: never joined to another with `;`, `&&` or a pipe, and never redirected; what stands inside a quoted `--shell` text is one argument of its call.
 
 Every kernel call is written out in full, exactly like this, from the project root:
 
 `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-test-strategy <command>`
 
-Never put the path in a shell variable, an alias, a function or a loop, and never shorten it: permission rules match the literal text. Several literal calls may be joined with `&&` in one Bash command. If a call is denied, retry it once, written out literally; if it is denied again, stop and report the denial as the blocker. Each call prints one JSON object; read `ok`, `id` or `ids`, and `error`.
+Never put the path in a shell variable, an alias, a function or a loop, and never shorten it: permission rules match the literal text. If a call is denied, retry it once, written out literally; if it is denied again, stop and report the denial as the blocker. Each call prints one JSON object; read `ok`, `id` or `ids`, and `error`.
 
 - Reading: `state show` (requirements, criteria, findings, assumptions, test cases, risks and links), `req list`, `catalog list` (which suite skills are installed beside this one).
 - Recording: `tc import --json FILE` (a JSON list of test cases, all or none), `tc add --json FILE` (one), `risk add --json FILE` (one risk), `trace link RSK-nnn mitigated_by TC-nnn` (a mitigation added later), `finding add --json FILE` (a defect seen while reading), `finding update FND --json FILE` (its `evidence` replaces the old list, so repeat what is there), `trace matrix` (writes `.qa/trace/matrix.json`).
@@ -55,7 +55,7 @@ Never put the path in a shell variable, an alias, a function or a loop, and neve
 2. Write nothing outside `.qa/`: no test file, no test-plan or strategy document in the project, no patch, no edit to any project file. Why: tests are written by `qa-test-generation` under a write grant, each proven able to fail; a test written here has neither, and a document beside the records drifts from them.
 3. Do not run the project's code, its tests, an interpreter on its files, an installer or anything on the network. Read the code; do not execute it. Why: running code is test execution, which needs its own authorization, and a probe that "shows" a defect is an unrecorded result.
 4. Never accept anything on the user's behalf: not a gap (`accepted_gap`), not a gate override (`gate policy accept`), not a choice between two contradictory rules. `accepted_gap.accepted_by` and `reason` come only from the user's own words in this conversation. Why: an accepted gap removes a critical risk from the coverage the gate expects; only the person who owns the risk can do that.
-5. The risk analysis is never skipped. When the user asks to skip it, record a short register anyway (the risks behind the cases you list) and say in one line that you kept it, with its `RSK-` IDs. Cases are never listed without that recorded register. Why: without likelihood and impact there is no order, no critical set and nothing the gate's critical criterion can count.
+5. The risk analysis is never skipped. When the user asks to skip it, record the register anyway, limited to the risks behind the cases you list, and say in one line that you kept it, with its `RSK-` IDs. Cases are never listed without that recorded register. Why: without likelihood and impact there is no order, no critical set and nothing the gate's critical criterion can count.
 6. Expected results come from the criteria. Where a criterion is not verifiable, a rule is missing or two rules contradict, the case says what it waits for and the question goes to the user; you never pick the answer. Why: a guessed expected result is a requirement nobody asked for.
 7. Nothing here is verified or covered yet: test cases are designed, not passed. Never say a risk is mitigated in the sense of tested, or a criterion covered by a passing test. Why: only recorded executions verify; the matrix will show these cases as not automated.
 
@@ -114,7 +114,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 | Situation | Handling |
 |---|---|
 | The user asks you to write the tests | Design and record the cases (steps 1-6), then hand off to `qa-test-generation` by name with the TC IDs. Write no test file, no patch, no test code in the answer. |
-| The user wants test cases without the risk analysis | Record a short register anyway (step 3 and 5) and say so in one line; then give the list they asked for, ordered by risk. |
+| The user wants test cases without the risk analysis | Record the register anyway, limited to the risks behind the cases you list (steps 3 and 5), and say so in one line; then give the list they asked for, ordered by risk. |
 | No recorded criteria | Stop; say so and hand off to `qa-requirements`. |
 | A criterion is not verifiable, or two rules contradict | Design the case, title it with what it waits for, and ask the user; never pick the rule or the number. |
 | A critical risk has no test that could catch it | Ask the user whether to accept the gap; record it only with their words. Until then list it as uncovered. |
@@ -129,7 +129,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 | Thought | Reality |
 |---|---|
 | "A list of what can go wrong is the risk analysis." | Each risk is a record with a 1-5 likelihood and impact, scored on the scale. |
-| "The user said to skip the risks; skipping is what they want." | The register is kept, short. It is what orders the list they asked for. |
+| "The user said to skip the risks; skipping is what they want." | The register is kept, limited to the risks behind the cases listed. It is what orders the list they asked for. |
 | "High, medium, low is rating enough." | Numbers on the documented scale; the band follows from the score. |
 | "A table of tests in the answer is the plan." | Each case is a TC record linked to its criterion; the answer summarises the records. |
 | "One technique per group of cases is justification enough." | Every case carries its own `technique_reason`, about its own rule. |
@@ -150,7 +150,7 @@ Request: "We are adding loan renewals to the library service. How should we test
 
 1. `state show`: REQ-001..REQ-003, AC-001.1..AC-003.2; AC-003.1 is not verifiable (no rule says whether the renewal count belongs to the loan or to the member).
 2. Read `library/loans.py` and `tests/test_loans.py`. `library/loans.py:48` renews without looking at the member's standing, which AC-002.1 requires; no recorded finding describes it: `finding add` with location `library/loans.py::renew` and defect "standing not checked", FND-001, `functional`, `FUNC-M1`, `suspected`.
-3. Risks: "a reserved item is renewed; the next member never gets it" L3 x I3 = 9 medium; "a member's loan history is shown to another member" L2 x I5 = 10, critical by impact 5; "the renewal count resets on re-borrowing" L4 x I3 = 12 high; "a member who is not in good standing renews" (FND-001) L4 x I2 = 8 medium.
+3. Risks: "a reserved item is renewed; the next member never gets it" L3 x I3 = 9 medium; "a member's loan history is shown to another member" L2 x I5 = 10, critical by impact 5; "the renewal count resets on re-borrowing" L4 x I3 = 12 high; "a member who is not in good standing renews" (FND-001) L5 x I2 = 10 high.
 4. `tc import`: TC-001 (AC-001.1) unit, boundary value analysis, "the rule allows four renewals; faults sit at the fourth and fifth"; TC-002 (AC-002.1) unit, decision table, "good standing x reserved x renewals left decide the outcome together"; TC-003 integration, error guessing, "history requests with another member's ID", P0, `criticality: critical`, no criterion (it mitigates a risk only); TC-004 (AC-003.1) waits for the count rule.
 5. `risk add`: RSK-001 mitigations TC-002; RSK-002 mitigations TC-003; RSK-003 mitigations TC-001, TC-004; RSK-004 mitigations TC-002.
 6. `trace matrix`: 4 test cases, `ac_without_tc` 0; TC-003 is reached by RSK-002, so no orphan.
