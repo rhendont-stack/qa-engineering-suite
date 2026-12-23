@@ -471,6 +471,18 @@ def test_render_cases_gives_the_documented_layout():
     assert mapping(files["near-en-01/case.yaml"])["expected_outcome"]
 
 
+def test_a_held_out_table_has_no_boundary_and_renders_only_its_own_cases():
+    tool = load_tool()
+    held = {key: value for key, value in DEMO.items() if key != "boundary"}
+    assert tool.table_problems(held, "qa-performance", SKILLS, held_out=True) == []
+    assert tool.table_problems(held, "qa-performance", SKILLS) != []                    # a skill's own table needs one
+    assert tool.table_problems(DEMO, "qa-performance", SKILLS, held_out=True) == ["key 'boundary' is unexpected"]
+    every = tool.render_cases(DEMO)
+    assert tool.render_cases(held) == {k: v for k, v in every.items() if not k.startswith("boundary-")}
+    for path in sorted((REPO / "skills").glob("*/evals/heldout-*.json")):
+        assert tool.table_problems(json.loads(path.read_text(encoding="utf-8")), path.parents[1].name, SKILLS, held_out=True) == []
+
+
 # Which trigger entries observe other skills: the orchestrator's co-loading of the release skill, and the two Spanish
 # trigger cases milestone 5b found missed, where what loaded instead is the question.
 OBSERVED_MISSES = ("qa-test-generation", "qa-requirements")

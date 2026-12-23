@@ -3,6 +3,7 @@ and a stage cap.
 
 Usage: python3 -I tools/run_plugin_eval.py --skill NAME [--case GLOB] [--runs N] --model MODEL [--judge-model MODEL]
        --budget-usd N --ledger PATH --stage NAME --stage-cap-usd N --out DIR [--commit REV] [--with-plugin DIR]...
+       [--held-out FILE]
 
 The wrapper refuses to run (exit 3, ``key_reachable_by_read_tools``) on a host where a process's environment can be read
 as a file (a procfs-class filesystem, ``environ_exposed``), before anything is exported: the CLI gives its runs the key
@@ -22,6 +23,12 @@ the working tree, so the plugin's name is the suite's. The export is staged befo
   ``runsPerCase``, and a result whose ``runsPerCase`` differs from ``--runs`` is recorded as ``runs_mismatch``;
 - ``.claude-plugin/plugin.json`` is written as ``{"name": "qa-engineering-suite"}`` when the export has none: without a
   root manifest the CLI resolves no plugin from the export (deviation 99).
+
+Held-out prompts: ``--held-out heldout-<name>.json`` runs that table instead of the skill's own cases. The table is read from
+the export, at ``skills/<skill>/evals/``, holds ``{"skill", "trigger", "near_miss"}``, and is rendered to
+``plugin-evals/<skill>/`` by ``tools/build_evals.py``, which renders the skill's own cases too, so both kinds are graded alike.
+A table that is absent, a link or not well formed is a usage error (exit 2) before any ledger line. The ``end`` line's
+``held_out`` names the table, or is null.
 
 Collision runs: each ``--with-plugin DIR`` (repeatable) stages another collection's skill text beside the suite. ``DIR``
 must lie strictly under the repository's ``.superpowers/collisions/``, with no symbolic link in its path or anywhere inside
@@ -185,6 +192,8 @@ WITH_ROOT = "_with"
 # agents, manifests) is copied.
 STAGED_SKILL_TEXT = re.compile(r"skills/[^/]+/SKILL\.md\Z|skills/[^/]+/references/[^/]+\.md\Z")
 PLUGIN_NAME_RULE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+# The name of a held-out prompt table, directly under a skill's ``evals/``.
+HELD_OUT_NAME = re.compile(r"heldout-[a-z0-9]+(?:-[a-z0-9]+)*\.json\Z")
 
 
 class Refusal(Refused):
@@ -514,14 +523,44 @@ def export(rev: str, target: Path, home: Path) -> str:
     return sha
 
 
-def stage(export_root: Path, skill: str) -> Dict[str, Any]:
-    """Copies the skill's cases to ``plugin-evals/<skill>/``, removes every ``skills/*/evals/`` and writes the root manifest
-    when there is none. ``SystemExit(2)`` when the skill has no plugin eval cases."""
+def held_out_cases(export_root: Path, skill: str, name: str) -> Dict[str, str]:
+    """``{path under the eval directory: text}`` of the cases of the export's held-out table ``name``, rendered by
+    ``tools/build_evals.py``. ``SystemExit(2)`` when the table is absent, a link or not well formed; the message quotes no
+    prompt."""
+    path = export_root / "skills" / skill / "evals" / name
+    where = "skills/%s/evals/%s" % (skill, name)
+    if path.is_symlink() or not path.is_file():
+        raise usage_error("%s is not a regular file of the export" % where)
+    source = Path(__file__).resolve().parent / "build_evals.py"
+    module_spec = importlib.util.spec_from_file_location("qa_build_evals", str(source))
+    builder = importlib.util.module_from_spec(module_spec)  # type: ignore[arg-type]
+    module_spec.loader.exec_module(builder)  # type: ignore[union-attr]
+    try:
+        table = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise usage_error("%s: not readable JSON (%s)" % (where, type(exc).__name__))
+    skills = builder.catalog_skills(export_root)
+    problems = ["the export has no catalog"] if skills is None else builder.table_problems(table, skill, skills, held_out=True)
+    if problems:
+        raise usage_error("%s: %s" % (where, "; ".join(problems)))
+    return builder.render_cases(table)
+
+
+def stage(export_root: Path, skill: str, held_out: Optional[str] = None) -> Dict[str, Any]:
+    """Copies the skill's cases (or renders those of its ``held_out`` table) to ``plugin-evals/<skill>/``, removes every
+    ``skills/*/evals/`` and writes the root manifest when there is none. ``SystemExit(2)`` when the skill has no plugin eval
+    cases, or no such held-out table."""
     source = export_root / "skills" / skill / "evals" / "plugin"
     if not source.is_dir() or source.is_symlink():
         raise usage_error("skills/%s/evals/plugin is not in the export: no such skill, or it has no plugin eval cases" % skill)
     cases = export_root / CASES_ROOT / skill
-    shutil.copytree(str(source), str(cases), symlinks=True, ignore=shutil.ignore_patterns("prompts.json", "results"))
+    if held_out is None:
+        shutil.copytree(str(source), str(cases), symlinks=True, ignore=shutil.ignore_patterns("prompts.json", "results"))
+    else:
+        for name, text in held_out_cases(export_root, skill, held_out).items():
+            target = cases / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(text.encode("utf-8"))
     removed = sorted(export_root.glob("skills/*/evals"))
     for directory in removed:
         if directory.is_symlink() or not directory.is_dir():
@@ -916,11 +955,14 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     p.add_argument("--out", required=True)
     p.add_argument("--commit", default="HEAD")
     p.add_argument("--with-plugin", action="append", default=[], metavar="DIR")
+    p.add_argument("--held-out", metavar="FILE")
     args = p.parse_args(list(argv))
     if not SKILL_NAME.match(args.skill):
         raise usage_error("--skill must be a skill directory name")
     if args.case is not None and (not args.case or "/" in args.case or args.case.startswith("-")):
         raise usage_error("--case must be a case-name glob")
+    if args.held_out is not None and not HELD_OUT_NAME.match(args.held_out):
+        raise usage_error("--held-out must name a heldout-<name>.json table of the skill's evals folder")
     if not 1 <= args.runs <= 50:
         raise usage_error("--runs must be between 1 and 50")
     if not (math.isfinite(args.budget_usd) and args.budget_usd > 0):
@@ -997,7 +1039,7 @@ def _main(argv: Sequence[str], exposed: Callable[[], bool]) -> int:
             (tmp / name).mkdir()
         export_root = tmp / PLUGIN_NAME
         sha = export(args.commit, export_root, tmp / "home")
-        staged = stage(export_root, args.skill)
+        staged = stage(export_root, args.skill, args.held_out)
         try:
             selected = check_cases(staged["cases"], args.case)
             if not selected:
@@ -1109,7 +1151,8 @@ def _end_record(args: argparse.Namespace, tmp: Path, sha: str, staged: Dict[str,
     record = {"event": "end", "run_id": run_id, "timestamp": now_utc(), "case_id": case_id, "config": "plugin-eval",
               "model": args.model, "judge_model": args.judge_model, "engine": "claude plugin eval", "skill": args.skill,
               "stage": args.stage, "stage_cap_usd": args.stage_cap_usd, "projected_usd": projected,
-              "case_glob": args.case, "cases": cases, "runs": args.runs, "commit": sha, "exit_code": outcome["exit_code"],
+              "case_glob": args.case, "held_out": getattr(args, "held_out", None), "cases": cases, "runs": args.runs,
+              "commit": sha, "exit_code": outcome["exit_code"],
               "partial": doc.get("partial") if doc is not None else None,
               "partial_reason": doc.get("partialReason") if doc is not None else None,
               "cost_usd": cost, "cost_unknown": cost is None, "duration_ms": _millis(duration),

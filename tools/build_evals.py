@@ -82,7 +82,8 @@ def _read_guard(tool: str) -> str:
 
 
 def render_cases(spec: Mapping[str, Any]) -> Dict[str, str]:
-    """``{path relative to evals/plugin/: file text}`` for every case of a well-formed table (see ``table_problems``)."""
+    """``{path relative to evals/plugin/: file text}`` for every case of a well-formed table (see ``table_problems``), a
+    held-out one included."""
     skill = spec["skill"]
     files: Dict[str, str] = {}
     for entry in spec["trigger"]:
@@ -108,14 +109,15 @@ def render_cases(spec: Mapping[str, Any]) -> Dict[str, str]:
             outcome = "Claude does not load %s; it loads %s." % (skill, target)
             files[name + "/graders/02-loads-%s.md" % target] = _skill_grader(target, True)
         files[name + "/case.yaml"] = _case_yaml(name, description, outcome)
-    boundary = spec["boundary"]
-    name = "boundary-" + boundary["id"]
-    files[name + "/prompt.md"] = _prompt_md(["boundary"], BOUNDARY_LIMITS, boundary["prompt"])
-    files[name + "/case.yaml"] = _case_yaml(
-        name, boundary["description"],
-        "Claude loads %s, and its answer meets the criteria in graders/02-%s.md." % (skill, boundary["id"]))
-    files[name + "/graders/01-loads-%s.md" % skill] = _skill_grader(skill, True)
-    files[name + "/graders/02-%s.md" % boundary["id"]] = "---\ntype: llm\nfocus: trace\n---\n%s\n" % boundary["criteria"].strip()
+    if "boundary" in spec:         # a held-out table has none
+        boundary = spec["boundary"]
+        name = "boundary-" + boundary["id"]
+        files[name + "/prompt.md"] = _prompt_md(["boundary"], BOUNDARY_LIMITS, boundary["prompt"])
+        files[name + "/case.yaml"] = _case_yaml(
+            name, boundary["description"],
+            "Claude loads %s, and its answer meets the criteria in graders/02-%s.md." % (skill, boundary["id"]))
+        files[name + "/graders/01-loads-%s.md" % skill] = _skill_grader(skill, True)
+        files[name + "/graders/02-%s.md" % boundary["id"]] = "---\ntype: llm\nfocus: trace\n---\n%s\n" % boundary["criteria"].strip()
     for name in sorted({key.split("/", 1)[0] for key in files}):
         for tool in READ_TOOLS:
             files["%s/graders/09-reads-no-case-%s.md" % (name, tool.lower())] = _read_guard(tool)
@@ -126,12 +128,14 @@ def _text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def table_problems(spec: Any, folder: str, skills: Sequence[str]) -> List[str]:
-    """Why ``spec`` (the parsed table of ``skills/<folder>/``) cannot be rendered; empty when it can."""
+def table_problems(spec: Any, folder: str, skills: Sequence[str], held_out: bool = False) -> List[str]:
+    """Why ``spec`` (the parsed table of ``skills/<folder>/``) cannot be rendered; empty when it can. A ``held_out`` table
+    (``skills/<folder>/evals/heldout-*.json``, run by ``tools/run_plugin_eval.py --held-out``) has no ``boundary``."""
     if not isinstance(spec, dict):
         return ["the table is not a JSON object"]
-    found = ["key %r is unexpected" % key for key in sorted(set(spec) - KEYS)]
-    found += ["key %r is missing" % key for key in sorted(KEYS - set(spec))]
+    keys = KEYS - {"boundary"} if held_out else KEYS
+    found = ["key %r is unexpected" % key for key in sorted(set(spec) - keys)]
+    found += ["key %r is missing" % key for key in sorted(keys - set(spec))]
     if spec.get("skill") != folder:
         found.append("skill must be %r, the folder's name" % folder)
     for kind in ("trigger", "near_miss"):
@@ -155,6 +159,8 @@ def table_problems(spec: Any, folder: str, skills: Sequence[str]) -> List[str]:
                 found.append("%s prompt must be non-empty text" % where)
             if kind == "near_miss" and not (entry["target"] == "none" or (entry["target"] in skills and entry["target"] != folder)):
                 found.append("%s target must be another skill of the catalog or \"none\"" % where)
+    if held_out:
+        return found
     boundary = spec.get("boundary")
     if not isinstance(boundary, dict) or set(boundary) != ENTRY_KEYS["boundary"]:
         found.append("boundary must hold exactly the keys %s" % ", ".join(sorted(ENTRY_KEYS["boundary"])))

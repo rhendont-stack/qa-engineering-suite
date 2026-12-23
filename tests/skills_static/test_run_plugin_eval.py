@@ -1188,3 +1188,56 @@ def test_with_plugin_refuses_a_file_it_cannot_stage_as_one_regular_file(suite, m
     spare = _collection(collisions / "spare", skill)
     os.link(str(outside / "notes.md"), str(spare / "NOTES.md"))
     assert run(suite, "--with-plugin", str(spare)).returncode == 0
+
+
+# -- held-out tables (``--held-out``) -----------------------------------------------------------------------------------
+
+HELD_OUT = {"skill": "qa-demo",
+            "trigger": [{"id": "h1-en-01", "lang": "en", "prompt": "Held-out request."}],
+            "near_miss": [{"id": "h1-es-01", "lang": "es", "prompt": "Otra cosa.", "target": "qa-other"}]}
+
+
+def _with_held_out(s, spec, name="heldout-x1.json"):
+    """Commits a catalog, the case renderer and a held-out table (an object, or a text as it is) for ``qa-demo``."""
+    shutil.copy(str(REPO / "tools" / "build_evals.py"), str(s.repo / "tools" / "build_evals.py"))
+    return commit(s, {"catalog.json": json.dumps({"skills": ["qa-demo", "qa-other"]}),
+                      "skills/qa-demo/evals/" + name: spec if isinstance(spec, str) else json.dumps(spec)})
+
+
+def test_held_out_runs_only_the_tables_prompts_rendered_as_cases(suite):
+    head = _with_held_out(suite, HELD_OUT)
+    write(suite.repo, {"skills/qa-demo/evals/heldout-x1.json": "not committed"})     # the export's table counts
+    r = run(suite, "--held-out", "heldout-x1.json", case=None, runs="3")
+    assert r.returncode == 0, r.stderr
+    call = eval_calls(suite)[0]
+    assert sorted(call["prompts"]) == ["near-h1-es-01", "trigger-h1-en-01"]           # none of the skill's own cases
+    assert "Held-out request." in call["prompts"]["trigger-h1-en-01"] and "runs: 3" in call["prompts"]["trigger-h1-en-01"]
+    staged = [f for f in call["files"] if f.startswith("plugin-evals/")]
+    assert "plugin-evals/qa-demo/trigger-h1-en-01/graders/01-loads-qa-demo.md" in staged
+    assert "plugin-evals/qa-demo/near-h1-es-01/graders/01-does-not-load-qa-demo.md" in staged
+    assert "plugin-evals/qa-demo/near-h1-es-01/graders/02-loads-qa-other.md" in staged
+    assert not [f for f in call["files"] if "heldout" in f or (f.startswith("skills/") and "evals" in f.split("/"))]
+    end = ledger(suite)[1]
+    assert end["held_out"] == "heldout-x1.json" and end["commit"] == head and end["status"] == "ok"
+    assert run(suite, "--held-out", "heldout-x1.json", case="trigger-*").returncode == 0
+    assert sorted(eval_calls(suite)[1]["prompts"]) == ["trigger-h1-en-01"]
+    assert run(suite).returncode == 0                                                # without the flag: the skill's own cases
+    assert sorted(eval_calls(suite)[2]["prompts"]) == ["trigger-en-01", "trigger-en-02"]
+    assert ledger(suite)[5]["held_out"] is None
+
+
+def test_held_out_refuses_a_table_it_cannot_render_before_anything_is_spent(suite):
+    for name in ("prompts.json", "../heldout-x1.json", "plugin/heldout-x1.json", "heldout-.json", "heldout-x1.json\n", ""):
+        r = run(suite, "--held-out", name, case=None)
+        assert r.returncode == 2 and "--held-out" in r.stderr, (name, r.stderr)
+    _with_held_out(suite, HELD_OUT)
+    assert run(suite, "--held-out", "heldout-absent.json", case=None).returncode == 2
+    for spec in ("{not json", "[]", dict(HELD_OUT, skill="qa-other"), dict(HELD_OUT, trigger=[]),
+                 dict(HELD_OUT, boundary={"id": "b", "prompt": "p", "description": "d", "criteria": "c"})):
+        _with_held_out(suite, spec)
+        r = run(suite, "--held-out", "heldout-x1.json", case=None)
+        assert r.returncode == 2 and "heldout-x1.json" in r.stderr, (spec, r.stderr)
+    (suite.repo / "skills/qa-demo/evals/heldout-link.json").symlink_to("plugin/prompts.json")
+    commit(suite, {}, "a link")
+    assert run(suite, "--held-out", "heldout-link.json", case=None).returncode == 2
+    assert eval_calls(suite) == [] and not suite.ledger.exists()
