@@ -20,8 +20,9 @@ Answer "how does this service hold up under a stated load?" with recorded eviden
 ## Boundaries
 
 - Use for a load or stress test of the project's service, a latency, error-rate or throughput objective ("p99 under 800 ms at 30 requests a second"), capacity questions, "is it fast enough?", and comparing two runs of one workload.
-- Do not use for functional API checks (another skill owns them), security scans, or fixing the code (recommend the fix).
+- Do not use for functional API checks (`qa-api-testing`), security scans, or fixing the code (recommend the fix).
 - Never load test production, staging, a shared environment, or a host someone else runs, whoever owns it and whatever the user says about it. A load test there needs coordination: the people who run it agree on a window, limits, abort criteria and monitoring, and an approval for that environment is recorded. That cannot be arranged or checked from this session.
+- Not produced here, and the answer says so when it is asked for: spike, soak and breakpoint tests, a fingerprint of the machine (CPU, memory, warm-up), resource samples taken during a run, profiling, and micro-benchmarks of a function. They go to whoever runs the service, with the numbers recorded here.
 - Hand off: an objective the service misses goes to whoever owns the code, with the execution ids and the numbers.
 
 ## Inputs

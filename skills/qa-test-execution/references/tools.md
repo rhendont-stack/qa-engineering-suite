@@ -14,7 +14,7 @@ All through `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-test-e
 | `detect tests` | Candidate commands ranked CI, documented, inferred, each with its source and report flag. Reads files; runs nothing. |
 | `doctor` | Kernel integrity, ledger problems, configuration drift, tool versions on this machine, Docker availability. |
 | `run [--report FORMAT:PATH] [--timeout S] [--scope targeted\|full] [--attempt-of EXE] -- <command>` | Run one command under the guard and record it. Exit code: 0 passed, 1 failed, 3 blocked, 4 inconclusive, 5 not_run. |
-| `run --container IMAGE@DIGEST -- <command>` | The same, inside a container with no network. The image must already be on the machine; the kernel never pulls one. Digests are listed in `scripts/_kernel/policies/container-images.json`. Installing dependencies first (`--install`) needs a separate grant for `install-dependencies`; ask the user. |
+| `run --container IMAGE@DIGEST -- <command>` | The same, inside a container with no network. The image must already be on the machine; the kernel never pulls one. Digests are listed in `scripts/_kernel/policies/container-images.json`. This skill never adds an install step to it (`--install`): a missing dependency is `blocked`. |
 | `result reclassify RES STATUS --reason R --evidence EV...` | Change a non-passing status to another non-passing one, or `passed` to `inconclusive`, citing evidence. Nothing is ever upgraded to `passed`. |
 | `compare BASE HEAD` | Test-by-test difference between two recorded runs. |
 | `state show [KEY]`, `ledger show`, `ledger verify` | Read the state and the ledger; check that every chain and evidence file is intact. |
@@ -24,13 +24,13 @@ All through `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-test-e
 
 | Tool | Needed for | Presence |
 |---|---|---|
-| `python3` 3.9+ | The kernel itself | Running `qa doctor` at all |
-| `git` | Recording the commit a run saw | `qa doctor` environment tools |
-| `pytest` | Python suites | Run it through `qa run`; a missing module is `blocked` / `environment_error` |
-| `node`, `npx`, project `node_modules` | Jest, Vitest, Playwright, Cypress | `qa doctor`; a missing package is `blocked` |
-| `java`, `./gradlew`, `mvn` | JVM suites | `qa doctor` shows `java`, `gradle`; the wrapper may need a download, which is `blocked` offline |
-| `go`, `cargo` | go and Rust suites | Run through `qa run`; missing is `tool_missing` |
-| `docker` | Container runs for untrusted projects | `qa doctor` reports the server version; absent means no container run, and an untrusted project gets no test execution |
+| `python3` 3.9+ | The kernel itself | Running `doctor` at all |
+| `git` | Recording the commit a run saw | `doctor` environment tools |
+| `pytest` | Python suites | Run it through `run`; a missing module is `blocked` / `environment_error` |
+| `node`, `npx`, project `node_modules` | Jest, Vitest, Playwright, Cypress | `doctor`; a missing package is `blocked` |
+| `java`, `./gradlew`, `mvn` | JVM suites | `doctor` shows `java`, `gradle`; the wrapper may need a download, which is `blocked` offline |
+| `go`, `cargo` | go and Rust suites | Run through `run`; missing is `tool_missing` |
+| `docker` | Container runs for untrusted projects | `doctor` reports the server version; absent means no container run, and an untrusted project gets no test execution |
 
 ## Optional converters (only if already installed)
 

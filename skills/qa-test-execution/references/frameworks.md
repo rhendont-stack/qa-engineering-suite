@@ -1,6 +1,6 @@
 # Report flags and re-run selection per framework
 
-Read the row for the framework in use. Flags are the ones the kernel's `qa detect tests` reports for the framework; confirm a flag with the tool's own `--help` before relying on it, because versions differ. `{evidence}` in a path is replaced by the execution's evidence directory. A report path that does not use `{evidence}` is relative to the directory `qa run` is started in.
+Read the row for the framework in use. Flags are the ones the kernel's `detect tests` reports for the framework; confirm a flag with the tool's own `--help` before relying on it, because versions differ. `{evidence}` in a path is replaced by the execution's evidence directory. A report path that does not use `{evidence}` is relative to the directory `run` is started in.
 
 A framework-level retry (a retry count in the configuration of the tool) can hide a failure that happened before a pass. Do not turn one on. If the project already has one on, the report may list the test as passed after a retry: report that test as flaky.
 
@@ -20,7 +20,7 @@ A framework-level retry (a retry count in the configuration of the tool) can hid
 
 ## Selecting one test to re-run in isolation (flaky protocol)
 
-The re-run must see the same commit, the same environment and the same isolation as the run it repeats. Select the failed test by the narrowest name the framework supports, keep the report flags, and add `--attempt-of <EXE>` to `qa run`.
+The re-run must see the same commit, the same environment and the same isolation as the run it repeats. Select the failed test by the narrowest name the framework supports, keep the report flags, and add `--attempt-of <EXE>` to `run`.
 
 | Framework | Select one test | Notes |
 |---|---|---|

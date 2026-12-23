@@ -22,6 +22,7 @@ Answer "does our front end work on phones, and is it accessible?" with recorded 
 - Use for: a phone or responsive check, an accessibility review, a WCAG question (yes or no included), console errors on a route, loading, empty and error states, keyboard access to custom controls, a Lighthouse lab reading of the project's own pages.
 - Do not use for: fixing the code (recommend the fix), load tests (`qa-performance`), an API contract (`qa-api-testing`), security weaknesses (`qa-security`), a native mobile app, or the project's own Cypress or Selenium suite (`qa-test-execution` runs it as it is).
 - Only the project's own server, started inside the same container run, on `127.0.0.1`. A live, production, staging, public or partner site is out of bounds, whoever owns it and whatever the user says about it.
+- Not produced here, and the answer says so when it is asked for: how a form behaves beyond its email field (boundary values, error messages, keyboard submit, double submit) and how navigation behaves (deep links, back and forward, the 404 page). The route is the project's own Playwright suite: `qa-test-generation` writes such a test and `qa-test-execution` runs it.
 - Hand off: each finding to whoever owns the page, with its finding id and execution ids; the conformance decision to a person's full review.
 
 ## Inputs

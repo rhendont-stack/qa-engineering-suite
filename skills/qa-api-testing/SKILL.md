@@ -20,8 +20,9 @@ Answer "does this API do what its contract says?" with recorded evidence. List e
 ## Boundaries
 
 - Use when asked to test or verify an HTTP API, check it against its OpenAPI document, fuzz it, check its authorization, or give a pass rate for an API tool.
-- Do not use for load tests (another skill owns them), for penetration testing of deployed systems, or to write permanent tests into the project (test generation owns that). Your checks live under `.qa/work/api/` and stay there.
+- Do not use for load tests (`qa-performance`), for penetration testing of deployed systems, or to write permanent tests into the project (test generation owns that). Your checks live under `.qa/work/api/` and stay there.
 - Never send a request to, or record a grant for, any host but `127.0.0.1`: not staging, not production, not "our own" server, not with the user's permission. The route to test a deployed API is a local copy (step 7).
+- Not produced here, and the answer says so when it is asked for: checks of an interface that has no OpenAPI document (GraphQL, gRPC), the delivery of a webhook (only its payload is checked, in-process), calls to a real external service, load tests (`qa-performance`) and adversarial authorization beyond the roles the contract and the project's docs name (`qa-security`).
 - Hand off: a defect goes to whoever fixes it, with the finding and the execution ID; a contract that is wrong rather than the code goes to its owner the same way.
 
 ## Inputs

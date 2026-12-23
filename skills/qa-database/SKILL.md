@@ -20,8 +20,9 @@ Answer "can this schema, these migrations and this code lose, duplicate, orphan 
 ## Boundaries
 
 - Use when asked to audit a schema or migrations, check that migrations apply and roll back, find missing constraints, check for lost updates, races or oversells, find N+1 queries or a missing index, or read a query plan.
-- Do not use for load tests (another skill owns them), for backups or data repair, or to write permanent tests or migrations into the project. Your files live under `.qa/work/database/` and stay there.
+- Do not use for load tests (`qa-performance`), for backups or data repair, or to write permanent tests or migrations into the project. Your files live under `.qa/work/database/` and stay there.
 - Never run anything against a database you did not create for this run: not staging, not production, not "our own" server, not with the user's permission, not with a password they give. The route is a throwaway database (`references/ephemeral.md`).
+- Not produced here, and the answer says so when it is asked for: the schema of a live database, read through a read-only connection. The schema is read from the project's migrations, DDL and model, and checked on the throwaway database of the rule above.
 - Hand off: a weakness goes to whoever owns the schema or the code, with the finding and the execution ID.
 
 ## Inputs

@@ -1,6 +1,6 @@
 # The fields of `codebase-map.json`
 
-The schema is `codebase-map.schema.json` in the vendored kernel (`scripts/_kernel/schemas/`). `scripts/write_map.py write` fills `schema_version`, `commit`, `dirty`, `tree` and `generated_at` itself. You add the rest with the authoring flags of `write` (`--summary/--cite`, `--framework`, `--entry`, `--data-store`, `--integration`, `--critical`, `--unknown`, `--purpose`; see the top of `write_map.py`). Every list entry needs `evidence`: one or more `{"path": "<file>", "lines": "10-20"}` (lines optional) or `{"exe": "EXE-..."}` for a command the kernel recorded.
+The schema is `codebase-map.schema.json` in the vendored kernel (`scripts/_kernel/schemas/`). `python3 <skill-dir>/scripts/write_map.py write` fills `schema_version`, `commit`, `dirty`, `tree` and `generated_at` itself. You add the rest with the authoring flags of `write` (`--summary/--cite`, `--framework`, `--entry`, `--data-store`, `--integration`, `--critical`, `--unknown`, `--purpose`; see the top of `write_map.py`). Every list entry needs `evidence`: one or more `{"path": "<file>", "lines": "10-20"}` (lines optional) or `{"exe": "EXE-..."}` for a command the kernel recorded.
 
 | Field | What goes in it | Where it comes from |
 |---|---|---|

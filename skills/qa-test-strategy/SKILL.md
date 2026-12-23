@@ -24,6 +24,7 @@ Decide what to test and in what order, from what can go wrong. You rate each pro
 - A request to write or add tests: the test cases are designed and recorded here, then handed to `qa-test-generation` by name. You write no test file, no patch and no test code in the answer, whoever asks.
 - A request for test cases without the risk analysis: the risk register is still recorded, kept short; the answer says so in one line. It is what orders the list.
 - No recorded criteria: hand off to `qa-requirements` first. Test cases link to criteria, so there is nothing to link to yet.
+- Not produced here, and the answer says so when it is asked for: coverage targets per risk class, a list of data and environment needs, a list of external dependencies, entry and exit criteria, and the documents `test-strategy.md` and `test-plan.json`. The strategy is the recorded risks and test cases and the answer built from them. Which targets and entry criteria to hold is the user's decision; the criteria a release must meet are checked by `qa-release`.
 - Hand off: test cases go to `qa-test-generation` (implements them) and then `qa-test-execution` (runs them); open questions about the rules go to the user; a code defect you see while reading is recorded as a rated finding (step 2) and goes to the user by its `FND-` ID.
 
 ## Inputs

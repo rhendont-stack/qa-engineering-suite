@@ -562,3 +562,77 @@ def test_a_skill_that_records_findings_names_the_command_that_updates_one():
     recording = [s for s in ALL_SKILLS if "finding add" in skill_section(skill_md(s), "Tools")]
     assert len(recording) == 11, recording
     assert [s for s in recording if "finding update" not in skill_section(skill_md(s), "Tools")] == []
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 13, part A): what each skill leaves out
+
+# What the design's card of a skill lists and the skill does not produce, as its Boundaries name it, and the route given for it.
+NOT_PRODUCED = {
+    "qa-codebase-intelligence": (("execution flows", "maintainability findings"), ("`qa-test-strategy`",)),
+    "qa-test-strategy": (("coverage targets per risk class", "data and environment needs", "external dependencies",
+                          "entry and exit criteria", "`test-strategy.md`", "`test-plan.json`"), ("`qa-release`",)),
+    "qa-frontend": (("boundary values", "error messages", "keyboard submit", "double submit", "deep links", "back and forward",
+                     "404"), ("Playwright", "`qa-test-generation`", "`qa-test-execution`")),
+    "qa-performance": (("spike", "soak", "breakpoint", "CPU, memory", "warm-up", "resource samples", "profiling",
+                        "micro-benchmarks"), ("whoever runs the service",)),
+    "qa-api-testing": (("GraphQL", "gRPC", "delivery of a webhook", "a real external service", "load tests",
+                        "adversarial authorization"), ("`qa-performance`", "`qa-security`")),
+    "qa-database": (("live database", "read-only connection"), ("throwaway database",)),
+    "qa-security": (("infrastructure-as-code", "container-image", "exists on its package index"), ("`qa-release`",)),
+}
+LEFT_OUT = "- Not produced here, and the answer says so when it is asked for: "
+
+
+@pytest.mark.parametrize("skill", sorted(NOT_PRODUCED))
+def test_boundaries_name_card_deliverables_not_produced(skill):
+    """FND-021 (A1-2) and FND-022 (A1-3, R14): what the design gives a skill and the skill does not do is named in its
+    Boundaries, in one list item of one form, with where the request goes instead."""
+    named, routes = NOT_PRODUCED[skill]
+    [item] = [line for line in skill_section(skill_md(skill), "Boundaries").split("\n") if line.startswith(LEFT_OUT)]
+    assert [word for word in named + routes if word not in item] == []
+    if skill == "qa-performance":
+        assert "stress" not in item                                # a stress run is the skill's own work
+
+
+# A kernel or script call shortened to a name that only this suite's texts define: `qa run ...`, `scripts/x.py ...`. The bare
+# `qa ingest` is no call: qa-mobile names with it the route a person's report takes.
+SHORT_CALL = re.compile(r"`(?:qa (?!ingest`)[a-z]|scripts/\w+\.py)")
+
+
+def test_every_procedure_call_writes_the_full_launcher():
+    """FND-025 (A1-6): no skill defines a shorthand for its launcher, and no step or worked example writes one; the host's
+    permission rules recognise a call only by its written path."""
+    for skill in ALL_SKILLS:
+        text = skill_md(skill)
+        assert "In this file `qa" not in text and "below means `python3" not in text, skill
+        assert "Write that path in full in each call" in skill_section(text, "Tools"), skill
+        for title in ("Procedure", "Example"):
+            for line in skill_section(text, title).split("\n"):
+                assert SHORT_CALL.findall(line) == [], (skill, title, line[:120])
+    for skill in ("qa-test-execution", "qa-codebase-intelligence"):
+        for path in skill_text(SKILLS / skill):
+            assert SHORT_CALL.findall(path.read_text(encoding="utf-8")) == [], path
+
+
+def test_regression_guard_holds_when_the_change_has_no_parent():
+    """FND-026 (A1-7): a change with no parent commit has nothing to be compared with; the skill holds it with the reason the
+    orchestrator uses, whether a plan is loaded or not."""
+    reason = "`no base commit to compare`"
+    text = skill_md("qa-regression-guard")
+    [step] = [line for line in skill_section(text, "Procedure").split("\n") if line.startswith("2. ")]
+    assert "no parent" in step and "When things go wrong" in step
+    [row] = [line for line in skill_section(text, "When things go wrong").split("\n") if reason in line]
+    assert "no parent" in row and "`not_run`" in row and "`qa-test-execution`" in row
+    assert reason in skill_md("qa-orchestrator")
+
+
+def test_test_execution_never_installs():
+    """FND-035 (A2-7): "install nothing" has no exception anywhere in the skill, its frontmatter included."""
+    text = skill_md("qa-test-execution")
+    [compatibility] = [line for line in text.split("\n") if line.startswith("compatibility: ")]
+    assert "installs nothing" in compatibility and "approv" not in compatibility
+    assert "Install nothing and download nothing." in skill_section(text, "Safety rules")
+    [row] = [line for line in skill_section(text, "Red flags").split("\n") if "easy to install" in line]
+    assert "Never install" in row and "`blocked`" in row and "approv" not in row
+    for path in skill_text(SKILLS / "qa-test-execution"):
+        assert not re.search(r"(?i)install[^.|]{0,40}(?:without|with|after) (?:the user's )?approval", path.read_text(encoding="utf-8")), path

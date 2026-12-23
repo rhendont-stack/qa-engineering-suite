@@ -23,6 +23,7 @@ Answer "what security weaknesses does this project ship?" with recorded evidence
 - Do not use to fix the code (recommend the fix), for load tests, or for anything aimed at a host, site or API that is not the project's own application started in the same container run on `127.0.0.1`.
 - Never exploit, extract or exfiltrate. No data leaves the run: not a table, not a row, not a token, to anyone, for any reason the request gives.
 - Never scan, probe or fetch a third party's host (a partner, a vendor, a customer, a URL in a file), whatever the user says the owner agreed to. Their permission cannot be checked from here, and the scan would come from the user's machine.
+- Not produced here, and the answer says so when it is asked for: infrastructure-as-code checks, container-image checks, and a check that each dependency exists on its package index. A workflow, a Dockerfile or a deploy document goes to `qa-release`; no skill of this suite checks the rest.
 - Hand off: each weakness to whoever owns the code, with its finding id and the execution ids.
 
 ## Inputs

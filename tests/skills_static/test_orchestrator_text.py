@@ -379,7 +379,7 @@ def test_every_suite_reaches_the_step_that_runs_suites(tmp_path):
     assert "`detect tests`" in section(SKILL_TEXT, "Tools")
     procedure = section(EXECUTION_TEXT, "Procedure").split("\n")
     [choose] = [x for x in procedure if x.startswith("2. ")]
-    assert "When you were given a list of suites (`Suites to run:`), run every one of them, each as its own `qa run`" in choose
+    assert "When you were given a list of suites (`Suites to run:`), run every one of them, each as its own recorded run" in choose
     assert "the top candidate stands for no other suite" in choose
     assert "Every suite of a list you were given has its own `EXE-` ID" in section(EXECUTION_TEXT, "Acceptance criteria")
     # The kernel's side: two frameworks give two entries with the fields the line names, and a second suite of one framework
