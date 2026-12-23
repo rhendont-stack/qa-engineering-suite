@@ -18,13 +18,13 @@ Nothing here is installed by this skill. A missing tool makes a run `blocked`; r
 
 ## Report flags
 
-`{evidence}` in a path is replaced by the run's evidence directory; keep reports there so the worktree stays clean. When the project's own command names another report path, change only that path; Maven and Gradle write in the build's own directory, inside the worktree.
+`{evidence}` in a path is replaced by the run's evidence directory; keep reports there so the worktree stays clean. When the project's own command names another report path, change only that path; Maven and Gradle write in the build's own directory, inside the worktree. A row's command follows `run … --`; a row that starts with `--shell` holds its own `--`.
 
 | Framework | Command in `run … --` | `--report` |
 |---|---|---|
 | pytest | `python -B -m pytest -p no:cacheprovider '--junitxml={evidence}/junit.xml'` | `'junit:{evidence}/junit.xml'` |
 | unittest (no pytest) | not structured: the run rests on the exit code alone; say so | none |
-| Jest | `--shell` text `'JEST_JUNIT_OUTPUT_DIR={evidence} npx jest --reporters=default --reporters=jest-junit'` (only if `jest-junit` is already installed) | `'junit:{evidence}/junit.xml'` |
+| Jest | `--shell -- 'JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx jest --reporters=default --reporters=jest-junit'` (only if `jest-junit` is already installed) | `'junit:{evidence}/junit.xml'` |
 | Vitest | `npx vitest run --reporter=junit '--outputFile.junit={evidence}/junit.xml'` | `'junit:{evidence}/junit.xml'` |
 | Maven | `mvn -o test` | `'junit:target/surefire-reports/TEST-*.xml'` |
 | Gradle | `./gradlew cleanTest test` | `'junit:build/test-results/test/*.xml'` |

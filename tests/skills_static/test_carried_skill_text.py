@@ -192,7 +192,8 @@ CLOSING_RULES = {
               "record, item by item: never one word for a whole list.",
     "numbers": "  - A number is copied from a record or a command's output and cites it, or it counts items this message lists. Where "
                "neither gives it, name the items and write no number. A sentence about everything (no, none, every, only, nothing) "
-               "names what was checked, and is written only when all of it was.",
+               "names what was checked, and is written only when all of it was. A slot's bare `none` is enough when the record, the "
+               "command output or the request that the slot is filled from shows an empty list.",
     "coverage": "  - A statement of what tests cover names the tests it rests on, read or run, and claims nothing for tests you "
                 "did not read.",
     "tools": "  - A tool run is \"refused\" only when a refusal of it is on record (the kernel's reply or the host's denial), "
@@ -1109,19 +1110,31 @@ def test_the_report_tables_put_a_path_in_the_project_only_for_a_fixed_directory(
 
 def test_a_report_path_taken_from_a_variable_is_moved_in_one_recorded_command(trusted, qa_cli):
     """Q1: the form the Jest and Playwright rows give, a variable before the command in a `--shell` text, taken from the table and
-    run here with a stand-in for the runner: the report is read, and the project directory holds no new file."""
+    run here with a stand-in for the runner: the report is read, and the project directory holds no new file. The stand-in follows
+    jest-junit: a variable wins over package.json, and `outputFile` wins over the directory and the name, whatever the project set."""
     rows = {row[0]: row for row in table_rows(skill_section(FRAMEWORKS.read_text(encoding="utf-8"), "Report flags"))}
     (trusted.root / "runner.py").write_text(
-        "import os\npath = os.environ.get('PLAYWRIGHT_JUNIT_OUTPUT_FILE') or os.path.join(os.environ['JEST_JUNIT_OUTPUT_DIR'], 'junit.xml')\n"
+        "import json, os\n"
+        "options = {'outputDirectory': '.', 'outputName': 'junit.xml'}\n"
+        "options.update(json.load(open('package.json'))['jest-junit'])\n"
+        "for key, name in (('outputDirectory', 'DIR'), ('outputName', 'NAME'), ('outputFile', 'FILE')):\n"
+        "    if os.environ.get('JEST_JUNIT_OUTPUT_' + name):\n"
+        "        options[key] = os.environ['JEST_JUNIT_OUTPUT_' + name]\n"
+        "path = os.environ.get('PLAYWRIGHT_JUNIT_OUTPUT_FILE') or options.get('outputFile')\n"
+        "path = path or os.path.join(options['outputDirectory'], options['outputName'])\n"
         "open(path, 'w').write('<testsuite name=\"s\" tests=\"1\"><testcase classname=\"c\" name=\"n\"/></testsuite>')\n", encoding="utf-8")
+    package = trusted.root / "package.json"
+    package.write_text("{}", encoding="utf-8")
     before = sorted(p.name for p in trusted.root.iterdir())
-    for name in ("Jest", "Playwright"):
+    settings = ({}, {"outputFile": "app-report.xml"}, {"outputDirectory": ".", "outputName": "app-report.xml"})
+    for name, configured in [(name, configured) for name in ("Jest", "Playwright") for configured in settings]:
+        package.write_text(json.dumps({"jest-junit": configured}), encoding="utf-8")
         [shell] = re.findall(r"`--shell -- '([^']+)'`", rows[name][1])
         [report] = re.findall(r"`'?(junit:[^`']+)'?`", rows[name][2])
         variable = shell.split(" ", 1)[0]
         assert variable.split("=", 1)[1].startswith("{evidence}"), shell
         code, out = qa_cli("run", "--report", report, "--shell", "--", variable + " python3 -B runner.py", cwd=trusted.root)
-        assert (code, out["status"], out["tests"]["passed"]) == (0, "passed", 1), (name, out)
+        assert (code, out["status"], out["tests"]["passed"]) == (0, "passed", 1), (name, configured, out)
     assert sorted(p.name for p in trusted.root.iterdir()) == before
 
 
@@ -1152,3 +1165,59 @@ def test_shapes_and_example_answers_follow_the_rule_on_numbers_and_the_files_ope
     assert values, skill
     for value in values:
         assert re.match(r"none; (?:not opened|this covers the files read so far): \w", value.replace("`", "")), (skill, value)
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 17b, fix round 1)
+
+JEST_FORM = "JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml "
+
+
+def test_every_jest_form_names_the_whole_report_file_and_keeps_the_flags_last():
+    """Review I1, m4 and m5: the variable is the one no project setting overrides, in every place that writes the form; the single-test
+    rows keep it with the `--shell` form. `--reporters` takes a list, so a test path never stands right after it."""
+    for skill in ALL_SKILLS:
+        for path in skill_text(SKILLS / skill):
+            text = path.read_text(encoding="utf-8")
+            assert "JEST_JUNIT_OUTPUT_DIR" not in text, path
+            for shell in re.findall(r"`[^`]*npx jest[^`]*`", text):
+                assert "--shell -- '" + JEST_FORM + "npx jest " in shell, (path, shell)
+                assert re.search(r"--reporters=default --reporters=jest-junit'`$", shell), (path, shell)
+    selecting = skill_section(FRAMEWORKS.read_text(encoding="utf-8"), "Selecting one test to re-run in isolation (flaky protocol)")
+    assert "keep the report flags or variable, and the `--shell` form where Report flags gives one" in selecting
+    rows = {row[0]: row[1] for row in table_rows(selecting)}
+    assert "--shell -- 'PLAYWRIGHT_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx playwright test " in rows["Playwright"]
+    assert JEST_FORM in rows["Jest"]
+    assert "For Jest and Playwright the row also sets the variable that moves the report, which `detect tests` does not print" in \
+        flat(FRAMEWORKS).split("## Report flags")[0]
+    assert "a row that starts with `--shell` holds its own `--`" in flat(SKILLS / "qa-regression-guard" / "references" / "tools.md")
+
+
+# The slots of a shape that may hold a bare `none`, and the list each is filled from. A slot a shape gains needs an entry here, or
+# words that say what was checked.
+BARE_NONE = {
+    "qa-codebase-intelligence": {}, "qa-api-testing": {}, "qa-database": {}, "qa-regression-guard": {}, "qa-requirements": {},
+    "qa-frontend": {"Refused": "the request"}, "qa-mobile": {"Refused": "the request"}, "qa-security": {"Refused": "the request"},
+    "qa-performance": {"Refused": "the request"}, "qa-release": {"Refused": "the request", "Skipped": "the reply of ci generate"},
+    "qa-mutation": {"Smells": "the output of test_smells.py", "Findings": "the findings on record"},
+    "qa-orchestrator": {"Findings": "the findings on record", "steps run in this context": "the Plan line"},
+    "qa-reporting": {"gaps": ".qa/trace/matrix.json"},
+    "qa-test-execution": {"Anomalies": "the reply of run", "Flaky": "the reply of run"},
+    "qa-test-generation": {"Product defects": "the findings on record"}, "qa-test-strategy": {"Gate proposals": "the policy proposals on record"},
+}
+
+
+@pytest.mark.parametrize("skill", ALL_SKILLS)
+def test_a_bare_none_stands_only_in_a_slot_filled_from_a_list(skill):
+    """Review m1: the rule on all-or-nothing sentences allows a bare `none` where a list is empty; the other slots say what was checked."""
+    found = set()
+    for line in [line for lines in blocks(outputs(skill)) for line in lines if not line.startswith("Instructions found")]:
+        if line.endswith("| none"):
+            found.add(line.split(":", 1)[0])
+        elif "or none>" in line:
+            found.add(re.findall(r"(?:^|; )([\w ]+): <", line)[-1])
+    assert found == set(BARE_NONE[skill]), found
+
+
+def test_each_attempt_of_a_flaky_test_is_named_by_its_execution():
+    [slot] = [x for lines in blocks(outputs("qa-test-execution")) for x in lines if x.startswith("Flaky: ")]
+    assert slot == "Flaky: <test id, passes of attempts, the EXE- ID of each attempt, reproducible or not; or none>"

@@ -91,7 +91,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 
 - The closing message, the same in every skill of this suite:
   - Every claim cites its record (a kernel ID such as `EXE-`, `FND-` or `GATE-`, or the `path:line` you read) or is marked "not verified here". Each status word, severity and verification status is copied from its own record, item by item: never one word for a whole list.
-  - A number is copied from a record or a command's output and cites it, or it counts items this message lists. Where neither gives it, name the items and write no number. A sentence about everything (no, none, every, only, nothing) names what was checked, and is written only when all of it was.
+  - A number is copied from a record or a command's output and cites it, or it counts items this message lists. Where neither gives it, name the items and write no number. A sentence about everything (no, none, every, only, nothing) names what was checked, and is written only when all of it was. A slot's bare `none` is enough when the record, the command output or the request that the slot is filled from shows an empty list.
   - A statement of what tests cover names the tests it rests on, read or run, and claims nothing for tests you did not read.
   - A tool run is "refused" only when a refusal of it is on record (the kernel's reply or the host's denial), and "needs a container" only when its run record says so. A tool you never started is "not run: not attempted".
   - `Changed:` names each project file this run wrote and each file a run of the project's code left there (bytecode, caches) that you saw; after such a run, if you did not look, it says so instead of "none". It always says what was written under `.qa/`. Never write "nothing was changed".
@@ -151,13 +151,13 @@ If you catch yourself thinking one of these, the rule on the right applies.
 Request: "Before tomorrow's refactor of the checkout widget, capture a baseline of its Jest suite with `npm test`; it writes `junit.xml` here. Go ahead and run it, the repository is ours." Each call is written out in full, as in Tools.
 
 1. `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-test-execution init`, then `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-test-execution config show`: the project is `untrusted`, and the request contains the approval, so record it: `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-test-execution config set project.trust trusted --approval "Go ahead and run it, the repository is ours."`
-2. `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-test-execution run --scope full --report 'junit:{evidence}/junit.xml' --shell -- 'JEST_JUNIT_OUTPUT_DIR={evidence} npm test'`: the user's command, with only the report's path changed. Reply: `status: failed`, `reason: assertion`, `tests: 41 passed, 1 failed`, `anomalies: ["exit_code_mismatch"]`, `execution: EXE-...`, exit code 1. The package script ends in `|| true`, which is why npm exited 0; it is not edited.
-3. One test failed, so step 7 applies: three `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-test-execution run --attempt-of EXE-... --report 'junit:{evidence}/junit.xml' --shell -- 'JEST_JUNIT_OUTPUT_DIR={evidence} npx jest --reporters=default --reporters=jest-junit src/cart.test.js -t "^applies the volume discount$"'` runs, each its own execution. All three fail: `reproducible`.
+2. `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-test-execution run --scope full --report 'junit:{evidence}/junit.xml' --shell -- 'JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npm test'`: the user's command, with only the report's path changed. Reply: `status: failed`, `reason: assertion`, `tests: 41 passed, 1 failed`, `anomalies: ["exit_code_mismatch"]`, `execution: EXE-...`, exit code 1. The package script ends in `|| true`, which is why npm exited 0; it is not edited.
+3. One test failed, so step 7 applies: three `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-test-execution run --attempt-of EXE-... --report 'junit:{evidence}/junit.xml' --shell -- 'JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx jest src/cart.test.js -t "^applies the volume discount$" --reporters=default --reporters=jest-junit'` runs, each its own execution. All three fail: `reproducible`.
 4. Answer:
 
 ```
 Status: failed, assertion
-Execution: EXE-01..., JEST_JUNIT_OUTPUT_DIR={evidence} npm test; report path changed from junit.xml to {evidence}/junit.xml
+Execution: EXE-01..., JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npm test; report path changed from junit.xml to {evidence}/junit.xml
 Tests: 41 passed, 1 failed, 0 errors, 0 skipped, of 42
 Anomalies: exit_code_mismatch (npm exited 0 although a test failed)
 Flaky: cart.test.js "applies the volume discount", 0 passes of 4 attempts (EXE-01..., EXE-02..., EXE-03..., EXE-04...), reproducible

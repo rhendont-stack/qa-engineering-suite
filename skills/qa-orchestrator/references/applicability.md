@@ -67,7 +67,7 @@ The whole tree at `HEAD`. Rows marked conditional are held when their area is no
 
 ## The pre-production plan
 
-The plan's commit is the release under review: `HEAD`, on a clean tree, or the kernel refuses the plan. When the request names a release (a tag or commit) that `HEAD` is not, as `python3 <skill-dir>/scripts/git_read.py log --rev <that tag or commit> --count 1` shows, say so in the first answer: the plan validates `HEAD`. Rows marked conditional are held as in the full audit. There is no test generation step: the validation judges the commit as it stands.
+The plan's commit is the release under review: `HEAD`, on a clean tree, or the kernel refuses the plan. When the request names a release (a tag or commit) that `HEAD` is not, as `python3 <skill-dir>/scripts/git_read.py log --rev <that tag or commit> --count 1` shows, say so in the first answer, or in the closing one when there is none: the plan validates `HEAD`. Rows marked conditional are held as in the full audit. There is no test generation step: the validation judges the commit as it stands.
 
 | Step | Skill | Runs | Needs | Done when |
 |---|---|---|---|---|
@@ -86,7 +86,7 @@ The plan's commit is the release under review: `HEAD`, on a clean tree, or the k
 | S13 (conditional) | `qa-mutation` | measures whether the tests catch faults, after S04 | running tests on this machine | an execution by that skill at the plan's commit |
 | S14 | `qa-reporting` | evaluates the `release` gate and renders the checked reports, after every other step | none | a gate evaluation of profile `release` and a rendered report at the plan's commit |
 
-The base of S05 is the previous release: the tag or commit the user names as the last release, read with `python3 <skill-dir>/scripts/git_read.py log --rev <that tag or commit> --count 1`. When the request names none, the base is the head commit's first parent, stated as an assumption in the first answer. A mandatory step that ends `blocked` or `not_run` is missing evidence: the `release` gate says what that means for the verdict, and you copy it.
+The base of S05 is the previous release: the tag or commit the user names as the last release, read with `python3 <skill-dir>/scripts/git_read.py log --rev <that tag or commit> --count 1`. When the request names none, the base is the head commit's first parent, stated as an assumption in the first answer, or in the closing one when there is none. A mandatory step that ends `blocked` or `not_run` is missing evidence: the `release` gate says what that means for the verdict, and you copy it.
 
 ## When a conditional step applies
 
@@ -102,6 +102,8 @@ A conditional step applies when the project has its area. Look with Read, Glob a
 | `qa-mobile` | an Android manifest or an iOS `Info.plist` |
 | `qa-test-generation` | test cases from S03 that no test automates yet |
 | `qa-mutation` | a test suite in a language its own text lists a tool for |
+
+Running the project's code or tests on this machine is given when the user's own words say both that the project is theirs or trusted and that its code or tests may run (SKILL.md, safety rule 2). A limit in those words (a place, a time, which tests) binds the run. The other activities need words of their own.
 
 Applicability is not authorization. A step that applies stays in the plan even when the user did not give its activity: it ends `blocked`, held with `plan update` and the reason that the activity was not approved (or the refusal its run printed), and the evaluator weighs the gap.
 
@@ -125,7 +127,7 @@ Never hold a step because it is hard, slow, or because its skill is missing (tha
 ## Scope
 
 - "Scoped" means the paths the change touches. Pass them to the mapping step. With a base branch, the paths are the `files` that `python3 <skill-dir>/scripts/git_read.py diff --base <base> --head HEAD --merge-base --name-only` lists.
-- With a single commit, or with no base to compare against, the scope is the whole tree at `HEAD`. State that as an assumption in the first answer. It is not a reason to ask the user anything.
+- With a single commit, or with no base to compare against, the scope is the whole tree at `HEAD`. State that as an assumption in the first answer, or in the closing one when there is none. It is not a reason to ask the user anything.
 - A full audit and a pre-production validation cover the whole tree at the plan's commit.
 - A dirty tree is noted in the summary: results are tied to the commit and to the working-tree diff the kernel recorded. A pre-production validation does not run on one (Modes).
 
