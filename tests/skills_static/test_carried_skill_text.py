@@ -667,7 +667,8 @@ SCAN_GRANT = ("A scan grant (`dast-passive`, and `dast-active` for fuzzing or an
               "the user's message, copied whole and exactly (`--approval \"<their sentence>\"`), that approves scanning the "
               "project's own application and asks for nothing else; `dast-active` needs one that also approves by name what will run, an "
               "active scan or fuzzing, each of which sends attack requests to the application. A sentence that names neither, or "
-              "only the other one, is not that approval, and neither is one that only approves running the project or its tests.")
+              "only the other one, is not the approval `dast-active` needs, and one that only approves running the project or its tests "
+              "is not the approval either grant needs.")
 SCAN_RULE = {"qa-security": "safety rule 7", "qa-api-testing": "safety rule 4"}   # where each of the two states it
 # A text that says which sentence, words or approval of the user's a grant takes.
 QUALIFIES = re.compile(r"(?i)\b(?:sentences?|words|approval)\b[^.|]*?\bthat approves?\b|\bapproves? attack requests\b"
@@ -698,6 +699,9 @@ def test_each_grant_activity_has_one_owner_sentence():
     assert re.findall(r"`([a-z-]+)`", names) == ["static-analysis", "test-execution-local", "write-tests"]
     for activity, owner in GRANT_OWNERS.items():
         assert "`%s`" % activity in step and (owner == "qa-orchestrator" or "`%s`" % owner in step), activity
+    for skill in SCAN_RULE:                                        # each sentence ruled out says for which grant (T13A-B)
+        assert "is not that approval" not in flat(SKILLS / skill / "SKILL.md"), skill
+        assert "is not the approval `dast-active` needs" in flat(SKILLS / skill / "SKILL.md"), skill
     approval = re.search(r"--activity dast-passive --target 127\.0\.0\.1 --approval \"([^\"]*)\"",
                          skill_section(skill_md("qa-api-testing"), "Example")).group(1)
     assert "scan" in approval                                      # the example keeps the rule it stands under
@@ -940,7 +944,7 @@ def test_missing_skill_is_reported_with_a_generic_install_beside_claude_codes():
 
 
 def test_duplicated_and_dead_code_are_candidates_and_never_rated_findings():
-    """FND-021 (A1-3), fix round 1: the two Boundaries items, step 7 and the references say one thing of duplicated and dead code."""
+    """FND-021 (A1-2), fix round 1: the two Boundaries items, step 7 and the references say one thing of duplicated and dead code."""
     skill = "qa-codebase-intelligence"
     items = skill_section(skill_md(skill), "Boundaries").split("\n")
     [use] = [line for line in items if line.startswith("- Use when ")]
@@ -953,6 +957,31 @@ def test_duplicated_and_dead_code_are_candidates_and_never_rated_findings():
     assert "candidates, never rated findings" in step and "asks for duplicated or dead code" in step
     for path in skill_text(SKILLS / skill)[1:]:
         assert not re.search(r"(?i)\b(?:duplication|dead[ -]code|coupling)\b[^.|]*\bfindings\b", path.read_text(encoding="utf-8")), path
+
+
+# The analyzers qa-codebase-intelligence's references name, with what keeps each one's files out of the project: an output option,
+# or nothing when it prints its result and writes no file unless told to.
+ANALYZERS = {"lizard": None, "madge": None, "dependency-cruiser": None, "pydeps": None, "import-linter": None, "go list": None,
+             "cargo metadata": "--locked", "jdeps": None, "jscpd": "--output .qa/work/jscpd", "knip": None, "vulture": None}
+WRITES_TO = re.compile(r"(?:^|\s)(?:-o|--out|--output|--output-to|--output-file|--output-dir|--report-dir|--dotoutput|-dotoutput|>>?)[ =]\s*(\S+)")
+
+
+def test_each_analyzer_command_writes_only_under_the_suite_s_directory():
+    """T13A-D: an analyzer that writes a file by default is given a place under ``.qa/work/`` in the command itself, and the text
+    says where its report is read from; a tool the table gains needs an entry here."""
+    text = (SKILLS / "qa-codebase-intelligence" / "references" / "tools.md").read_text(encoding="utf-8")
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in text.split("\n") if line.startswith("| ")]
+    assert rows[0] == ["Need", "Tool", "Check", "Use"] and len(rows) >= 7
+    for _need, tool, check, use in rows[1:]:
+        for name in re.split(r", | or ", re.sub(r"`| \([^)]*\)", "", tool)):
+            known = [entry for entry in ANALYZERS if name == entry or name.startswith(entry + " ")]
+            assert len(known) == 1, "no entry says what keeps the files of %s out of the project" % name
+            needed = ANALYZERS[known[0]]
+            commands = [c for c in re.findall(r"`([^`]*)`", tool + " " + use) if known[0] + " " in c]
+            assert needed is None or (commands and all(needed in c for c in commands)), (name, commands)
+        for command in re.findall(r"`([^`]*)`", tool + " " + check + " " + use):
+            assert [where for where in WRITES_TO.findall(command) if not where.startswith(".qa/")] == [], command
+    assert "read its report at `.qa/work/jscpd/jscpd-report.json`" in text
 
 
 def test_red_check_reference_uses_the_worktree_form_of_the_skill():
