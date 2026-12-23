@@ -598,10 +598,9 @@ def test_f2_k6_stress_leg_climbs_to_its_peak_within_the_grant(performance_projec
     """FND-060: the stress shape in the same leg: k6 accepts it, the run stays inside the grant, and the table gives the users it
     reached, which is the peak when every objective held to the end.
 
-    The think time keeps the run under 1,000 requests on purpose. From 1,000 passing checks on, the kernel's redaction masks the
-    count in the k6 summary and the run is recorded ``inconclusive``, ``report_invalid``, whatever the workload's shape: a known
-    defect of the kernel, reported with this change and not covered by this test."""
-    leg_script(performance_project, dict(LEG_WORKLOAD, model="stress", peak_vus=10, think_time_s=0.4), max_vus=10)
+    The run lasts long enough to pass more than 1,000 checks, one per request: a passed count of four digits is stored as k6 wrote
+    it, and the run is not refused for it (``test_k6_summary_with_a_thousand_checks_is_valid``)."""
+    leg_script(performance_project, dict(LEG_WORKLOAD, model="stress", peak_vus=10, duration_s=40), max_vus=10)
     load_grant(performance_project)
     code, out = performance_run(performance_project, k6_leg_words())
     log = evidence_of(performance_project, out["execution"]) / "stdout.log"
@@ -610,9 +609,13 @@ def test_f2_k6_stress_leg_climbs_to_its_peak_within_the_grant(performance_projec
     run = recorded(performance_project, out["execution"])
     assert "load_limit_exceeded" not in run["anomalies"], run["anomalies"]
     rows, table = k6_measured(performance_project, out["execution"])
-    seconds = k6_stored_summary(performance_project, out["execution"])["state"]["testRunDurationMs"] / 1000
+    summary = k6_stored_summary(performance_project, out["execution"])
+    seconds = summary["state"]["testRunDurationMs"] / 1000
+    passed = summary["metrics"]["checks"]["values"]["passes"]
+    print("k6 stress leg passed checks:", passed)
+    assert passed == rows[("http_reqs", "count")][0] and passed >= 1000
     print("k6 stress leg:", out["execution"], out["status"], out.get("reason"), "seconds", seconds, "thresholds", table["thresholds"])
     print("k6 stress leg numbers:", json.dumps({"%s %s" % key: value for key, value in sorted(rows.items())}, sort_keys=True))
     assert rows[("vus_max", "max")] == (10, "simulated") and rows[("vus", "max")][0] <= 10 and seconds <= LOAD_LIMITS["max_duration_s"]
     if out["status"] == "passed":
-        assert rows[("vus", "max")][0] == 10 and seconds >= 30
+        assert rows[("vus", "max")][0] == 10 and seconds >= 40

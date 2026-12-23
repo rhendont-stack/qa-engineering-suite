@@ -241,6 +241,11 @@ def merge(summaries: List[ReportSummary]) -> ReportSummary:
     )
 
 
+def is_count(value: object) -> bool:
+    """An integer a JSON report wrote; a boolean, a text or a fraction is not a count."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 _COUNT = re.compile(r"[0-9]{1,15}")
 
 
@@ -294,6 +299,8 @@ _PARSERS = {"junit": _junit.parse, "ctrf": _ctrf.parse, "sarif": _sarif.parse, "
 # What each format counts, so a request mixing kinds is refused before anything runs.
 FORMAT_KINDS = {"junit": "tests", "ctrf": "tests", "sarif": "alerts", "lcov": "coverage", "cobertura": "coverage",
                 "jacoco": "coverage", "mutation": "mutants", "k6": "tests", "axe": "alerts", "lighthouse": "metrics"}
+# Where a JSON report writes its own counts under a name the redaction policy reads as a password's: they stay as written.
+COUNTS = {"ctrf": _ctrf.counts, "k6": _k6.counts}
 # Load-test summaries: their thresholds decide the run, but a load test is not the project's suite (gate.py).
 LOAD_TEST_FORMATS = ("k6",)
 # Measurement reports are numbers a tool measured (Lighthouse's are lab metrics). They are recorded beside a run and never

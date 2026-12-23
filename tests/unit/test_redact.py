@@ -4,11 +4,12 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 import pytest
 
 from helpers import finishes
-from qa import QaError, execution, redact, state, workspace
+from qa import QaError, execution, ingest, redact, state, workspace
 
 GH = "gh" + "p_" + "a1B2c3D4e5" * 3 + "f6G7h8"   # 36 chars after the prefix, built at runtime
 
@@ -466,3 +467,91 @@ def test_a_wide_opening_does_not_unmask_later_single_byte_text(ws, codec):
     for form in ("utf-8",) + WIDE:
         assert secret.encode(form) not in out, form
     assert out.startswith("<?xml version='1.0'?><log>".encode(codec))     # the wide opening is kept as it was
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 13): a report's own counts
+
+CORPUS = Path(__file__).resolve().parents[1] / "corpus"
+COUNT = 48213   # what the reports below count; it is in no other field unless a case puts it there
+
+
+def k6_document(count=COUNT, **over):
+    """A k6 summary whose run passed ``count`` checks; ``over`` adds or replaces top-level fields."""
+    check = {"name": "status is 200", "passes": count, "fails": 0}
+    return dict({"metrics": {"checks": {"type": "rate", "values": {"rate": 1, "passes": count, "fails": 0}},
+                             "http_reqs": {"type": "counter", "values": {"count": count, "rate": 30.5}}},
+                 "root_group": {"checks": [check], "groups": [{"groups": [], "checks": [check]}]}}, **over)
+
+
+def ctrf_document(count=COUNT, **over):
+    return {"results": dict({"summary": {"tests": count, "passed": count, "failed": 0}, "tests": []}, **over)}
+
+
+def stored(redactor, fmt, doc, **layout):
+    return execution.redacted_report(redactor, fmt, json.dumps(doc, **layout).encode("utf-8"))
+
+
+@pytest.mark.parametrize("separators", [None, (",", ":")], ids=["spaced", "compact"])
+@pytest.mark.parametrize("kind", list(KIND_CASES))
+@pytest.mark.parametrize("fmt, build", [("k6", k6_document), ("ctrf", ctrf_document)], ids=["k6", "ctrf"])
+def test_every_kind_is_still_redacted_beside_a_kept_count(redactor, fmt, build, kind, separators):
+    """Both ways: the count is kept, and every secret the corpus of kinds holds is masked as it is in a report without one."""
+    text, secret = KIND_CASES[kind]
+    places = {"setup_data": {"note": text, "list": [text], text: 1}}
+    data, count = stored(redactor, fmt, build(**places), separators=separators)
+    without, fewer = stored(redactor, fmt, build(count=5, **places), separators=separators)
+    assert count == fewer and count >= 3 and secret not in data.decode("utf-8") and json.dumps(secret)[1:-1] not in data.decode("utf-8")
+    assert json.loads(data, parse_int=lambda digits: 5 if int(digits) == COUNT else int(digits)) == json.loads(without)
+
+
+ELSEWHERE = {   # a value the rule masks today that only resembles a count: another place, another type, another name
+    "a_secret_key_beside_the_count": ({"setup_data": {"password": 739145}}, "739145"),
+    "the_same_name_in_user_data": ({"setup_data": {"passes": 739145}}, "739145"),
+    "the_same_name_in_the_options": ({"options": {"passed": 739145, "passes": 739145}}, "739145"),
+    "a_value_equal_to_the_count": ({"setup_data": {"password": COUNT}}, str(COUNT)),
+    "a_text_equal_to_the_count": ({"setup_data": {"password": str(COUNT)}}, str(COUNT)),
+    "a_text_in_a_check": ({"root_group": {"checks": [{"name": "n", "passes": "739145"}], "groups": []}}, "739145"),
+    "a_text_in_a_rate": ({"metrics": {"checks": {"type": "rate", "values": {"passes": "739145"}}}}, "739145"),
+    "a_text_in_a_summary": ({"summary": {"passed": "739145"}}, "739145"),
+    "a_list_in_a_summary": ({"summary": {"passed": [739145]}}, "739145"),
+    "another_type_of_metric": ({"metrics": {"m": {"type": "trend", "values": {"passes": 739145}}}}, "739145"),
+    "a_longer_name": ({"metrics": {"m": {"type": "rate", "values": {"passes_pin": 739145}}}}, "739145"),
+}
+
+
+@pytest.mark.parametrize("separators", [None, (",", ":")], ids=["spaced", "compact"])
+@pytest.mark.parametrize("fmt, build", [("k6", k6_document), ("ctrf", ctrf_document)], ids=["k6", "ctrf"])
+@pytest.mark.parametrize("case", list(ELSEWHERE))
+def test_a_value_that_only_resembles_a_count_is_still_redacted(redactor, fmt, build, case, separators):
+    over, secret = ELSEWHERE[case]
+    data, count = stored(redactor, fmt, build(**over), separators=separators)
+    assert count >= 1 and secret not in data.decode("utf-8")
+
+
+@pytest.mark.parametrize("fmt, build", [("k6", k6_document), ("ctrf", ctrf_document)], ids=["k6", "ctrf"])
+def test_an_environment_value_equal_to_a_count_is_still_redacted(fmt, build):
+    """The run's own secret wins over the count: a report whose count is that value is masked as before."""
+    secret = "7391" + "4582"
+    redactor = redact.Redactor(b"k" * 32, redact.load_patterns(), {"QA_X_TOKEN": secret})
+    data, count = stored(redactor, fmt, build(count=int(secret)))
+    assert count >= 1 and secret not in data.decode("utf-8")
+
+
+def test_a_count_is_kept_only_in_the_format_that_defines_it(redactor):
+    """Another format's report, and text that is not one JSON document, are redacted by the shared rule as before."""
+    for fmt in sorted(ingest.FORMAT_KINDS):
+        assert (stored(redactor, fmt, k6_document())[1] == 0) is (fmt == "k6"), fmt
+        assert (stored(redactor, fmt, ctrf_document())[1] == 0) is (fmt == "ctrf"), fmt
+    cut = json.dumps(k6_document()).encode("utf-8")[:-1]
+    out, count = execution.redacted_report(redactor, "k6", cut)
+    assert (out, count) == redactor.bytes_(cut) and count == 3
+    assert redactor.text("passes: %d" % COUNT)[1] == 1   # a stream, or any other text
+
+
+@pytest.mark.parametrize("path", sorted(p for p in CORPUS.rglob("*") if p.suffix in (".json", ".sarif", ".xml", ".info")
+                                        and p.parent.name in ingest.FORMAT_KINDS), ids=lambda p: p.name)
+def test_a_real_report_is_stored_as_the_shared_rule_stores_it(redactor, path):
+    """The corpus of real reports: none states a count long enough to matter, so keeping counts changes none of them."""
+    data = path.read_bytes()
+    shared = redactor.json_document(data) if path.suffix in (".json", ".sarif") else None
+    assert execution.redacted_report(redactor, path.parent.name, data) == (shared or redactor.bytes_(data))

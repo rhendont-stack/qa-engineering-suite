@@ -6,11 +6,11 @@ run measured, kept beside the cases. A summary without thresholds has no tests, 
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from qa import canonical
 from qa.errors import QaError
-from qa.ingest import CaseResult, Metric, ReportInvalid, ReportSummary
+from qa.ingest import CaseResult, Metric, ReportInvalid, ReportSummary, is_count
 
 METRIC_TYPES = ("counter", "gauge", "rate", "trend")
 NAME_LIMIT = 200  # a metric, a statistic or a threshold expression longer than this is not a name k6 wrote
@@ -70,6 +70,33 @@ def _duration_ms(doc: dict) -> Optional[int]:
     if not isinstance(state, dict) or "testRunDurationMs" not in state:
         return None
     return int(math.ceil(number(state["testRunDurationMs"], "testRunDurationMs")))
+
+
+def _check_counts(group: object, path: Tuple) -> Iterator[Tuple]:
+    """The passed count of each check in ``group`` and, recursively, in the groups inside it."""
+    if not isinstance(group, dict):
+        return
+    for key in ("checks", "groups"):
+        items = group.get(key)
+        for index, item in enumerate(items if isinstance(items, list) else ()):
+            if key == "groups":
+                yield from _check_counts(item, path + (key, index))
+            elif isinstance(item, dict) and is_count(item.get("passes")):
+                yield path + (key, index, "passes")
+
+
+def counts(doc: object) -> List[Tuple]:
+    """Where a summary writes how many times something passed: the ``passes`` of each rate metric and of each check. They are
+    k6's own integers, under a name that the redaction policy's password rule also matches."""
+    if not isinstance(doc, dict):
+        return []
+    found = []
+    metrics = doc.get("metrics")
+    for name, raw in (metrics.items() if isinstance(metrics, dict) else ()):
+        values = raw.get("values") if isinstance(raw, dict) and raw.get("type") == "rate" else None
+        if isinstance(values, dict) and is_count(values.get("passes")):
+            found.append(("metrics", name, "values", "passes"))
+    return found + list(_check_counts(doc.get("root_group"), ("root_group",)))
 
 
 def parse(data: bytes) -> ReportSummary:

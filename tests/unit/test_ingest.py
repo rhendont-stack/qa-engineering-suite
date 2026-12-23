@@ -6,7 +6,7 @@ import os
 import pytest
 
 from helpers import finishes
-from qa import ingest
+from qa import execution, ingest, redact
 from qa.errors import QaError
 
 
@@ -272,3 +272,18 @@ def test_a_fifo_report_is_unreadable_without_hanging(tmp_path):  # I9
     with pytest.raises(ingest.ReportInvalid) as e:
         finishes(lambda: ingest.parse_report("junit", tmp_path / "r.xml", 10**6))
     assert e.value.details["detail"] == "unreadable"
+
+
+# --------------------------------------------------------------------------- counts are not secrets (milestone 6b, Task 13)
+
+@pytest.mark.parametrize("passed", [999, 1000, 1200])
+def test_a_ctrf_summary_count_leaves_the_report_as_it_was(passed):
+    """Rule: the number of passed tests a CTRF summary states is not a secret, so neither it nor the same digits elsewhere in
+    the report (a test's name, a duration) are masked in the stored copy the run is read from."""
+    tests = [{"name": "sorts %d rows" % passed, "status": "passed", "duration": passed}]
+    data = json.dumps({"results": {"tool": {"name": "vitest"}, "summary": {"tests": passed, "passed": passed, "failed": 0},
+                                   "tests": tests}}).encode("utf-8")
+    stored, count = execution.redacted_report(redact.Redactor(b"k" * 32, redact.load_patterns(), {}), "ctrf", data)
+    assert (stored, count) == (data, 0)
+    case = ingest.parse_bytes("ctrf", stored).cases[0]
+    assert (case.name, case.duration_ms) == ("sorts %d rows" % passed, passed)

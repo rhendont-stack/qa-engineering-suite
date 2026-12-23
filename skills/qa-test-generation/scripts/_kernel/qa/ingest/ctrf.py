@@ -1,11 +1,11 @@
 """CTRF JSON (results.tests[])."""
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from qa import canonical
 from qa.errors import QaError
-from qa.ingest import CaseResult, ReportInvalid, ReportSummary, add_anomaly
+from qa.ingest import CaseResult, ReportInvalid, ReportSummary, add_anomaly, is_count
 
 _STATUS = {"passed": "passed", "failed": "failed", "skipped": "not_run", "pending": "not_run", "other": "not_run"}
 _MESSAGE_LIMIT = 1000
@@ -13,6 +13,14 @@ _MESSAGE_LIMIT = 1000
 
 def _text(value: object) -> Optional[str]:
     return value if isinstance(value, str) and value else None
+
+
+def counts(doc: object) -> List[Tuple]:
+    """Where a report writes how many tests passed: ``results.summary.passed``, the tool's own integer, under a name that the
+    redaction policy's password rule also matches."""
+    results = doc.get("results") if isinstance(doc, dict) else None
+    summary = results.get("summary") if isinstance(results, dict) else None
+    return [("results", "summary", "passed")] if isinstance(summary, dict) and is_count(summary.get("passed")) else []
 
 
 def parse(data: bytes) -> ReportSummary:
