@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -144,6 +146,53 @@ def test_the_cli_lists_the_catalog(ws, qa_cli, tmp_path):
     assert code == 0 and [s["name"] for s in out["skills"]] == ["qa-security"] and "limitations" not in out
     code, out = qa_cli("catalog", "list", "--skills-dir", str(tmp_path / "nope"))
     assert (code, out["error"]["code"]) == (2, "skills_dir_not_found")
+
+
+def _check_catalog(root):
+    done = subprocess.run([sys.executable, "-I", str(REPO / "tools" / "check_catalog.py"), str(root)], capture_output=True, text=True,
+                          timeout=120)
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_check_catalog_requires_a_named_step_per_key(tmp_path):
+    """FND-033 (A2-7, A7-8): a key names the step of its owner's Procedure that carries it, so a responsibility cannot rest on a
+    mention elsewhere in the text or on a reference alone."""
+    folder = _skill(tmp_path / "skills", "qa-demo")
+    text = (folder / "SKILL.md").read_text()
+    body = ("\n## Mission\n\n1. Measure. Not a step.\n\n## Procedure\n\n1. Prepare. Read the plan.\n2. Measure the load, twice.\n"
+            "3. Report (`references/r.md`). Say it.\n4. Close: check.\n5. Close: again.\n   6. Nested. Not a step.\n\n## Outputs\n\n7. Send.\n")
+    (folder / "SKILL.md").write_text(text + body)
+
+    def outcome(**entry):
+        (tmp_path / "catalog.json").write_text(json.dumps({"version": 1, "skills": ["qa-demo"],
+                                                           "responsibilities": [dict({"key": "k", "owner": "qa-demo"}, **entry)]}))
+        return _check_catalog(tmp_path)
+
+    for step in ("Prepare", "Measure the load", "Report"):
+        assert outcome(step=step) == (0, "1 skill(s) and 1 responsibility key(s) checked, 0 problem(s)\n"), step
+    for step in ("Measure", "Measure the", "Nested", "Send", "prepare", "Prepare. Read"):   # elsewhere, cut short, or not a title
+        code, out = outcome(step=step)
+        assert code == 1 and "catalog.json: step_not_found: k names the step %r" % step in out, (step, out)
+    code, out = outcome(step="Close")
+    assert code == 1 and "catalog.json: step_not_unique: k names the step 'Close'" in out, out
+    for entry in ({}, {"step": ""}, {"step": 1}):
+        code, out = outcome(**entry)
+        assert code == 1 and "catalog.json: no_step: k names no step" in out, out
+    code, out = _check_catalog(REPO)
+    assert code == 0, out
+
+
+def test_the_keys_the_audit_found_carried_by_a_pointer_have_a_step_with_the_rule():
+    """FND-033: the two keys whose skill had only a mention, or a reference, now have a step that says what is done."""
+    steps = {e["key"]: (e["owner"], e["step"]) for e in json.loads((REPO / "catalog.json").read_text(encoding="utf-8"))["responsibilities"]}
+    rules = {"adversarial-authorization-testing": ("`references/owasp-cwe-mapping.md`, \"Adversarial authorization testing\"",
+                                                   "name the check that ties it to the caller", "the answer's `Not checked:` line says so"),
+             "analyse-query-plans": ("`EXPLAIN (FORMAT JSON)`", "on realistic row counts", "the answer says that no plan was read")}
+    for key, phrases in rules.items():
+        owner, step = steps[key]
+        text = (REPO / "skills" / owner / "SKILL.md").read_text(encoding="utf-8")
+        [line] = [x for x in text.split("\n## Procedure\n", 1)[1].split("\n## ", 1)[0].split("\n") if x.partition(". ")[2].startswith(step)]
+        assert [p for p in phrases if p not in line] == [], key
 
 
 def test_the_gate_evaluation_has_one_owner_in_the_suite_catalog():

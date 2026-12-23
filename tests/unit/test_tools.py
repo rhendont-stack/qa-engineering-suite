@@ -63,6 +63,20 @@ def test_check_docs_gap_in_deviation_numbers_is_a_problem(tmp_path):
 def test_check_docs_cited_deviation_must_exist(tmp_path):
     r = check_docs(tmp_path, "## 1. A\n", deviations(3) + "\nSee deviation #9.\n", "- **BR-1.01** A.\n")
     assert r.returncode == 1 and "#9" in r.stdout
+IDS = "\n## 2. Risks\n\n| ID | Risk |\n|---|---|\n| R1 | One. |\n| R18 | Eighteen. |\n"
+def test_check_docs_tells_id_namespaces_apart(tmp_path):
+    """FND-066 (A9-1): an ID after a plan's label belongs to that plan, whether or not this document defines one like it. It is
+    listed as not checked, never read against this document's table; an ID with no label is, as before."""
+    def run(text): return check_docs(tmp_path, "## 1. A\n", P2 + IDS + "\n" + text + "\n", "- **BR-1.01** A.\n")
+    r = run("As plan 6a ruled (6a R50), and by 6a's R18, 5b T2 and R1.")
+    assert r.returncode == 0 and r.stdout.endswith("\n0 problem(s)\n"), r.stdout        # R50 is not a false positive
+    unchecked = [line for line in r.stdout.splitlines() if "not checked" in line]
+    assert [line.split(": ", 1)[1] for line in unchecked] == ["6a R50 names another plan's ID, not checked",
+                                                              "6a's R18 names another plan's ID, not checked",   # nor a silent pass
+                                                              "5b T2 names another plan's ID, not checked"], r.stdout
+    r = run("See R50 and R18, in section 6 R51, and 16a.")
+    assert r.returncode == 1 and "R50 referenced but not defined" in r.stdout and "R51 referenced but not defined" in r.stdout
+    assert "R18" not in r.stdout and "not checked" not in r.stdout and "2 problem(s)" in r.stdout
 def test_check_docs_usage_error_without_three_files():
     r = subprocess.run([sys.executable, "-I", str(TOOLS / "check_docs.py")], capture_output=True, text=True)
     assert r.returncode == 2 and "usage" in (r.stdout + r.stderr).lower()

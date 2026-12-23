@@ -1,17 +1,22 @@
-"""Checks ``catalog.json``: the skills it lists exist, and every responsibility key has exactly one owner.
+"""Checks ``catalog.json``: the skills it lists exist, and every responsibility key has exactly one owner and a step.
 
 Usage: python3 -I tools/check_catalog.py [root]      (root defaults to the current directory)
 
-``catalog.json`` is ``{"version": 1, "skills": [<name>...], "responsibilities": [{"key": ..., "owner": <skill>}...]}``.
+``catalog.json`` is ``{"version": 1, "skills": [<name>...], "responsibilities": [{"key": ..., "owner": <skill>, "step":
+<title>}...]}``.
 ``skills`` lists the skills that are built, and must equal the suite skills ``qa.catalog.list_skills`` finds under
 ``skills/``: a listed skill with no directory, or a built skill that is not listed, is a problem. A key listed twice
 (under one owner or two), a key with no owner, and an owner that is not a listed skill are problems too.
+``step`` is the title of the one numbered step in the owner's ``## Procedure`` that carries the responsibility, as the step
+opens (``3. <title>.``, or a comma, a colon or an opening bracket after it). No step, or a title that opens no step or more
+than one, is a problem. Whether the step's text is enough for the key is for a reviewer.
 
 Prints one line per problem, ``catalog.json: <kind>: <detail>``, then a count. Exit 1 on any problem.
 """
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import List, Tuple
@@ -30,6 +35,23 @@ def built_skills(root: Path) -> List[str]:
         return [entry["name"] for entry in catalog.list_skills(root / "skills")]
     except QaError:
         return []  # no skills/ yet
+
+
+def procedure_steps(root: Path, skill: str) -> List[str]:
+    """The text of each numbered step of a skill's ``## Procedure``, without its number."""
+    text = (root / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    section = text.partition("\n## Procedure\n")[2].partition("\n## ")[0]
+    return re.findall(r"^\d+\. (.*)$", section, re.M)
+
+
+def step_problem(root: Path, key: str, owner: str, step: object) -> List[Problem]:
+    if not isinstance(step, str) or not step:
+        return [("no_step", "%s names no step of %s" % (key, owner))]
+    count = sum(1 for line in procedure_steps(root, owner) if re.match(re.escape(step) + r"(?:[.,:]| \()", line))
+    if count == 1:
+        return []
+    return [("step_not_unique" if count else "step_not_found",
+             "%s names the step %r, which opens %d steps of %s's Procedure" % (key, step, count, owner))]
 
 
 def check(root: Path) -> Tuple[int, int, List[Problem]]:
@@ -55,11 +77,13 @@ def check(root: Path) -> Tuple[int, int, List[Problem]]:
     problems += [("skill_not_listed", "%s is built but not listed" % n) for n in sorted(set(built) - set(listed))]
     owners: dict = {}
     for index, item in enumerate(doc["responsibilities"]):
-        if not isinstance(item, dict) or set(item) != {"key", "owner"} or not isinstance(item["key"], str) \
+        if not isinstance(item, dict) or set(item) - {"step"} != {"key", "owner"} or not isinstance(item["key"], str) \
                 or not item["key"] or not isinstance(item["owner"], str):
-            problems.append(("shape", "responsibilities[%d] must be {\"key\": <text>, \"owner\": <skill>}" % index))
+            problems.append(("shape", "responsibilities[%d] must be {\"key\": <text>, \"owner\": <skill>, \"step\": <title>}" % index))
             continue
         owners.setdefault(item["key"], []).append(item["owner"])
+        if item["owner"] in listed and item["owner"] in built:
+            problems += step_problem(root, item["key"], item["owner"], item.get("step"))
     for key, names in sorted(owners.items()):
         if len(names) > 1:
             problems.append(("several_owners", "%s is claimed %d times (%s)" % (key, len(names), ", ".join(sorted(names)))))

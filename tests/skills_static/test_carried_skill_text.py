@@ -468,7 +468,7 @@ def test_gate_evaluate_has_one_owner_rule_in_every_skill_that_names_it():
         assert line.startswith(step + "Gate, only when no orchestrator plan is loaded (Boundaries)."), line[:120]
         assert "- In an orchestrator's plan, " in outputs(skill) and "`qa-reporting` evaluates the gate (<PLAN-id>)" in outputs(skill), skill
     produced = json.loads((REPO / "catalog.json").read_text(encoding="utf-8"))["responsibilities"]
-    assert {"key": "gate-evaluation", "owner": "qa-reporting"} in produced
+    assert [(e["owner"], e["step"]) for e in produced if e["key"] == "gate-evaluation"] == [("qa-reporting", "Evaluate the gate")]
 
 
 MOBILE = SKILLS / "qa-mobile"

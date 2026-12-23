@@ -1,7 +1,8 @@
 """Consistency checks for the Phase 1 and Phase 2 proposal documents and the brief.
 
 Usage: python3 -I tools/check_docs.py <phase-1.md> <phase-2.md> <brief.md>
-Prints problems and a count; exit code 1 if any were found, 2 on a usage error.
+Prints problems and a count; exit code 1 if any were found, 2 on a usage error. An ID that follows a plan's label ("6a R18",
+"6a's F2") is that plan's, not the document's own ID of the same name: it is listed as not checked and is not a problem.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ EXTERNAL_LINK = re.compile(r"\[[^\]]*\]\(https?://[^)\s]*\)")
 BRIEF_ID = r"BR-\d+(?:\.[A-Za-z0-9]+)+"
 BRIEF_DEFINITION = re.compile(r"^- \*\*(%s)\*\*" % BRIEF_ID, re.M)
 CITED_ID = re.compile(r"(%s)(?:\([a-z]\))?" % BRIEF_ID)
+PLAN_LABEL = re.compile(r"\b\d{1,2}[a-z](?:'s|\u2019s)? $")
 
 
 def without_external_links(line):
@@ -120,6 +122,10 @@ def check_ids(name, text):
             if prefix == "A" and re.search(r"API\d|A\d:", ctx):
                 continue
             if prefix == "F" and "FND" in ctx:
+                continue
+            label = PLAN_LABEL.search(line, 0, m.start())
+            if label:
+                print(f"{name}:{ln}: {label.group()}{ident} names another plan's ID, not checked")
                 continue
             if ident not in defined[prefix]:
                 problems.append(f"{name}:{ln}: {ident} referenced but not defined")

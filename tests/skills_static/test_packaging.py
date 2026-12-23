@@ -56,6 +56,34 @@ def entry(doc, name):
     return next(e for e in doc["plugins"] if e["name"] == name)
 
 
+def test_vendor_kernel_write_converges_on_a_target_without_a_launcher(tmp_path):
+    """5a-L82: what write mode leaves is what check mode accepts, whatever vendored name a target held that is not for it."""
+    shutil.copytree(REPO / "shared", tmp_path / "shared", ignore=shutil.ignore_patterns("__pycache__"))
+    write_skill(tmp_path, "qa-demo")
+    plugin, skill = tmp_path / GUARD / "scripts", tmp_path / "skills" / "qa-demo" / "scripts"
+    for scripts in (plugin, skill):
+        scripts.mkdir(parents=True)
+        (scripts / "own.py").write_text("x = 1\n")
+
+    def vendor(*mode):
+        done = subprocess.run([sys.executable, "-I", str(REPO / "tools" / "vendor_kernel.py"), *mode, "--root", str(tmp_path)],
+                              capture_output=True, text=True, timeout=120)
+        return done.returncode, done.stdout + done.stderr
+
+    assert vendor()[0] == 0 and vendor("--check")[0] == 0
+    (plugin / "qa.py").write_text("stray\n")                   # the launcher is for a skill
+    (skill / "launcher.sha256").write_text("stray\n")          # and its hash for a plugin
+    code, out = vendor("--check")
+    assert code == 1 and "extra: qa.py" in out and "extra: launcher.sha256" in out and "2 difference(s)" in out, out
+    code, out = vendor()
+    assert code == 0 and "removed %s/scripts/qa.py" % GUARD in out and "removed skills/qa-demo/scripts/launcher.sha256" in out, out
+    code, out = vendor("--check")
+    assert code == 0, out
+    assert not (plugin / "qa.py").exists() and not (skill / "launcher.sha256").exists()
+    assert (skill / "qa.py").is_file() and (plugin / "launcher.sha256").is_file()
+    assert (plugin / "own.py").read_text() == (skill / "own.py").read_text() == "x = 1\n"
+
+
 def test_packaging_accepts_the_shipped_manifest():
     code, out = check(REPO)
     assert code == 0 and out.strip().endswith("0 problem(s)"), out

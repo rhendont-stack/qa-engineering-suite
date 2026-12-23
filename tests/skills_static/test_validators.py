@@ -83,9 +83,7 @@ def test_vendor_kernel_covers_the_guard_plugin(tmp_repo):
     data = bytearray(changed.read_bytes()); data[10] ^= 1; changed.write_bytes(bytes(data))
     code, out = tool("vendor_kernel.py", "--check", "--root", tmp_repo)
     assert code == 1 and "plugins/qa-command-guard/scripts: differs: _kernel/qa/ids.py" in out and "1 difference" in out
-    (scripts / "qa.py").write_text("")   # a launcher does not belong in the plugin
-    assert "extra: qa.py" in tool("vendor_kernel.py", "--check", "--root", tmp_repo)[1]
-    assert tool("vendor_kernel.py", "--root", tmp_repo)[0] == 0   # writing replaces the kernel; the stray file is for a human
+    assert tool("vendor_kernel.py", "--root", tmp_repo)[0] == 0
     assert (scripts / "guard_hook.py").read_text() == "x = 1\n"
 
 
@@ -192,6 +190,72 @@ def test_validator_rejects_a_plain_scalar_indicator_in_an_agent_frontmatter(tmp_
     assert code == 1 and "agents/qa-demo.md: bad_quoted_scalar:" in out and "1 problem(s)" in out, out
 
 
+def test_kernel_policy_texts_cite_no_section_numbers(tmp_skill, tmp_repo):
+    """FND-024 (A1-6): a policy's reason is shown to the person whose command is refused, who has no design document to open.
+    The kernel's sources may cite one; its policies may not, in the shared copy or in a skill's."""
+    assert [p.name for p in sorted((REPO / "shared" / "policies").rglob("*.json")) if "\u00a7" in json.dumps(json.loads(p.read_text(encoding="utf-8")),
+                                                                                                             ensure_ascii=False)] == []
+    assert tool("vendor_kernel.py", "--root", tmp_repo)[0] == 0
+    code, out = tool("validate_skills.py", tmp_repo)
+    assert code == 0, out
+    policy = tmp_skill / "scripts" / "_kernel" / "policies" / "command-guard.json"
+    doc = json.loads(policy.read_text(encoding="utf-8"))
+    doc["rules"][0]["reason"] += " (\u00a71.2)"
+    for escaped in (False, True):                                             # as the character, and as its JSON escape
+        policy.write_text(json.dumps(doc, ensure_ascii=escaped), encoding="utf-8")
+        code, out = tool("validate_skills.py", tmp_repo)
+        assert code == 1 and "_kernel/policies/command-guard.json: section_sign:" in out and "1 problem(s)" in out, out
+
+
+NAMED = {   # what a text of a skill holds, the kind of problem, and the file it is reported in
+    "a_missing_reference": ("Read `references/gone.md` first.", "missing_path"),
+    "a_missing_script_in_a_command": ("Command: `python3 <skill-dir>/scripts/gone.py --root .`.", "missing_path"),
+    "a_missing_asset_in_a_fence": ("```sh\npython3 x.py --template <skill-dir>/assets/gone.json\n```", "missing_path"),
+    "raw_git": ("Run `git status` before you start.", "raw_git"),
+    "raw_git_with_options": ("```sh\ncd x && git -C . log -1\n```", "raw_git"),
+    "a_host_variable": ("Run `python3 ${CLAUDE_SKILL_DIR}/scripts/x.py`.", "host_variable"),
+    "a_bare_host_variable": ("The path is in CLAUDE_PLUGIN_ROOT.", "host_variable"),
+    "host_arguments": ("Answer $ARGUMENTS now.", "host_variable"),
+}
+FINE = ("Read `references/notes.md` and `references/`; copy `assets/plans/<mode>.json`; a project's own `scripts/deploy*`; "
+        "`python3 <skill-dir>/scripts/git_read.py status`; the git history; `${{ github.sha }}`; https://example.com/assets/x.png.")
+
+
+def test_validator_reports_missing_named_paths_orphans_raw_git_and_host_variables(tmp_skill, tmp_repo):
+    """FND-027 (A1-12): the rules that held only by a hand search. They are read in SKILL.md, in a skill's other Markdown and in
+    the agents, not in a skill's evals."""
+    md, notes = tmp_skill / "SKILL.md", tmp_skill / "references" / "notes.md"
+    (tmp_skill / "scripts").mkdir()
+    (tmp_skill / "scripts" / "git_read.py").write_text("import _shared\n")
+    (tmp_skill / "scripts" / "_shared.py").write_text("X = 1\n")             # named by nothing but the script that imports it
+    (tmp_skill / "assets" / "rules").mkdir(parents=True)
+    (tmp_skill / "assets" / "rules" / "one.yaml").write_text("a: 1\n")       # its directory is named
+    (tmp_skill / "evals").mkdir()
+    (tmp_skill / "evals" / "case.md").write_text(" ".join(text for text, _kind in NAMED.values()))
+    good_md, good_notes = md.read_text() + "\n" + FINE + "\n", "Notes, and `assets/rules/`.\n"
+    md.write_text(good_md); notes.write_text(good_notes)
+    code, out = tool("validate_skills.py", tmp_repo)
+    assert code == 0, out
+    for case, (text, kind) in sorted(NAMED.items()):
+        for path, good in ((md, good_md), (notes, good_notes)):
+            path.write_text(good + "\n" + text + "\n")
+            code, out = tool("validate_skills.py", tmp_repo)
+            where = path.relative_to(tmp_repo).as_posix()
+            assert code == 1 and "%s: %s: " % (where, kind) in out and "1 problem(s)" in out, (case, out)
+            path.write_text(good)
+    for name in ("references/lost.md", "scripts/lost.py", "assets/lost.json"):
+        (tmp_skill / name).write_text("x = 1\n")
+        code, out = tool("validate_skills.py", tmp_repo)
+        assert code == 1 and "skills/qa-demo/%s: orphan_file: " % name in out and "1 problem(s)" in out, out
+        (tmp_skill / name).unlink()
+    agents = tmp_repo / "agents"
+    agents.mkdir()
+    for case in ("raw_git", "a_host_variable"):
+        (agents / "qa-demo.md").write_text("---\nname: qa-demo\n---\n\n%s\n" % NAMED[case][0])
+        code, out = tool("validate_skills.py", tmp_repo)
+        assert code == 1 and "agents/qa-demo.md: %s: " % NAMED[case][1] in out and "1 problem(s)" in out, out
+
+
 def test_validator_ignores_the_vendored_kernel_but_not_a_link_out_of_the_skill(tmp_skill, tmp_repo):
     assert tool("vendor_kernel.py", "--root", tmp_repo)[0] == 0   # kernel sources cite section numbers
     assert tool("validate_skills.py", tmp_repo)[0] == 0
@@ -204,14 +268,14 @@ def test_validator_ignores_the_vendored_kernel_but_not_a_link_out_of_the_skill(t
 
 def _catalog(root, skills, entries):
     (root / "catalog.json").write_text(json.dumps({"version": 1, "skills": skills,
-                                                   "responsibilities": [{"key": k, "owner": o} for k, o in entries]}))
+                                                   "responsibilities": [{"key": k, "owner": o, "step": "Review"} for k, o in entries]}))
 
 
 def test_catalog_refuses_two_owners_for_one_key(tmp_path):
     for name in ("qa-a", "qa-b"):
         d = tmp_path / "skills" / name
         d.mkdir(parents=True)
-        (d / "SKILL.md").write_text(FRONTMATTER.replace("qa-demo", name))
+        (d / "SKILL.md").write_text(FRONTMATTER.replace("qa-demo", name) + "\n## Procedure\n\n1. Review. Read the suite.\n")
     _catalog(tmp_path, ["qa-a", "qa-b"], [("test-suite-changes", "qa-a")])
     assert tool("check_catalog.py", tmp_path)[0] == 0
     _catalog(tmp_path, ["qa-a", "qa-b"], [("test-suite-changes", "qa-a"), ("test-suite-changes", "qa-b")])

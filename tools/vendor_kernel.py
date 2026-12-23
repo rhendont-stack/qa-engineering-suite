@@ -176,11 +176,17 @@ def differences(expected: Dict[str, bytes], actual: Dict[str, bytes]) -> List[st
     return found
 
 
-def write(scripts: Path, expected: Dict[str, bytes]) -> None:
-    """Replaces ``scripts/_kernel`` with ``expected``; the launcher is written, and made non-executable, only if expected."""
+def write(scripts: Path, expected: Dict[str, bytes]) -> List[str]:
+    """Replaces ``scripts/_kernel`` with ``expected``; the launcher is written, and made non-executable, only if expected.
+
+    A vendored file that this kind of target does not hold (the launcher in a plugin, its hash in a skill) is removed, so that
+    ``--check`` accepts what this leaves. Returns the names removed."""
     kernel = scripts / "_kernel"
     if kernel.exists():  # unsafe() has already refused a link here
         shutil.rmtree(str(kernel))
+    removed = [name for name in ("qa.py", LAUNCHER_HASH) if name not in expected and (scripts / name).exists()]
+    for name in removed:
+        (scripts / name).unlink()
     launcher = scripts / "qa.py"
     for name, data in expected.items():
         target = scripts / name
@@ -188,6 +194,7 @@ def write(scripts: Path, expected: Dict[str, bytes]) -> None:
         target.write_bytes(data)
     if "qa.py" in expected:
         launcher.chmod(0o644)  # it is run as ``python3 qa.py``, never as an executable
+    return removed
 
 
 def main(argv: List[str]) -> int:
@@ -251,7 +258,8 @@ def main(argv: List[str]) -> int:
                 print("%s: %s" % (scripts.relative_to(root).as_posix(), line))
                 problems += 1
         else:
-            write(scripts, wanted)
+            for name in write(scripts, wanted):
+                print("removed %s/%s" % (scripts.relative_to(root).as_posix(), name))
             print("vendored %s" % target.relative_to(root).as_posix())
     if check:
         print("%d skill(s) and %d plugin(s) checked, %d difference(s)" % (len(skills), len(plugins), problems))
