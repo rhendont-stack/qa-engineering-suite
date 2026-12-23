@@ -326,10 +326,12 @@ def workload(doc: Dict[str, Any], max_vus: int, max_duration_s: int, max_rps: Op
     options = {"scenarios": {"load": scenario}, "thresholds": thresholds(doc.get("thresholds")), "discardResponseBodies": True,
                "summaryTrendStats": ["avg", "min", "med", "max", "p(90)", "p(95)", "p(99)"]}
     data = {"name": name, "model": model, "think_time_s": think, "request_timeout": "%ds" % timeout_s, "requests": requests}
-    shape = {"name": name, "model": model, "vus": vus, "peak_vus": doc.get("peak_vus"), "duration_s": duration_s, "think_time_s": think,
+    shape = {"name": name, "model": model, "vus": vus, "duration_s": duration_s, "think_time_s": think,
              "rate_per_s": doc.get("rate_per_s"), "most_requests_per_s": round(bound, 3),
              "requests": ["%s %s" % (r["method"], r["path"]) for r in requests],
              "thresholds": {k: [i["threshold"] for i in v] for k, v in options["thresholds"].items()}}
+    if model == "stress":
+        shape["peak_vus"] = doc["peak_vus"]
     return {"script": data, "options": options}, shape
 
 

@@ -21,8 +21,9 @@ gives no row, no label and no threshold verdict. Each row is labelled:
 * ``derived``: computed here from the rows above it, with the formula given.
 
 Rows: ``http_req_duration`` avg, med, p(90), p(95), p(99), max (ms); ``http_req_failed`` rate (the error rate);
-``http_reqs`` count and rate (the throughput, requests a second); ``iterations`` count; ``vus_max`` max; and, derived, the
-successful requests a second (``http_reqs.rate * (1 - http_req_failed.rate)``) and the error rate as a percentage. A
+``http_reqs`` count and rate (the throughput, requests a second); ``iterations`` count; ``vus`` max (the most users active at
+once); ``vus_max`` max (the users k6 set up); and, derived, the successful requests a second
+(``http_reqs.rate * (1 - http_req_failed.rate)``) and the error rate as a percentage. A
 statistic the report does not hold is left out, never guessed. The threshold verdicts (each objective, ``ok`` or crossed)
 come from the stored summary when it can be read.
 
@@ -247,21 +248,27 @@ def table(root: Path, execution: str) -> Dict[str, Any]:
     return out
 
 
-def write_table(root: Path, execution: str, data: bytes) -> str:
-    parts = [".qa", "work", "performance", "perf-%s.json" % execution]
+def no_link_on_the_way(root: Path, parts: Sequence[str], create: bool) -> None:
+    """Every folder of ``parts`` is a real directory; with ``create``, only the last one may be made (``.qa/work/`` comes
+    from ``qa init``)."""
     here = root
-    for position, part in enumerate(parts[:-1]):
+    for position, part in enumerate(parts):
         here = here / part
         try:
             mode = os.lstat(str(here)).st_mode
         except FileNotFoundError:
-            if position != len(parts) - 2:
-                raise Refused("%s does not exist (run the kernel's init first)" % "/".join(parts[:position + 1])) from None
+            if not create or position != len(parts) - 1:
+                raise Refused("%s does not exist (run the kernel's init first)" % here.relative_to(root).as_posix()) from None
             os.mkdir(str(here))
             continue
         if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
-            raise Refused("%s is a link or not a directory" % "/".join(parts[:position + 1]))
-    workspace.write_atomic(here / parts[-1], data)
+            raise Refused("%s is a link or not a directory" % here.relative_to(root).as_posix())
+
+
+def write_table(root: Path, execution: str, data: bytes) -> str:
+    parts = [".qa", "work", "performance", "perf-%s.json" % execution]
+    no_link_on_the_way(root, parts[:-1], create=True)
+    workspace.write_atomic(root.joinpath(*parts), data)
     return "/".join(parts)
 
 

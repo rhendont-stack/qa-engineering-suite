@@ -225,16 +225,13 @@ def entry_hints(rel: str, text: str, language: str) -> List[Dict[str, Any]]:
     return hints
 
 
-def package_json_hints(root: Path, names: List[str]) -> List[Dict[str, Any]]:
+def package_json_hints(root: Path, names: List[str], limitations: List[str]) -> List[Dict[str, Any]]:
+    """What each ``package.json`` says of entry points; one that is not read or not parsed is named in ``limitations``."""
     hints = []
     for rel in names:
         if rel.rsplit("/", 1)[-1] != "package.json":
             continue
-        text = _repo.read_text(root, rel)
-        try:
-            doc = json.loads(text or "")
-        except _repo.PARSE_ERRORS:
-            continue
+        doc = _repo.read_manifest(root, rel, limitations)
         if not isinstance(doc, dict):
             continue
         for key in ("main", "bin"):
@@ -253,7 +250,7 @@ def analyse(root: Path) -> Dict[str, Any]:
     limitations: List[str] = []
     modules: List[Dict[str, Any]] = []
     signals: List[Dict[str, Any]] = []
-    hints = package_json_hints(root, names)
+    hints = package_json_hints(root, names, limitations)
     for rel in names:
         language = _repo.language_of(rel)
         if language not in SUPPORTED:

@@ -54,14 +54,15 @@ def _path(source_root: Optional[str], mutated_class: str, source_file: str) -> s
 
 
 def _source(path: str, source_root: Optional[str], not_read: List[Dict[str, str]]) -> str:
-    """The source's text, or an empty one: no root was given, the file is not there, or it is not read (named in ``not_read``)."""
+    """The source's text with ``\\n`` line endings, or an empty one: no root was given, the file is not there, or it is not
+    read (named in ``not_read``)."""
     if not source_root or not os.path.lexists(path):
         return ""
     if _mutation.leaves(Path(source_root.strip("/")), Path(path)):
         not_read.append({"file": path, "why": "a link leads out of the source root"})
         return ""
     try:
-        return _mutation.read_file(Path(path), _mutation.MAX_SOURCE).decode("utf-8", "replace")
+        return _mutation.read_file(Path(path), _mutation.MAX_SOURCE).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
     except OSError as exc:
         not_read.append({"file": path, "why": exc.strerror or str(exc)})
         return ""

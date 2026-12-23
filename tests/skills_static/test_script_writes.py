@@ -140,6 +140,8 @@ COPIED = (
       "qa-release/scripts/workflow_scan.py", "qa-security/scripts/unicode_scan.py")),
     (("_no_link_between", "report_path", "write_report", "write_new"),
      ("qa-database/scripts/migration_roundtrip.py", "qa-database/scripts/query_trace.py")),
+    # the folder walker of the two scripts that write under .qa/work/performance/ through the kernel's atomic write
+    (("no_link_on_the_way",), ("qa-performance/scripts/k6_script.py", "qa-performance/scripts/perf_table.py")),
 )
 # (script, function) -> why its exclusive create is neither one of the copies nor the kernel's write.
 OWN_WRITE = {
@@ -151,6 +153,42 @@ OWN_WRITE = {
 def definitions(path) -> Dict[str, str]:
     source = path.read_text(encoding="utf-8")
     return {node.name: ast.get_source_segment(source, node) for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)}
+
+
+def constants_used(path, names) -> Dict[str, str]:
+    """The module-level assignments of ``path`` that the functions ``names`` read, each as its source text."""
+    source = path.read_text(encoding="utf-8")
+    body = ast.parse(source).body
+    assigned = {target.id: ast.get_source_segment(source, node.value) for node in body if isinstance(node, ast.Assign)
+                for target in node.targets if isinstance(target, ast.Name)}
+    used = {name for node in body if isinstance(node, ast.FunctionDef) and node.name in names for name in names_in(node)}
+    return {name: text for name, text in assigned.items() if name in used}
+
+
+def test_the_copies_use_the_same_constants():
+    """FND-063: the text of a copy is the same in its family, and so is each constant it reads; ``WORK_DIR`` alone differs, and
+    is the script's own directory under ``.qa/work/``."""
+    seen = set()
+    for names, scripts in COPIED:
+        found = {script: constants_used(REPO / "skills" / script, names) for script in scripts}
+        for script, constants in found.items():
+            seen |= set(constants)
+            if "WORK_DIR" in constants:
+                assert constants.pop("WORK_DIR") == '".qa/work/%s"' % script.split("/")[0][len("qa-"):], script
+        assert len({tuple(sorted(constants.items())) for constants in found.values()}) == 1, found
+    assert {"WORK_DIR", "EVIDENCE_DIR"} <= seen                              # the check reads what the copies use
+
+
+def test_every_folder_walker_is_a_pinned_copy():
+    """FND-063: a function that makes each missing folder of a path itself, looking at every part, is one of the listed copies or
+    is named here with its reason."""
+    own = {("qa-codebase-intelligence/scripts/write_map.py", "_guard"): "makes .qa/ and .qa/map/ only, and refuses in the map's own codes"}
+    pinned = {(script, name) for names, scripts in COPIED for script in scripts for name in names}
+    walkers = {(path.relative_to(REPO / "skills").as_posix(), function.name) for path in SCRIPT_FILES
+               for node, function in functions_with_parents(ast.parse(path.read_text(encoding="utf-8")))
+               if function is not None and isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "mkdir"
+               and isinstance(node.func.value, ast.Name) and node.func.value.id == "os"}
+    assert walkers - pinned == set(own), sorted(walkers - pinned)
 
 
 def test_no_link_write_copies_are_identical_or_use_the_kernel():
@@ -218,11 +256,15 @@ def schema_limits(root):
     (folder / "0005_e.sql").write_bytes(b"-- caf\xe9\nCREATE TABLE e (id INTEGER PRIMARY KEY);\n")
     sized(root / "lib" / "big.py", 2 * MIB + 1, fill=b"#")
     os.mkfifo(str(root / "lib" / "pipe.py"))
-    code, body, _ = skill_script(root, "qa-database/scripts/schema_model.py", "--migrations", "db", "--code", "lib")
+    (root / "real.py").write_text("x = 1\n", encoding="utf-8")
+    for link in (root / "lib" / "z_link.py", root / "given.py"):                 # found in a folder, and named on the command line
+        os.symlink(str(root / "real.py"), str(link))
+    code, body, _ = skill_script(root, "qa-database/scripts/schema_model.py", "--migrations", "db", "--code", "lib", "--code", "given.py")
     assert (code, body["files"], body["tables"]) == (0, 3, 3), body
     assert [(u["location"], u["text"], u["why"]) for u in body["unreadable"]] == [
         ("db/0002_b.sql:1", "", "not read: over 2 MiB"), ("db/0004_d.sql:1", "", "not read: not a regular file"),
-        ("lib/big.py:1", "", "not read: over 2 MiB"), ("lib/pipe.py:1", "", "not read: not a regular file")]
+        ("lib/big.py:1", "", "not read: over 2 MiB"), ("lib/pipe.py:1", "", "not read: not a regular file"),
+        ("lib/z_link.py:1", "", "not read: a link"), ("given.py:1", "", "not read: a link")]
 
 
 def weak_words_limits(root):
@@ -325,6 +367,116 @@ def test_a_source_nested_too_deeply_to_parse_is_listed_and_the_scan_goes_on(tmp_
     (tmp_path / "openapi.json").write_text('{"paths": {}}', encoding="utf-8")
     body = skill_script(tmp_path, "qa-api-testing/scripts/endpoint_inventory.py", "scan", "--spec", "openapi.json")[1]
     assert body["routes_found"] == 1 and body["unreadable"] in ((1,) if form == "unary" else (0, 1))
+
+
+def test_a_manifest_that_is_not_read_is_listed(tmp_path):
+    """FND-072: a ``package.json`` that is nested too deeply, or over the size limit, is named among the limitations of both
+    scripts that read it, once in a draft that joins the two."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}, "x": ' + DEEP_JSON + "}", encoding="utf-8")
+    sized(tmp_path / "web" / "package.json", MIB + 1, b"{}")
+    (tmp_path / "a.test.js").write_text("test('a', () => {});\n", encoding="utf-8")
+    folder = "qa-codebase-intelligence/scripts/"
+    for script, args, key in (("import_graph.py", (), "limitations"), ("inventory_tests.py", (), "limitations"),
+                              ("write_map.py", ("draft",), "_limitations")):
+        body = skill_script(tmp_path, folder + script, *args)[1]
+        body = body.get("draft", body)
+        named = [line for line in body[key] if "package.json: not " in line]
+        assert len(named) == 2 and named[0].startswith("package.json: not parsed (") and named[1].startswith("web/package.json: not read ("), named
+
+
+# --------------------------------------------------------------------------- line endings (fix round 1, I3 and M2)
+
+PRODUCERS = REPO / "tests" / "corpus" / "producers"
+
+
+def with_endings(text, eol):
+    return text.replace("\r\n", "\n").replace("\n", eol).encode("utf-8")
+
+
+def put_copy(source, target, eol):
+    """A copy of a tree of text files with ``eol`` at the end of every line."""
+    for path in sorted(p for p in source.rglob("*") if p.is_file()):
+        there = target / path.relative_to(source)
+        there.parent.mkdir(parents=True, exist_ok=True)
+        there.write_bytes(with_endings(path.read_text(encoding="utf-8"), eol))
+
+
+def weakening_answer(root, eol):
+    change = ("diff --git a/tests/test_a.py b/tests/test_a.py\n--- a/tests/test_a.py\n+++ b/tests/test_a.py\n@@ -1,3 +1,4 @@\n import app\n"
+              "+" "@pytest.mark.skip\n def test_a():\n-    assert app.a() == 3\n+    assert app.a()\n")
+    (root / "c.diff").write_bytes(with_endings(change, eol))
+    body = skill_script(root, "qa-regression-guard/scripts/test_weakening_scan.py", "--diff", "c.diff")[1]
+    assert body["counts"].get("skip-added") == 1, body
+    return body
+
+
+def schema_answer(root, eol):
+    (root / "db").mkdir()
+    (root / "db" / "1.up.sql").write_bytes(with_endings("CREATE TABLE t (\n id INTEGER PRIMARY KEY,\n b INTEGER NOT NULL\n);\nGRANT ALL\n ON t TO x;\n", eol))
+    (root / "app.py").write_bytes(with_endings("import db\n\nq = '''INSERT INTO t\n (id) VALUES (1)'''\n", eol))
+    body = skill_script(root, "qa-database/scripts/schema_model.py", "--migrations", "db", "--code", "app.py")[1]
+    assert body["unreadable"] and [lead["location"] for lead in body["leads"] if lead["rule"] == "not-null-without-value"] == ["app.py:3"], body
+    return body, json.loads((root / body["model"]).read_text(encoding="utf-8"))
+
+
+def smells_answer(root, eol):
+    (root / "test_a.py").write_bytes(with_endings("import time\n\n\ndef test_a():\n    time.sleep(1)\n\n\ndef test_b():\n    assert True\n", eol))
+    (root / "a.test.js").write_bytes(with_endings("it.skip('x', () => {\n  expect(a).toBe(1);\n});\n"
+                                                    "test('y', () => {\n  try {\n    f();\n  } catch (e) {\n  }\n});\n", eol))
+    body = skill_script(root, "qa-mutation/scripts/test_smells.py")[1]
+    assert {"sleep-based", "tautological", "catch-all"} <= {hit["rule"] for hit in body["smells"]}, body
+    return body
+
+
+def pit_answer(root, eol):
+    put_copy(PRODUCERS / "gradle_pitest" / "src", root / "src", eol)
+    (root / "m.xml").write_bytes(with_endings((PRODUCERS / "gradle_pitest" / "captured" / "mutations.xml").read_text(encoding="utf-8"), eol))
+    body = skill_script(root, "qa-mutation/scripts/pit_to_report.py", "--xml", "m.xml", "--source-root", "src/main/java", "--out", ".qa/work/r.json")[1]
+    report = json.loads((root / ".qa" / "work" / "r.json").read_text(encoding="utf-8"))
+    assert all(f["source"] for f in report["files"].values()), body
+    return body, report
+
+
+def mutmut_answer(root, eol):
+    put_copy(PRODUCERS / "mutmut_mutation", root / "m", eol)
+    body = skill_script(root, "qa-mutation/scripts/mutmut_to_report.py", "--root", "m", "--mutants", "m/captured/mutants", "--out", ".qa/work/r.json")[1]
+    report = json.loads((root / ".qa" / "work" / "r.json").read_text(encoding="utf-8"))
+    assert all(f["source"] for f in report["files"].values()), body
+    return body, report
+
+
+def endpoints_answer(root, eol):
+    put_copy(REPO / "fixtures" / "rest-api", root, eol)
+    script = "qa-api-testing/scripts/endpoint_inventory.py"
+    out = root / ".qa" / "work" / "api" / "inventory.json"
+    scanned = skill_script(root, script, "scan", "--spec", "openapi.yaml")[1]
+    first = json.loads(out.read_text(encoding="utf-8"))
+    out.write_bytes(with_endings(out.read_text(encoding="utf-8"), eol))
+    marked = skill_script(root, script, "mark", "--operation", "GET /health", "--status", "not_run", "--reason", "x")[1]
+    assert scanned["routes_found"] and marked["ok"] is True, (scanned, marked)
+    return scanned, first, marked, json.loads(out.read_text(encoding="utf-8"))
+
+
+def map_answer(root, eol):
+    script = "qa-codebase-intelligence/scripts/write_map.py"
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "d.json").write_bytes(with_endings(json.dumps({"schema_version": 1, "stack": []}, indent=2) + "\n", eol))
+    from_file = skill_script(root, script, "validate", "d.json")[1]
+    from_stdin = skill_script(root, script, "write", "--draft", "-", stdin=with_endings('{\n"stack": []\n}\n', eol).decode("utf-8"))[1]
+    assert from_file["errors"] and from_stdin["ok"] is False, (from_file, from_stdin)
+    return from_file, from_stdin
+
+
+@pytest.mark.parametrize("eol", ["\r\n", "\r"], ids=["crlf", "cr"])
+@pytest.mark.parametrize("answer", [weakening_answer, schema_answer, smells_answer, pit_answer, mutmut_answer, endpoints_answer, map_answer],
+                         ids=lambda answer: answer.__name__)
+def test_a_file_with_other_line_endings_gives_the_same_result(tmp_path, answer, eol):
+    """Each reader that moved from a text-mode read to a limited read of bytes still turns CR LF, and CR alone, into LF."""
+    twins = []
+    for name, ending in (("lf", "\n"), ("other", eol)):
+        (tmp_path / name).mkdir()
+        twins.append(answer(tmp_path / name, ending))
+    assert twins[0] == twins[1]
 
 
 def test_the_smell_scan_names_a_test_file_it_does_not_read(tmp_path):

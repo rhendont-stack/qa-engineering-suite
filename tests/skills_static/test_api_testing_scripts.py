@@ -223,6 +223,49 @@ def test_cited_executions_are_checked_against_recorded_executions(f2):
     assert code == 0 and {o["operation"]: o for o in inventory(f2)["operations"]}["GET /health"]["execution"] == ran, body
 
 
+@pytest.mark.parametrize("status, activity, says", [
+    ("passed", "test-execution-local", None), ("failed", "test-execution-local", None), ("passed", "dast-passive", None),
+    ("failed", "dast-active", None), ("passed", "load-test", None),
+    ("inconclusive", "test-execution-local", "could not tell"), ("blocked", "test-execution-local", "checked nothing"),
+    ("not_run", "dast-passive", "checked nothing"), ("passed", "static-analysis", "sends the API no request"),
+    ("failed", "static-analysis", "sends the API no request"), ("passed", "git-history-scan", "sends the API no request"),
+    ("passed", None, "sends the API no request"), (None, "test-execution-local", "checked nothing")])
+def test_verified_takes_only_a_finished_run_that_exercises_the_api(monkeypatch, status, activity, says):
+    """R49: the kernel's own word for the run decides: ``passed`` or ``failed``, of an activity that calls the API. The refusal
+    says why, and a citation beside ``blocked`` or ``not_run`` stays open to any recorded run."""
+    module = load()
+    record = {"id": EXE_ID, "status": status, "activity": activity}
+    answer = json.dumps({"ok": True, "state": {EXE_ID: record}}).encode("utf-8")
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=answer, stderr=b""))
+    problem = module.execution_problem(EXE_ID, "verified")
+    assert problem is None if says is None else (EXE_ID in problem and says in problem), problem
+    assert module.execution_problem(EXE_ID, "blocked") is None and module.execution_problem(EXE_ID, "not_run") is None
+
+
+def test_a_timed_out_run_and_a_static_analysis_run_verify_nothing(f2):
+    """R49, with real records: a run the kernel ended, one whose declared report is missing, and a contract lint's activity."""
+    run("scan", "--spec", "openapi.yaml", cwd=f2)
+    recorded(f2)
+    before = inventory(f2)
+    late = kernel(f2, "run", "--timeout", "1", "--", sys.executable, "-c", "import time; time.sleep(30)")
+    missing = kernel(f2, "run", "--report", "junit:{evidence}/none.xml", "--", sys.executable, "-c", "pass")
+    lint = kernel(f2, "run", "--activity", "static-analysis", "--", "git", "--version")
+    assert (late["status"], missing["status"]) == ("inconclusive", "inconclusive") and lint["status"] == "passed", (late, missing, lint)
+    for exe, says in ((late, "could not tell"), (missing, "could not tell"), (lint, "sends the API no request")):
+        code, body, _ = run("mark", "--operation", "GET /health", "--status", "verified", "--execution", exe["execution"], cwd=f2)
+        assert code == 2 and says in body["error"], body
+    assert inventory(f2) == before
+
+
+def test_the_text_says_which_runs_can_verify_and_the_contract_lint_declares_its_activity():
+    skill = SCRIPT.parents[1]
+    rule = "only a run recorded as `passed` or `failed` whose activity exercises the API"
+    for path in (skill / "SKILL.md", skill / "references" / "checks.md"):
+        assert rule in path.read_text(encoding="utf-8"), path
+    [leg] = re.findall(r"^```qa-leg spectral [^\n]*\n(.*?)\n```$", (skill / "references" / "tools.md").read_text(encoding="utf-8"), re.M | re.S)
+    assert " --activity static-analysis " in leg
+
+
 def test_mark_refuses_an_inventory_outside_qa_work(f2):
     (f2 / "inv.json").write_text(json.dumps({"operations": []}), encoding="utf-8")
     code, body, _ = run("mark", "--inventory", "inv.json", "--operation", "GET /health", "--status", "blocked", "--reason", "x",

@@ -158,13 +158,39 @@ def test_a_stress_workload_ramps_past_the_load_objective(tmp_path):
 def test_the_skill_says_what_a_stress_run_shows_and_the_table_gives_the_users_it_reached():
     model = WORKLOAD_MD.read_text(encoding="utf-8")
     assert "- **Stress** (`ramping-vus`)" in model and "| `peak_vus` | stress only |" in model
-    assert "A load run says whether" in model and "a stress run says whether" in model
+    assert "A load run says whether" in model
     assert "`stress`" in (SKILL / "SKILL.md").read_text(encoding="utf-8")
     spec = importlib.util.spec_from_file_location("qa_performance_perf_table_for_stress", str(PERF_TABLE))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     rows = module.rows_of({"vus": {"value": 0, "min": 0, "max": 14}, "vus_max": {"max": 20}}, "simulated", "EXE-X")
     assert [(r["metric"], r["stat"], r["value"]) for r in rows] == [("vus", "max", 14.0), ("vus_max", "max", 20.0)]
+
+
+def test_a_passed_stress_run_is_not_called_a_result_at_the_peak():
+    """Fix round 1, I5: the thresholds are judged over the whole run, calm part included, so a pass says nothing of the peak
+    alone, and a crossing shows late. Both references say so, and neither says that the service held at the peak."""
+    model, tools = WORKLOAD_MD.read_text(encoding="utf-8"), (SKILL / "references" / "tools.md").read_text(encoding="utf-8")
+    passed = "the figures of the whole run stayed within the objectives while the users climbed to the peak"
+    for text in (model, tools):
+        assert passed in text and "a `closed` run at the peak's users" in text
+    assert "an upper indication" in model
+    for path in [SKILL / "SKILL.md", K6_SCRIPT, PERF_TABLE] + sorted((SKILL / "references").glob("*.md")):
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert not re.search(r"held up to (?:that|the|its) peak|whether they still hold", text), path
+
+
+def test_only_a_stress_workload_has_a_peak_in_the_answer_and_every_row_is_documented(tmp_path):
+    root = project(tmp_path)
+    for changes, peak in (({}, False), ({"model": "open", "rate_per_s": 5, "think_time_s": 0}, False),
+                          ({"model": "stress", "vus": 10, "peak_vus": 20}, True)):
+        code, out = script(root, "--workload", write_workload(root, objective_workload(**changes)), *LIMITS, "--out", OUT)
+        assert code == 0 and ("peak_vus" in json.dumps(out)) is peak, out
+    spec = importlib.util.spec_from_file_location("qa_performance_perf_table_rows", str(PERF_TABLE))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    listed = module.__doc__.split("Rows:", 1)[1].split("A\nstatistic", 1)[0]
+    assert [metric for metric, _, _ in module.ROWS if "``%s``" % metric not in listed] == []
 
 
 def test_a_workload_the_documented_leg_cannot_finish_is_refused_whatever_the_grant(tmp_path):

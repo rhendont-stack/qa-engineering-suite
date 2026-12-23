@@ -483,6 +483,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if args.base or args.head:
                 raise ChangeError("bad_arguments", "--diff is used alone")
             text = _change.workspace.read_limited(Path(args.diff), MAX_DIFF_BYTES, follow=True).decode("utf-8", "replace")
+            text = text.replace("\r\n", "\n").replace("\r", "\n")   # as a text-mode read: a name that keeps its CR matches no language
             base = head = None
         else:
             if not args.base:

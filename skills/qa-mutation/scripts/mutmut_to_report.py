@@ -118,10 +118,10 @@ def _place(mutant: str, mutated: List[str], generated_functions: Dict[str, ast.A
 
 
 def _text(root: Path, relative: str, limit: int) -> str:
-    """The text of ``relative`` under ``root``; refused when a link takes it outside."""
+    """The text of ``relative`` under ``root``, with ``\\n`` line endings; refused when a link takes it outside."""
     if _mutation.leaves(root, root / relative):
         raise _mutation.Refusal("source_outside_root", "a source mutmut names lies outside its directory", file=relative)
-    return _mutation.read_file(root / relative, limit).decode("utf-8")
+    return _mutation.read_file(root / relative, limit).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def convert(root: Path, mutants_dir: Path) -> Dict[str, Dict[str, Any]]:

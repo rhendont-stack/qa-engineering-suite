@@ -70,7 +70,8 @@ MAX_INVENTORY = 16 << 20   # ``mark`` reads back what ``scan`` wrote, which cite
 MAX_DEPTH = 64         # levels of a YAML contract, as qa-release's workflow reader allows
 PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)  # all that ast and json raise on text they cannot read
 LAUNCHER = os.path.join(HERE, "qa.py")
-NEVER_RAN = ("blocked", "not_run")   # a recorded execution with one of these checked nothing
+SHOWS_A_RESULT = ("passed", "failed")   # a recorded execution with any other status shows nothing about an operation
+EXERCISES_THE_API = ("test-execution-local", "dast-passive", "dast-active", "load-test")   # the kernel's activities that send requests
 NOT_RUN_REASON = "no recorded check covers it yet"
 ASSETS = ("spectral.yaml", "schemathesis-baseline.toml", "smoke.hurl")
 
@@ -289,9 +290,10 @@ class BlockYaml:
 
 
 def read_text(path: Path, limit: int = MAX_BYTES) -> Tuple[Optional[str], str]:
-    """``(text, "")``, or ``(None, reason)`` for a file over ``limit`` (``too_large``), not regular or not readable (``not_read``)."""
+    """``(text, "")`` with ``\\n`` line endings, or ``(None, reason)`` for a file over ``limit`` (``too_large``), not regular or not
+    readable (``not_read``)."""
     try:
-        return workspace.read_limited(path, limit, follow=True).decode("utf-8", errors="replace"), ""
+        return workspace.read_limited(path, limit, follow=True).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n"), ""
     except workspace.FileTooLarge:
         return None, "too_large"
     except OSError:
@@ -585,7 +587,9 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 
 def execution_problem(execution: str, status: str) -> Optional[str]:
-    """Why ``execution`` cannot be cited for ``status``, or None: the workspace's kernel is asked, through the launcher."""
+    """Why ``execution`` cannot be cited for ``status``, or None: the workspace's kernel is asked, through the launcher. ``verified``
+    takes only a run recorded as ``passed`` or ``failed`` whose activity exercises the API: a run the kernel could not judge, or a
+    lint of the contract, checked no operation. ``blocked`` and ``not_run`` take any recorded one."""
     try:
         done = subprocess.run([sys.executable, "-I", "-B", LAUNCHER, "--role", "verifier", "--skill", "qa-api-testing", "state", "show",
                                "executions"], capture_output=True, timeout=120)
@@ -600,8 +604,12 @@ def execution_problem(execution: str, status: str) -> Optional[str]:
         return "the kernel did not say which executions are recorded (%s): %s cannot be checked" % (type(exc).__name__, execution)
     if not isinstance(record, dict):
         return "not a recorded execution: %s" % execution
-    if status == "verified" and record.get("status") in NEVER_RAN:
-        return "%s is recorded as %s: it checked nothing, so it verifies no operation" % (execution, record.get("status"))
+    ended, activity = record.get("status"), record.get("activity")
+    if status == "verified" and ended not in SHOWS_A_RESULT:
+        return "%s is recorded as %s: %s, so it verifies no operation" % (
+            execution, ended, "the kernel could not tell what it showed" if ended == "inconclusive" else "it checked nothing")
+    if status == "verified" and activity not in EXERCISES_THE_API:
+        return "%s is recorded with the activity %s, which sends the API no request, so it verifies no operation" % (execution, activity)
     return None
 
 

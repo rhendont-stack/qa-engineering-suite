@@ -44,16 +44,14 @@ COUNT = {
 JS_FRAMEWORKS = (("vitest", "vitest"), ("jest", "jest"), ("mocha", "mocha"), ("@playwright/test", "playwright"), ("cypress", "cypress"))
 
 
-def declared_scripts(root: Path, names: List[str]) -> Dict[str, Any]:
-    """What package.json files declare: their dependency names, their ``test`` script, and the file they came from."""
+def declared_scripts(root: Path, names: List[str], limitations: List[str]) -> Dict[str, Any]:
+    """What package.json files declare: their dependency names, their ``test`` script, and the file they came from. One that is not
+    read or not parsed is named in ``limitations``."""
     found: Dict[str, Any] = {}
     for rel in names:
         if rel.rsplit("/", 1)[-1] != "package.json":
             continue
-        try:
-            doc = json.loads(_repo.read_text(root, rel) or "")
-        except _repo.PARSE_ERRORS:
-            continue
+        doc = _repo.read_manifest(root, rel, limitations)
         if isinstance(doc, dict):
             deps = {}
             for key in ("dependencies", "devDependencies"):
@@ -89,7 +87,7 @@ def inventory(root: Path) -> Dict[str, Any]:
         for language, pattern in TEST_FILE.items():
             if _repo.language_of(rel) == language and pattern.search(rel):
                 by_language.setdefault(language, []).append(rel)
-    scripts = declared_scripts(root, names)
+    scripts = declared_scripts(root, names, limitations)
     suites: List[Dict[str, Any]] = []
     for language, files in sorted(by_language.items()):
         if language == "python":

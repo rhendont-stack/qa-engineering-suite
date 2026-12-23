@@ -82,9 +82,9 @@ def work_path(text: str, root: Path) -> Path:
 
 
 def read_text(path: Path) -> Tuple[Optional[str], str]:
-    """``(text, "")``, or ``(None, why)`` for a file that is not read; bytes that are not UTF-8 are replaced."""
+    """``(text, "")`` with ``\\n`` line endings, or ``(None, why)`` for a file that is not read; bytes that are not UTF-8 are replaced."""
     try:
-        return workspace.read_limited(path, MAX_BYTES).decode("utf-8", errors="replace"), ""
+        return workspace.read_limited(path, MAX_BYTES).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n"), ""
     except workspace.FileTooLarge:
         return None, "not read: over 2 MiB"
     except workspace.FileRefused:
@@ -407,15 +407,16 @@ def leads(model: Model, steps: List[Path], has_downs: bool, code: List[Path], ro
 
 
 def code_files(paths: List[str], root: Path) -> List[Path]:
+    """The Python files ``paths`` name or hold. A link is among them, named or found, and ``read_text`` then lists it as not read."""
     found = []
     for text in paths:
         path = Path(os.path.abspath(os.path.join(str(root), text)))
         if path.is_symlink():
-            continue
-        if path.is_file() and path.suffix == ".py":
+            found.append(path)
+        elif path.is_file() and path.suffix == ".py":
             found.append(path)
         elif path.is_dir():
-            found += sorted(p for p in path.rglob("*.py") if not p.is_symlink() and "__pycache__" not in p.parts and ".qa" not in p.parts)
+            found += sorted(p for p in path.rglob("*.py") if "__pycache__" not in p.parts and ".qa" not in p.parts)
     return found
 
 

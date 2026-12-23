@@ -64,6 +64,7 @@ def work_path(text: str, root: Path) -> Path:
 
 
 def report_path(text: str, root: Path) -> Path:
+    """Where the JUnit report may go: under ``.qa/`` of the project or outside the project."""
     path = Path(os.path.abspath(os.path.join(str(root), text)))
     if root in path.parents and (root / ".qa") not in path.parents:
         raise Refused("the report goes under .qa/ or outside the project, never into it: %s" % text)

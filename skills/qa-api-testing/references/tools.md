@@ -41,10 +41,10 @@ A service in another runtime uses its image from `<skill-dir>/scripts/_kernel/po
 Copy the ruleset first (`python3 <skill-dir>/scripts/endpoint_inventory.py assets`), then:
 
 ```qa-leg spectral grant=none report=sarif
-python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-api-testing run --container stoplight/spectral@sha256:3b05e6cd9d43375c454cc0c022e91b3285851043b05c3e738342ea3f84cde76d --timeout 300 --input .qa/work/api/spectral.yaml --report 'sarif:{evidence}/spectral.sarif' --shell -- 'DO_NOT_TRACK=1 SCARF_NO_ANALYTICS=true spectral lint --ruleset /work/.qa-input/api/spectral.yaml --format sarif --output /qa-evidence/spectral.sarif /work/<spec>'
+python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-api-testing run --activity static-analysis --container stoplight/spectral@sha256:3b05e6cd9d43375c454cc0c022e91b3285851043b05c3e738342ea3f84cde76d --timeout 300 --input .qa/work/api/spectral.yaml --report 'sarif:{evidence}/spectral.sarif' --shell -- 'DO_NOT_TRACK=1 SCARF_NO_ANALYTICS=true spectral lint --ruleset /work/.qa-input/api/spectral.yaml --format sarif --output /qa-evidence/spectral.sarif /work/<spec>'
 ```
 
-`<spec>` is the contract's path from the project root. Spectral exits 0 even with warnings; the kernel reads the SARIF, so a run with alerts is `failed` and each alert is a provisional finding. Quote rule ids and counts from the stored SARIF, never from memory.
+`<spec>` is the contract's path from the project root. Spectral exits 0 even with warnings; the kernel reads the SARIF, so a run with alerts is `failed` and each alert is a provisional finding. Quote rule ids and counts from the stored SARIF, never from memory. The run is a static analysis of the contract: it sends the API no request, so it never marks an operation `verified`.
 
 ## Schemathesis: check the running API against the contract
 

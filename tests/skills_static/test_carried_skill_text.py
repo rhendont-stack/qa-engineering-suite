@@ -959,16 +959,20 @@ def test_duplicated_and_dead_code_are_candidates_and_never_rated_findings():
         assert not re.search(r"(?i)\b(?:duplication|dead[ -]code|coupling)\b[^.|]*\bfindings\b", path.read_text(encoding="utf-8")), path
 
 
-# The analyzers qa-codebase-intelligence's references name, with what keeps each one's files out of the project: an output option,
-# or nothing when it prints its result and writes no file unless told to.
-ANALYZERS = {"lizard": None, "madge": None, "dependency-cruiser": None, "pydeps": None, "import-linter": None, "go list": None,
-             "cargo metadata": "--locked", "jdeps": None, "jscpd": "--output .qa/work/jscpd", "knip": None, "vulture": None}
+# The analyzers qa-codebase-intelligence's references name, with what is known of the files each one writes. An option: read in the
+# tool's documentation (not run), and the command must carry it. NOT_CHECKED: nobody has looked up what the tool writes by default,
+# and the table says so. NOT_USED: the text gives no command for it and calls it not needed.
+NOT_CHECKED, NOT_USED = object(), object()
+ANALYZERS = {"lizard": NOT_CHECKED, "madge": NOT_CHECKED, "dependency-cruiser": NOT_CHECKED, "go list": NOT_CHECKED,
+             "cargo metadata": "--locked", "jdeps": NOT_CHECKED, "jscpd": "--output .qa/work/jscpd", "knip": NOT_CHECKED,
+             "vulture": NOT_CHECKED, "import-linter": NOT_USED, "pydeps": NOT_USED}
 WRITES_TO = re.compile(r"(?:^|\s)(?:-o|--out|--output|--output-to|--output-file|--output-dir|--report-dir|--dotoutput|-dotoutput|>>?)[ =]\s*(\S+)")
 
 
 def test_each_analyzer_command_writes_only_under_the_suite_s_directory():
-    """T13A-D: an analyzer that writes a file by default is given a place under ``.qa/work/`` in the command itself, and the text
-    says where its report is read from; a tool the table gains needs an entry here."""
+    """T13A-D: no command of the table names an output outside ``.qa/``; jscpd, which writes a file by default, is given a place
+    there, and the text says where its report is read from. What a tool writes by default was not checked for most of them, and
+    their rows say so. A tool the table gains needs an entry here."""
     text = (SKILLS / "qa-codebase-intelligence" / "references" / "tools.md").read_text(encoding="utf-8")
     rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in text.split("\n") if line.startswith("| ")]
     assert rows[0] == ["Need", "Tool", "Check", "Use"] and len(rows) >= 7
@@ -978,7 +982,12 @@ def test_each_analyzer_command_writes_only_under_the_suite_s_directory():
             assert len(known) == 1, "no entry says what keeps the files of %s out of the project" % name
             needed = ANALYZERS[known[0]]
             commands = [c for c in re.findall(r"`([^`]*)`", tool + " " + use) if known[0] + " " in c]
-            assert needed is None or (commands and all(needed in c for c in commands)), (name, commands)
+            if needed is NOT_USED:
+                assert commands == [] and "Not needed" in use and "not run by this skill" in use, name
+            elif needed is NOT_CHECKED:
+                assert "Not checked: whether" in use, name
+            else:
+                assert commands and all(needed in c for c in commands), (name, commands)
         for command in re.findall(r"`([^`]*)`", tool + " " + check + " " + use):
             assert [where for where in WRITES_TO.findall(command) if not where.startswith(".qa/")] == [], command
     assert "read its report at `.qa/work/jscpd/jscpd-report.json`" in text

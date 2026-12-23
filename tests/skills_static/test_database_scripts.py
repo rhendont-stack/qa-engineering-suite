@@ -71,7 +71,7 @@ def test_every_file_starts_with_the_future_import_and_uses_the_standard_library_
     modules = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     modules |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module and node.level == 0}
     # the two that never run inside a container write and read through the vendored kernel
-    allowed = STDLIB | ({"pytest"} if "race_template" in name else {"qa"} if name in ("schema_model.py", "squawk_to_sarif.py") else set())| ({"pytest"} if "race_template" in name else set())
+    allowed = STDLIB | ({"pytest"} if "race_template" in name else {"qa"} if name in ("schema_model.py", "squawk_to_sarif.py") else set())
     assert modules <= allowed, sorted(modules - allowed)
 
 

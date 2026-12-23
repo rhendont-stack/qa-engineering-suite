@@ -384,7 +384,8 @@ def test_files(paths: Iterable[str]) -> List[Tuple[str, str]]:
 
 
 def read_text(path: str) -> str:
-    """The file's text, or an ``OSError``: a regular file of at most ``MAX_BYTES``, opened without waiting on a special file."""
+    """The file's text with ``\\n`` line endings, or an ``OSError``: a regular file of at most ``MAX_BYTES``, opened
+    without waiting on a special file."""
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
@@ -392,7 +393,7 @@ def read_text(path: str) -> str:
         data = handle.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise OSError("over 1 MiB")
-    return data.decode("utf-8", "replace")
+    return data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def scan(paths: Iterable[str]) -> Dict[str, Any]:

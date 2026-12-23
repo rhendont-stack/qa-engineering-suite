@@ -363,7 +363,7 @@ def test_cited_executions_are_checked_against_recorded_executions(project):
         write_map.write(project, cite(EXE))
     assert refused.value.code == "execution_not_recorded" and "no workspace" in str(refused.value)
     kernel(project, "init", role="user", skill="user")
-    ran = kernel(project, "run", "--", sys.executable, "-c", "pass")["execution"]
+    ran = kernel(project, "run", "--activity", "static-analysis", "--", "git", "--version")["execution"]     # needs no trust
     kernel(project, "gate", "policy", "propose", "mutation_score_min", "--override",
            json.dumps({"enabled": True, "params": {"paths": ["**"], "min_score": 1}}), "--rationale", "because of " + EXE)
     assert any(EXE in p.read_text(encoding="utf-8") for p in (project / ".qa/ledger").glob("*.jsonl"))
@@ -372,6 +372,29 @@ def test_cited_executions_are_checked_against_recorded_executions(project):
     assert refused.value.code == "execution_not_recorded" and refused.value.extra["executions"] == [EXE]
     assert not (project / ".qa/map").exists()
     assert write_map.write(project, cite(ran))["ok"] is True
+
+
+def test_a_map_takes_no_run_that_shows_nothing_as_evidence(project, monkeypatch):
+    """R49: a blocked, not run or inconclusive execution is recorded, and shows nothing about the code."""
+    kernel(project, "init", role="user", skill="user")
+    late = kernel(project, "run", "--timeout", "1", "--", sys.executable, "-c", "import time; time.sleep(30)")
+    assert late["status"] in ("blocked", "inconclusive"), late
+    doc = finished(project)
+    doc["integrations"].append({"kind": "http-api", "name": "bank", "evidence": [{"exe": late["execution"]}]})
+    with pytest.raises(write_map.MapError) as refused:
+        write_map.write(project, doc)
+    assert refused.value.code == "execution_shows_nothing" and late["status"] in str(refused.value.extra["executions"])
+    assert not (project / ".qa/map").exists()
+    for status, taken in (("passed", True), ("failed", True), ("blocked", False), ("not_run", False), ("inconclusive", False), (None, False)):
+        monkeypatch.setattr(write_map, "recorded_executions", lambda root, status=status: {late["execution"]: {"status": status}})
+        if taken:
+            assert write_map.finish(project, doc)["integrations"]
+        else:
+            with pytest.raises(write_map.MapError) as refused:
+                write_map.finish(project, doc)
+            assert refused.value.code == "execution_shows_nothing"
+    text = (SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8")
+    assert "`execution_shows_nothing`" in text and "recorded as `passed` or `failed`" in text
 
 
 def test_a_map_outside_git_has_a_null_commit_and_still_validates(tmp_path):

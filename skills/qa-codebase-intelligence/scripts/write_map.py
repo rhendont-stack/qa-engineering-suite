@@ -85,7 +85,7 @@ def load_map(root: Path) -> Optional[Dict[str, Any]]:
     """The saved map, None when there is none, or an empty object for one over the limit, not a regular file or nested too
     deeply: it is there, and no reader can use it."""
     try:
-        doc = json.loads(workspace.read_limited(map_path(root), MAX_MAP_BYTES).decode("utf-8"))
+        doc = json.loads(workspace.read_limited(map_path(root), MAX_MAP_BYTES).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
     except (workspace.FileRefused, RecursionError):
         return {}
     except (OSError, ValueError):
@@ -180,7 +180,7 @@ def draft(root: Path, top: int = 20) -> Dict[str, Any]:
                   "unknowns: everything asked about or expected that you could not establish, with what you searched",
                   "add what you establish with the authoring flags (see the module docstring of write_map.py): --summary/--cite, --entry, --data-store, --integration, --critical, --framework, --unknown"],
         "_signals": graph["signals"], "_entry_hints": graph["entry_hints"],
-        "_limitations": extra + graph["limitations"] + hot["limitations"] + tests["limitations"],
+        "_limitations": list(dict.fromkeys(extra + graph["limitations"] + hot["limitations"] + tests["limitations"])),
     }
 
 
@@ -245,6 +245,11 @@ def finish(root: Path, source: Dict[str, Any]) -> Dict[str, Any]:
     if unknown:
         raise MapError("execution_not_recorded", "the map cites executions the kernel has not recorded"
                        + (": there is no workspace here" if known is None else ""), executions=unknown[:10])
+    ended = {e: known[e].get("status") if isinstance(known[e], dict) else None for e in cited}
+    empty = ["%s (%s)" % (e, ended[e]) for e in cited if ended[e] not in ("passed", "failed")]
+    if empty:
+        raise MapError("execution_shows_nothing", "the map cites executions that show nothing: only one recorded as passed or failed "
+                       "is evidence", executions=empty[:10])
     return doc
 
 
@@ -401,7 +406,7 @@ def read_draft(source: str) -> Dict[str, Any]:
                 raise MapError("bad_draft", "the draft is over 16 MiB")
         else:
             data = workspace.read_limited(Path(source), MAX_MAP_BYTES, follow=True)
-        doc = json.loads(data.decode("utf-8"))
+        doc = json.loads(data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
     except workspace.FileTooLarge:
         raise MapError("bad_draft", "the draft is over 16 MiB") from None
     except workspace.FileRefused:

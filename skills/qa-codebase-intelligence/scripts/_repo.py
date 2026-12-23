@@ -8,12 +8,13 @@ says why."""
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
 import sys
 sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 KERNEL = os.path.join(HERE, "_kernel")
@@ -139,6 +140,19 @@ def read_text(root: Path, rel: str, limit: int = MAX_FILE_BYTES) -> Optional[str
     if len(data) > limit or b"\0" in data:
         return None
     return data.decode("utf-8", "replace")
+
+
+def read_manifest(root: Path, rel: str, limitations: List[str]) -> Any:
+    """The JSON of a ``package.json``, or None with the file and why it says nothing added to ``limitations``."""
+    text = read_text(root, rel)
+    if text is None:
+        limitations.append("%s: not read (binary or larger than %d bytes)" % (rel, MAX_FILE_BYTES))
+        return None
+    try:
+        return json.loads(text)
+    except PARSE_ERRORS as exc:
+        limitations.append("%s: not parsed (%s)" % (rel, type(exc).__name__))
+        return None
 
 
 def _changed(root: Path) -> Optional[List[str]]:
