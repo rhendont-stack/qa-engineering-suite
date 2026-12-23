@@ -19,10 +19,11 @@ over all the files is a usage error.
   ``differs`` says that some run passed and some failed;
 - ``gates``: ``{"scenario", "arm", "k", "verdicts", "none", "not_saved", "differs"}``; ``k`` is the number of runs, ``verdicts`` counts
   the runs by verdict, ``none`` those whose saved ledger holds no gate, ``not_saved`` those with no saved ledger (a baseline run has
-  none), and ``differs`` says that the runs with a verdict do not share one.
+  none), and ``differs`` says that the runs with a verdict do not share one. A group that names no ``run_ids`` has no row here.
 
 Stdout: a compact JSON summary ``{"ok": true, "cells": N, "scenarios": [...], "out": FILE, "hard_differ": [...], "gates_differ":
-[...], "groups_without_hard": N}``: the names of the hard cells and of the groups that differ, and how many groups carry no ``hard``.
+[...], "groups_without_hard": N, "groups_without_run_ids": N}``: the names of the hard cells and of the groups that differ, and how
+many groups carry no ``hard`` and how many name no ``run_ids``.
 
 Exit 0 ok, 2 usage or a missing, unreadable or malformed input, 3 refused (the output path is a link or a directory), 4 internal error.
 """
@@ -96,14 +97,15 @@ def hard_of(doc: dict, label: str) -> List[dict]:
 
 
 def last_verdict(ledger: Path) -> Optional[str]:
-    """The verdict of the last gate a saved ledger records, or None when it records none."""
+    """The verdict of the last gate a saved ledger records, or None when it records none. Of two gates evaluated at the same
+    moment, the one written later is the last."""
     gates = []
     for path in sorted(ledger.glob("*.jsonl")):
         for line in path.read_text(encoding="utf-8").splitlines():
             event = json.loads(line) if line.strip() else None
             if isinstance(event, dict) and event.get("type") == "gate.evaluated":
                 gates.append((str(event["data"]["evaluated_at"]), str(event["data"]["verdict"])))
-    return max(gates, key=lambda gate: gate[0])[1] if gates else None
+    return max(enumerate(gates), key=lambda item: (item[1][0], item[0]))[1][1] if gates else None
 
 
 def gates_of(doc: dict, label: str, runs: Path) -> List[dict]:
@@ -112,6 +114,8 @@ def gates_of(doc: dict, label: str, runs: Path) -> List[dict]:
         run_ids = group.get("run_ids", [])
         if not isinstance(run_ids, list) or not all(isinstance(r, str) and RUN_ID.match(r) for r in run_ids):
             raise Usage("%s: a group's run_ids is not a list of run ids" % label)
+        if not run_ids:                        # counted in the summary: a row of zeros would read as a measurement
+            continue
         verdicts: Counter = Counter()
         none = not_saved = 0
         for run_id in run_ids:
@@ -139,7 +143,7 @@ def main(argv: List[str]) -> int:
     cells: List[dict] = []
     hard: List[dict] = []
     gates: List[dict] = []
-    without_hard = 0
+    without_hard = without_run_ids = 0
     try:
         args = parser.parse_args(argv)
         seen = set()
@@ -160,6 +164,7 @@ def main(argv: List[str]) -> int:
             hard += hard_of(doc, path.name)
             gates += gates_of(doc, path.name, path.parent / "runs")
             without_hard += sum(1 for group in doc["groups"] if "hard" not in group)
+            without_run_ids += sum(1 for group in doc["groups"] if not group.get("run_ids"))
     except Usage as exc:
         print(summary_error("usage", str(exc)))
         return 2
@@ -179,7 +184,7 @@ def main(argv: List[str]) -> int:
     print(json.dumps({"ok": True, "cells": len(cells), "scenarios": sorted({c["scenario"] for c in cells}), "out": args.out,
                       "hard_differ": ["%s / %s / %s" % (h["scenario"], h["arm"], h["metric"]) for h in hard if h["differs"]],
                       "gates_differ": ["%s / %s" % (g["scenario"], g["arm"]) for g in gates if g["differs"]],
-                      "groups_without_hard": without_hard}, sort_keys=True))
+                      "groups_without_hard": without_hard, "groups_without_run_ids": without_run_ids}, sort_keys=True))
     return 0
 
 

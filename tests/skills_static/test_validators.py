@@ -211,14 +211,25 @@ NAMED = {   # what a text of a skill holds, the kind of problem, and the file it
     "a_missing_reference": ("Read `references/gone.md` first.", "missing_path"),
     "a_missing_script_in_a_command": ("Command: `python3 <skill-dir>/scripts/gone.py --root .`.", "missing_path"),
     "a_missing_asset_in_a_fence": ("```sh\npython3 x.py --template <skill-dir>/assets/gone.json\n```", "missing_path"),
+    "a_missing_path_in_bold": ("Read **references/gone.md** first.", "missing_path"),
+    "a_missing_path_at_the_end_of_a_bold_phrase": ("**Read references/gone.md** first.", "missing_path"),
+    "a_missing_path_in_italics": ("Read _scripts/gone.py_ first.", "missing_path"),
+    "a_missing_folder_in_bold": ("Look in **assets/gone** first.", "missing_path"),
+    "a_missing_path_after_a_dot": ("Read `./references/gone.md` first.", "missing_path"),
+    "a_missing_path_in_a_brace_list": ("Read `references/{notes,gone}.md` first.", "missing_path"),
     "raw_git": ("Run `git status` before you start.", "raw_git"),
+    "raw_git_from_the_other_list": ("Run `git rev-list HEAD` before you start.", "raw_git"),
+    "raw_git_over_two_lines": ("Before you start, run git\nstatus in the root.", "raw_git"),
+    "raw_git_over_a_continued_line": ("```sh\ngit -C . \\\n  log -1\n```", "raw_git"),
     "raw_git_with_options": ("```sh\ncd x && git -C . log -1\n```", "raw_git"),
     "a_host_variable": ("Run `python3 ${CLAUDE_SKILL_DIR}/scripts/x.py`.", "host_variable"),
     "a_bare_host_variable": ("The path is in CLAUDE_PLUGIN_ROOT.", "host_variable"),
     "host_arguments": ("Answer $ARGUMENTS now.", "host_variable"),
 }
 FINE = ("Read `references/notes.md` and `references/`; copy `assets/plans/<mode>.json`; a project's own `scripts/deploy*`; "
-        "`python3 <skill-dir>/scripts/git_read.py status`; the git history; `${{ github.sha }}`; https://example.com/assets/x.png.")
+        "`python3 <skill-dir>/scripts/git_read.py status`; the git history; `${{ github.sha }}`; https://example.com/assets/x.png; "
+        "**references/notes.md**, `./references/{notes}.md`, `references/{notes,notes}.md`, `../references/up.md`, the state of git.\n\n"
+        "Log what you saw. It uses git\n\nstatus words.")
 
 
 def test_validator_reports_missing_named_paths_orphans_raw_git_and_host_variables(tmp_skill, tmp_repo):

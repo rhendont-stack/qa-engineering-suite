@@ -629,6 +629,17 @@ def test_a_failed_unpaid_grader_is_not_counted_as_skipped(suite):
 
     assert [verdict(own=False), verdict(paid=False), verdict(unclear=False), verdict(seen=False), verdict()] == ["fail"] + ["skipped"] * 4
 
+    # M1: only ``false`` is a measured fail. A free grader with no result, or another value, is a shape problem, not a fail.
+    def read(**result):
+        graders = [dict({"name": "01-loads-qa-demo"}, **result), {"name": "02-rule"}]
+        doc = {"cases": [{"name": "boundary-x", "arms": {"with": [{"graders": graders, "skippedPaidGraders": True}]}}]}
+        shown, odd = module.verdicts(doc, unpaid)
+        return shown[0]["runs"][0]["verdict"], odd
+
+    named = ["cases[0].arms.with[0]: the grader 01-loads-qa-demo's passed is not a boolean"]
+    assert [read(), read(passed=None), read(passed="no"), read(passed=0)] == [("skipped", named)] * 4
+    assert (read(passed=False), read(passed=True)) == (("fail", []), ("skipped", []))
+
 
 def test_links_under_dir_are_named_on_every_exit_path(suite, tmp_path, monkeypatch, capsys):
     """5a-L185. Input class: a symbolic link under the output directory, which the scan for the key does not follow. It is named
@@ -1339,6 +1350,40 @@ def test_held_out_graders_come_from_the_named_commit(suite):
     _git(suite.repo, "commit", "-qm", "no renderer")
     r = run(suite, "--held-out", "heldout-x1.json", case=None)
     assert r.returncode == 2 and "tools/build_evals.py" in r.stderr, r.stderr
+
+
+def test_the_named_commits_renderer_runs_apart_from_the_key(suite):
+    """R55: ``tools/build_evals.py`` of the commit under test is code nobody may have reviewed. It runs in a process of its own,
+    isolated, whose environment holds nothing of the caller's but ``PATH``."""
+    seen = suite.root / "seen.json"
+    _with_held_out(suite, HELD_OUT)
+    builder = (REPO / "tools" / "build_evals.py").read_text(encoding="utf-8")
+    probe = ("import json as _j, os as _o, sys as _s\n"
+             "open(%r, 'w').write(_j.dumps([dict(_o.environ), _s.flags.isolated, _s.dont_write_bytecode]))\n" % str(seen))
+    first = "from __future__ import annotations\n"
+    assert builder.count(first) == 1
+    commit(suite, {"tools/build_evals.py": builder.replace(first, first + probe)}, "a renderer that looks around")
+    r = run(suite, "--held-out", "heldout-x1.json", case=None)
+    assert r.returncode == 0, r.stderr
+    env, isolated, no_bytecode = json.loads(seen.read_text())
+    assert "ANTHROPIC_API_KEY" not in env and SECRET not in json.dumps(env) and isolated == 1 and no_bytecode is True
+    assert env["PATH"] and env["HOME"] != os.path.expanduser("~") and env["HOME"] != str(suite.repo)
+
+
+@pytest.mark.parametrize("broken", ["raises", "exits", "speaks", "does_not_parse", "lacks_a_function", "leaves_the_folder", "no_text"])
+def test_a_renderer_that_fails_is_a_usage_error_before_anything_is_spent(suite, broken):
+    """R55. Input class: a named commit whose ``tools/build_evals.py`` cannot render the table, or answers something else."""
+    _with_held_out(suite, HELD_OUT)
+    builder = (REPO / "tools" / "build_evals.py").read_text(encoding="utf-8")
+    commit(suite, {"tools/build_evals.py": {
+        "raises": "raise RuntimeError('Held-out request.')\n", "exits": "import sys\nsys.exit(0)\n",
+        "speaks": builder + "\nprint('hello')\n", "does_not_parse": "def (\n", "lacks_a_function": "X = 1\n",
+        "leaves_the_folder": builder + "\ndef render_cases(spec):\n    return {'../../outside.md': 'x'}\n",
+        "no_text": builder + "\ndef render_cases(spec):\n    return {'a/prompt.md': 1}\n"}[broken]}, "a broken renderer")
+    r = run(suite, "--held-out", "heldout-x1.json", case=None)
+    assert r.returncode == 2 and "tools/build_evals.py" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    assert "Held-out request." not in r.stdout + r.stderr
+    assert eval_calls(suite) == [] and not suite.ledger.exists()
 
 
 def test_held_out_refuses_a_table_it_cannot_render_before_anything_is_spent(suite):

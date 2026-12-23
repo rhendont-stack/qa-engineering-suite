@@ -27,9 +27,10 @@ the working tree, so the plugin's name is the suite's. The export is staged befo
 Held-out prompts: ``--held-out heldout-<name>.json`` runs that table instead of the skill's own cases. The table is read from
 the export, at ``skills/<skill>/evals/``, holds ``{"skill", "trigger", "near_miss"}``, and is rendered to
 ``plugin-evals/<skill>/`` by the export's own ``tools/build_evals.py``, which renders the skill's own cases too, so both kinds
-are graded alike and both come from ``REV``. A table or a ``tools/build_evals.py`` that is absent or a link, and a table that is
-not well formed, is a usage error (exit 2) before any ledger line. ``held_out``, in the ``start`` and ``end`` lines, in
-``summary.json`` and in the printed summary, names the table, or is null.
+are graded alike and both come from ``REV``. That file is code of the commit under test: it runs in a process of its own (``-I``),
+with ``clean_env`` and so without the key. A table or a ``tools/build_evals.py`` that is absent or a link, a table that is not well
+formed, and a ``tools/build_evals.py`` that fails or answers anything but cases is a usage error (exit 2) before any ledger line.
+``held_out``, in the ``start`` and ``end`` lines, in ``summary.json`` and in the printed summary, names the table, or is null.
 
 Collision runs: each ``--with-plugin DIR`` (repeatable) stages another collection's skill text beside the suite. ``DIR``
 must lie strictly under the repository's ``.superpowers/collisions/``, with no symbolic link in its path or anywhere inside
@@ -73,7 +74,8 @@ Verdicts come from each run's grader results, never from the result's ``casesPas
 least ``--threshold`` (0 here). A grader whose name starts with ``OBSERVE_PREFIX`` (``90-observe-``) only records what
 else the run loaded: it is left out of the verdict, and reported in ``observed`` (each run and case of ``summary.json``,
 each case of the printed summary). When the CLI skipped a run's paid graders, the run is ``fail`` if a grader that costs nothing
-(``unpaid_graders``: one of ``UNPAID_TYPES``) did not pass, and ``skipped`` otherwise (a skipped grader is not a passed one).
+(``unpaid_graders``: one of ``UNPAID_TYPES``) has ``passed: false``, and ``skipped`` otherwise (a skipped grader is not a passed
+one); such a grader whose ``passed`` is absent or not a boolean measured nothing, and is a shape problem.
 Any other run is ``pass`` when it has other graders and every one of them passed, and ``fail`` otherwise; the three are counted
 apart. A result value of an unexpected JSON type is recorded in the ``end`` line's ``shape_problems`` and makes the status
 ``failed``. A selected case the result does not hold, and a result case that was not selected, are named in
@@ -533,10 +535,27 @@ def export(rev: str, target: Path, home: Path) -> str:
     return sha
 
 
+# Run with ``-I -c`` and the arguments ROOT SKILL TABLE: what ROOT's own tools/build_evals.py makes of TABLE, as JSON.
+RENDER = """
+import importlib.util, json, sys
+from pathlib import Path
+root, skill = Path(sys.argv[1]), sys.argv[2]
+spec = importlib.util.spec_from_file_location("qa_build_evals", str(root / "tools" / "build_evals.py"))
+builder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(builder)
+table, skills = json.loads((root / sys.argv[3]).read_text(encoding="utf-8")), builder.catalog_skills(root)
+problems = ["the export has no catalog"] if skills is None else builder.table_problems(table, skill, skills, held_out=True)
+print(json.dumps({"problems": problems, "cases": {} if problems else builder.render_cases(table)}))
+"""
+RENDER_TIMEOUT = 60
+CASE_FILE = re.compile(r"[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*)+\Z")
+
+
 def held_out_cases(export_root: Path, skill: str, name: str) -> Dict[str, str]:
     """``{path under the eval directory: text}`` of the cases of the export's held-out table ``name``, rendered by the
-    export's ``tools/build_evals.py``. ``SystemExit(2)`` when either file is absent or a link, or the table is not well
-    formed; the message quotes no prompt."""
+    export's ``tools/build_evals.py`` in a process of its own (``RENDER``), which gets no key and whose answer is data.
+    ``SystemExit(2)`` when either file is absent or a link, the table is not well formed, or that process fails or answers
+    anything else; the message quotes no prompt."""
     path = export_root / "skills" / skill / "evals" / name
     where = "skills/%s/evals/%s" % (skill, name)
     if path.is_symlink() or not path.is_file():
@@ -544,22 +563,32 @@ def held_out_cases(export_root: Path, skill: str, name: str) -> Dict[str, str]:
     source = export_root / "tools" / "build_evals.py"
     if source.is_symlink() or not source.is_file():
         raise usage_error("tools/build_evals.py is not a regular file of the export")
-    module_spec = importlib.util.spec_from_file_location("qa_build_evals", str(source))
-    builder = importlib.util.module_from_spec(module_spec)  # type: ignore[arg-type]
-    write_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True     # the export holds the commit's files only
     try:
-        module_spec.loader.exec_module(builder)  # type: ignore[union-attr]
-    finally:
-        sys.dont_write_bytecode = write_bytecode
-    try:
-        table = json.loads(path.read_text(encoding="utf-8"))
+        json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise usage_error("%s: not readable JSON (%s)" % (where, type(exc).__name__))
-    skills = builder.catalog_skills(export_root)
-    problems = ["the export has no catalog"] if skills is None else builder.table_problems(table, skill, skills, held_out=True)
+    failed = "the export's tools/build_evals.py cannot render %s: " % where
+    with tempfile.TemporaryDirectory(prefix="qa-plugin-eval-render-") as home:
+        try:                                   # -B: the export holds the commit's files only
+            done = subprocess.run([sys.executable, "-I", "-B", "-c", RENDER, str(export_root), skill, where], cwd=home,
+                                  env=clean_env(Path(home), Path(home)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=RENDER_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise usage_error(failed + type(exc).__name__)
+    if done.returncode != 0:
+        raise usage_error(failed + "it ended with exit code %d" % done.returncode)
+    try:
+        answer = json.loads(done.stdout.decode("utf-8"))
+        problems, cases = answer["problems"], answer["cases"]
+        fits = (isinstance(problems, list) and isinstance(cases, dict) and bool(problems or cases)
+                and all(CASE_FILE.match(rel) and isinstance(text, str) for rel, text in cases.items()))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        fits = False
+    if not fits:
+        raise usage_error(failed + "its answer is not a set of case files")
     if problems:
-        raise usage_error("%s: %s" % (where, "; ".join(problems)))
-    return builder.render_cases(table)
+        raise usage_error("%s: %s" % (where, "; ".join(str(problem) for problem in problems)))
+    return cases
 
 
 def unpaid_graders(cases: Path) -> Dict[str, Set[str]]:
@@ -782,10 +811,11 @@ def verdicts(doc: Dict[str, Any], unpaid: Optional[Mapping[str, Set[str]]] = Non
     """Per case: each run's grader results and verdict, and the result's shape problems. A grader whose name starts with
     ``OBSERVE_PREFIX`` is an observation: it is left out of the verdict, and the run's ``observed`` maps its name to
     whether it passed; the case's ``observed`` maps each such name to the number of its runs in which it passed. A run whose
-    paid graders the CLI skipped is ``fail`` when a grader that ``unpaid`` (``unpaid_graders``) names for its case did not
-    pass, a measured fail, and ``skipped`` otherwise. Any other run is ``pass`` when it has graders other than observations and
+    paid graders the CLI skipped is ``fail`` when a grader that ``unpaid`` (``unpaid_graders``) names for its case has ``passed:
+    false``, a measured fail, and ``skipped`` otherwise. Any other run is ``pass`` when it has graders other than observations and
     every one of those passed, and ``fail`` otherwise. ``casesPassed`` and the CLI's own run ``passed`` are not used. A ``cases``,
-    ``arms``, ``with``, run, ``graders`` or ``skippedPaidGraders`` value of an unexpected JSON type is left out and named
+    ``arms``, ``with``, run, ``graders`` or ``skippedPaidGraders`` value of an unexpected JSON type, or such an unpaid grader's
+    ``passed`` that is not a boolean, is left out and named
     in the shape problems, which the run records as a failure; this never raises on a parsed JSON document."""
     shown: List[Dict[str, Any]] = []
     odd: List[str] = []
@@ -829,7 +859,9 @@ def verdicts(doc: Dict[str, Any], unpaid: Optional[Mapping[str, Set[str]]] = Non
                     deciding.append(grader)
             if skipped is True:                     # a skipped grader is not a passed grader, nor a failed one
                 measured = [g for g in deciding if isinstance(g.get("name"), str) and g["name"] in free]
-                verdict = "skipped" if all(g.get("passed") is True for g in measured) else "fail"
+                odd += ["%s: the grader %s's passed is not a boolean" % (where, g["name"]) for g in measured
+                        if not isinstance(g.get("passed"), bool)]
+                verdict = "fail" if any(g.get("passed") is False for g in measured) else "skipped"
             elif deciding and all(g.get("passed") is True for g in deciding):
                 verdict = "pass"
             else:

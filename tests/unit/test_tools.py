@@ -68,12 +68,17 @@ def test_check_docs_tells_id_namespaces_apart(tmp_path):
     """FND-066 (A9-1): an ID after a plan's label belongs to that plan, whether or not this document defines one like it. It is
     listed as not checked, never read against this document's table; an ID with no label is, as before."""
     def run(text): return check_docs(tmp_path, "## 1. A\n", P2 + IDS + "\n" + text + "\n", "- **BR-1.01** A.\n")
-    r = run("As plan 6a ruled (6a R50), and by 6a's R18, 5b T2 and R1.")
+    r = run("As plan 6a ruled (6a R50), and by 6a's R18, 5b T2.")
     assert r.returncode == 0 and r.stdout.endswith("\n0 problem(s)\n"), r.stdout        # R50 is not a false positive
     unchecked = [line for line in r.stdout.splitlines() if "not checked" in line]
     assert [line.split(": ", 1)[1] for line in unchecked] == ["6a R50 names another plan's ID, not checked",
                                                               "6a's R18 names another plan's ID, not checked",   # nor a silent pass
                                                               "5b T2 names another plan's ID, not checked"], r.stdout
+    # Every ID of one labelled reference is that plan's; the next words end the reference.
+    r = run("See 6a R50 and R18, 6a's R51, R52 or F9, and 5b T2\u2013T9/T8. By then R1 and R53 held.")
+    unchecked = [line.split(": ", 1)[1].split(" names ")[0] for line in r.stdout.splitlines() if "not checked" in line]
+    assert unchecked == ["6a R50", "6a R18", "6a's R51", "6a's R52", "6a's F9", "5b T2", "5b T9", "5b T8"], r.stdout
+    assert r.returncode == 1 and "R53 referenced but not defined" in r.stdout and "1 problem(s)" in r.stdout
     r = run("See R50 and R18, in section 6 R51, and 16a.")
     assert r.returncode == 1 and "R50 referenced but not defined" in r.stdout and "R51 referenced but not defined" in r.stdout
     assert "R18" not in r.stdout and "not checked" not in r.stdout and "2 problem(s)" in r.stdout

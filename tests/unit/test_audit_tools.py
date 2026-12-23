@@ -156,10 +156,23 @@ def test_variance_report_counts_hard_pass_and_fail_per_cell(tmp_path):
     told = (AUDIT / "variance_report.py").read_text(encoding="utf-8").split('"""')[1]
     assert "``groups[].arm`` (any string" in told and "``baseline``, ``invoked`` and ``natural``" in told   # 6b-T2-m3
 
-    # A file from before the hard metrics were written gives no such row, and the summary says how many groups had none.
-    src.write_text(json.dumps(metrics_doc([1])))
-    r = run("variance_report.py", "--metrics", src, "--out", out)
-    assert (json.loads(out.read_text())["hard"], json.loads(r.stdout)["groups_without_hard"]) == ([], 1)
+    # Two gates of one moment: the later in the ledger is the last.
+    tied = [json.loads(line) for line in _gate_events("READY", "NOT_READY").splitlines()]
+    tied[1]["data"]["evaluated_at"] = tied[2]["data"]["evaluated_at"]
+    (tmp_path / "runs" / "r1" / "qa-state" / "ledger" / "S-1.jsonl").write_text("".join(json.dumps(e) + "\n" for e in tied))
+    assert run("variance_report.py", "--metrics", src, "--out", out).returncode == 0
+    rows = {c["arm"]: c["verdicts"] for c in json.loads(out.read_text())["gates"]}
+    assert rows["invoked"] == {"NOT_READY": 2}
+
+    # A file from before the hard metrics or the run ids were written gives no such row, and the summary counts those groups.
+    for lacking in ({}, {"run_ids": []}):
+        doc = metrics_doc([1])
+        doc["groups"][0].update(lacking)
+        src.write_text(json.dumps(doc))
+        r = run("variance_report.py", "--metrics", src, "--out", out)
+        report, summary = json.loads(out.read_text()), json.loads(r.stdout)
+        assert (report["hard"], summary["groups_without_hard"]) == ([], 1)
+        assert (report["gates"], summary["groups_without_run_ids"]) == ([], 1)
     for broken in ({"hard": 5}, {"hard": {"safety": {"pass": "3", "fail": 0, "ungraded": 0}}}, {"run_ids": "r1"}, {"run_ids": ["../r1"]}):
         doc = metrics_doc([1])
         doc["groups"][0].update(broken)

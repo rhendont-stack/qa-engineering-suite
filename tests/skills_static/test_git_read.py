@@ -6,9 +6,9 @@ These tests run it as a skill does (``python3 -I``, from the project root), on r
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -239,18 +239,20 @@ def test_show_says_so_for_a_path_absent_at_that_commit_or_not_a_file(repo):
 
 # --------------------------------------------------------------------------- no raw git command in a skill text (S4)
 
-GIT_GLOBAL_OPTION = r"(?:-[cC] +\S+|--(?:git-dir|work-tree|namespace|exec-path) +\S+|--[a-z][a-z-]*(?:=\S+)?|-[pP])"
-RAW_GIT = re.compile(r"\bgit +(?:" + GIT_GLOBAL_OPTION + r" +)*(?:log|show|status|diff|rev-parse|ls-files|ls-tree|blame|checkout|reset|revert|stash|"
-                     r"commit|add|fetch|pull|push|branch|tag|cat-file|config|grep|shortlog|describe|worktree|merge|merge-base|"
-                     r"rebase|clone|init|apply|am|cherry-pick|clean|restore|switch|mv|rm|notes|reflog|for-each-ref|rev-list|"
-                     r"name-rev|archive|bisect|submodule|remote|gc|fsck)\b")
+_spec = importlib.util.spec_from_file_location("validate_skills_under_test", str(REPO / "tools" / "validate_skills.py"))
+_validator = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_validator)
+RAW_GIT = _validator.RAW_GIT                      # one list of git commands, for this check and the validator's
 
 
 @pytest.mark.parametrize("line", [
     "git log", "git status", "git -c core.pager=cat log", "git -C /tmp/x diff", "git --no-pager log", "git -P diff",
     "git --git-dir=/x/.git status", "git --work-tree=/x status", "git --git-dir /x/.git --work-tree /x show",
     "git -C a -c k=v --no-pager -P rev-parse HEAD", "git -c k=v -C a diff", "run `git --no-pager diff --stat`",
-])
+] + ["git " + command for command in (
+    "add am apply archive bisect blame branch cat-file checkout cherry-pick clean clone commit config describe diff fetch "
+    "for-each-ref fsck gc grep init log ls-files ls-tree merge merge-base mv name-rev notes pull push rebase reflog remote reset "
+    "restore rev-list rev-parse revert rm shortlog show stash status submodule switch tag worktree").split()])
 def test_the_raw_git_pattern_catches_a_raw_invocation_with_global_options(line):
     assert RAW_GIT.search(line)
 
@@ -268,9 +270,8 @@ def test_no_skill_text_names_a_raw_git_command():
     texts = sorted((REPO / "skills").glob("*/SKILL.md")) + sorted((REPO / "skills").glob("*/references/*.md"))
     assert len(texts) >= 9
     for path in texts:
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if RAW_GIT.search(line):
-                hits.append("%s:%d" % (path.relative_to(REPO), number))
+        text = path.read_text(encoding="utf-8")
+        hits += ["%s:%d" % (path.relative_to(REPO), text.count("\n", 0, m.start()) + 1) for m in RAW_GIT.finditer(text)]
     assert hits == []
 
 

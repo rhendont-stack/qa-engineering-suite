@@ -8,10 +8,12 @@ has at most 500 lines and the twelve body sections in order, every relative link
 no file is empty. No text under ``skills/`` or ``agents/`` cites a ``§`` section number; of the vendored kernel only its
 policies are held to that, because their reasons are shown to people.
 
-In a skill's Markdown and in the agents (not in ``evals/``): every ``references/``, ``scripts/`` or ``assets/`` path that is
-named exists in the skill (one that goes on with a ``<placeholder>`` or a ``*`` is not read), no raw git command is named (the
-skills read git through ``git_read.py``), and no variable of one host is used. Every file in those three folders is named by
-``SKILL.md`` or by a file that it names, by its path, its folder (below the three), its file name or, for a module, an import.
+In a skill's Markdown and in the agents (not in ``evals/``): no raw git command is named (``GIT_COMMANDS``; the skills read git
+through ``git_read.py``), on one line or wrapped over two, and no variable of one host is used. In a skill's Markdown, every
+``references/``, ``scripts/`` or ``assets/`` path that is named exists in the skill, also with ``./`` before it, inside emphasis, and
+for each name of a brace list (``{a,b}``). A path that goes on with a ``<placeholder>``, a ``{placeholder}`` or a ``*`` is not read.
+Every file in those three folders is named by ``SKILL.md`` or by a file that it names, by its path, its folder (below the three),
+its file name or, for a module, an import.
 
 In the frontmatter of every skill and every agent, no plain (unquoted) value holds ``": "`` or ``" #"``, which strict YAML
 reads as a nested mapping or a comment, and every double-quoted value keeps to the form the kernel decodes (``\\"`` and
@@ -54,10 +56,19 @@ HEADING = re.compile(r"##\s+(.*?)\s*#*\s*$")
 KEY = re.compile(r"([A-Za-z0-9_-]+):(?:\s+(.*))?$")
 FOLDERS = ("references", "scripts", "assets")
 # A path of the skill, alone or after ``<skill-dir>/``; what follows it says whether it goes on with a placeholder.
-NAMED_PATH = re.compile(r"(?:(?<=<skill-dir>/)|(?<![\w./>}~-]))((?:%s)/[A-Za-z0-9_./-]*)(?![A-Za-z0-9_./<*{-])" % "|".join(FOLDERS))
-RAW_GIT = re.compile(r"\bgit(?:[ \t]+--?[A-Za-z][\w-]*(?:[= ][^\s`-]\S*)?)*[ \t]+(?:add|am|apply|bisect|blame|branch|checkout|cherry-pick|"
-                     r"clean|clone|commit|config|diff|fetch|grep|init|log|ls-files|merge|mv|pull|push|rebase|reflog|remote|reset|"
-                     r"restore|revert|rev-parse|rm|show|stash|status|switch|tag|worktree)\b")
+NAMED_PATH = re.compile(r"(?:(?<=<skill-dir>/)|(?<![\w./>}~-])(?:\./)?)((?:%s)/[A-Za-z0-9_./-]*)(?![A-Za-z0-9_./<*{-])" % "|".join(FOLDERS))
+PATH_START = r"(?=(?:\./|<skill-dir>/)?(?:%s)/)" % "|".join(FOLDERS)
+# Emphasis marks that touch a path: around all of it, before it, and after its file extension (a glob has no closing mark).
+EMPHASIS = ((re.compile(r"(?<![\w*])(\*{1,3}|_{1,3})%s([^\s*]*?)\1(?![\w*])" % PATH_START), r"\2"),
+            (re.compile(r"(?<![\w*])[*_]{1,3}%s" % PATH_START), ""),
+            (re.compile(r"(\.[a-z0-9]+)[*_]{1,3}(?![\w*./])"), r"\1"))
+BRACE_LIST = re.compile(r"((?:%s)/[A-Za-z0-9_./-]*)\{([A-Za-z0-9_./-]*(?:, ?[A-Za-z0-9_./-]*)+)\}([A-Za-z0-9_./-]*)" % "|".join(FOLDERS))
+# Every git command a text could tell an agent to run. ``tests/skills_static/test_git_read.py`` uses this list too.
+GIT_COMMANDS = ("add am apply archive bisect blame branch cat-file checkout cherry-pick clean clone commit config describe diff fetch "
+                "for-each-ref fsck gc grep init log ls-files ls-tree merge merge-base mv name-rev notes pull push rebase reflog remote "
+                "reset restore rev-list rev-parse revert rm shortlog show stash status submodule switch tag worktree").split()
+_GAP = r"(?:[ \t]+(?:\\\n[ \t]*)?|[ \t]*\n[ \t]*(?:>[ \t]*)?(?=\S))"    # spaces, or one line end inside a paragraph or a command
+RAW_GIT = re.compile(r"\bgit(?:%s--?[A-Za-z][\w-]*(?:[= ][^\s`-]\S*)?)*%s(?:%s)\b" % (_GAP, _GAP, "|".join(GIT_COMMANDS)))
 HOST_VARIABLE = re.compile(r"\$\{(?!\{)[^}\s]*\}?|\bCLAUDE_[A-Z][A-Z_]*|\$ARGUMENTS\b")
 
 Problem = Tuple[str, str, str]
@@ -218,15 +229,24 @@ def _text(path: Path) -> str:
 
 
 def check_text(rel: str, text: str) -> List[Problem]:
-    """The commands and variables a text for every host cannot name; one problem per line and kind."""
+    """The commands and variables a text for every host cannot name; one problem per line (its first) and kind."""
     found: List[Problem] = []
-    for line in text.splitlines():
-        for kind, pattern, why in (("raw_git", RAW_GIT, "names a raw git command; git is read through git_read.py"),
-                                   ("host_variable", HOST_VARIABLE, "uses a variable that only one host replaces")):
-            match = pattern.search(line)
-            if match:
+    for kind, pattern, why in (("raw_git", RAW_GIT, "names a raw git command; git is read through git_read.py"),
+                               ("host_variable", HOST_VARIABLE, "uses a variable that only one host replaces")):
+        lines = set()
+        for match in pattern.finditer(text):
+            line = text.count("\n", 0, match.start())
+            if line not in lines:
+                lines.add(line)
                 found.append((rel, kind, "%r %s" % (match.group(), why)))
     return found
+
+
+def plain_paths(text: str) -> str:
+    """Markdown text with its paths written plainly: no emphasis marks at a path, and a brace list written out."""
+    for pattern, plain in EMPHASIS:
+        text = pattern.sub(plain, text)
+    return BRACE_LIST.sub(lambda m: " ".join(m.group(1) + name.strip() + m.group(3) for name in m.group(2).split(",")), text)
 
 
 def named_paths(text: str) -> List[str]:
@@ -243,11 +263,12 @@ def check_named_files(root: Path, skill: Path) -> List[Problem]:
             rel = (skill / name).relative_to(root).as_posix()
             found += check_text(rel, text)
             found += [(rel, "missing_path", "%s is named but is not in the skill" % path)
-                      for path in named_paths(LINK.sub("", text)) if not (skill / path).exists()]     # a link is check_links' own
+                      for path in named_paths(plain_paths(LINK.sub("", text))) if not (skill / path).exists()]   # check_links reads links
     waiting = {name for name in files if name.split("/", 1)[0] in FOLDERS and name != LAUNCHER}
     reached = ["SKILL.md"]
     while reached:
-        text = files.get(reached.pop(), "")
+        name = reached.pop()
+        text = plain_paths(files.get(name, "")) if name.endswith(".md") else files.get(name, "")
         folders = [path.rstrip("/") + "/" for path in named_paths(text) if path.strip("/").count("/") and (skill / path).is_dir()]
         for name in sorted(waiting):
             base = name.rsplit("/", 1)[-1]
