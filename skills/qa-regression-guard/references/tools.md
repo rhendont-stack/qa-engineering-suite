@@ -24,7 +24,7 @@ Nothing here is installed by this skill. A missing tool makes a run `blocked`; r
 |---|---|---|
 | pytest | `python -B -m pytest -p no:cacheprovider '--junitxml={evidence}/junit.xml'` | `'junit:{evidence}/junit.xml'` |
 | unittest (no pytest) | not structured: the run rests on the exit code alone; say so | none |
-| Jest | `--shell -- 'JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx jest --reporters=default --reporters=jest-junit'` (only if `jest-junit` is already installed) | `'junit:{evidence}/junit.xml'` |
+| Jest | `--shell -- 'JEST_JUNIT_OUTPUT_DIR={evidence} JEST_JUNIT_OUTPUT_NAME=junit.xml JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx jest --reporters=default --reporters=jest-junit'` (only if `jest-junit` is already installed) | `'junit:{evidence}/junit.xml'` |
 | Vitest | `npx vitest run --reporter=junit '--outputFile.junit={evidence}/junit.xml'` | `'junit:{evidence}/junit.xml'` |
 | Maven | `mvn -o test` | `'junit:target/surefire-reports/TEST-*.xml'` |
 | Gradle | `./gradlew cleanTest test` | `'junit:build/test-results/test/*.xml'` |

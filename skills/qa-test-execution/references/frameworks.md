@@ -1,6 +1,6 @@
 # Report flags and re-run selection per framework
 
-Read the row for the framework in use. Flags are the ones the kernel's `detect tests` reports for the framework. For Jest and Playwright the row also sets the variable that moves the report, which `detect tests` does not print. Confirm a flag with the tool's own `--help` before relying on it, because versions differ. `{evidence}` in a path is replaced by the execution's evidence directory. A report path that does not use `{evidence}` is relative to the directory `run` is started in, and is only for a runner that cannot write anywhere else (SKILL.md, step 3).
+Read the row for the framework in use. Flags are the ones the kernel's `detect tests` reports for the framework. For Jest and Playwright the row also sets what moves the report, variables that `detect tests` does not print. Confirm a flag with the tool's own `--help` before relying on it, because versions differ. `{evidence}` in a path is replaced by the execution's evidence directory. A report path that does not use `{evidence}` is relative to the directory `run` is started in, and is only for a runner that cannot write anywhere else (SKILL.md, step 3).
 
 A framework-level retry (a retry count in the configuration of the tool) can hide a failure that happened before a pass. Do not turn one on. If the project already has one on, the report may list the test as passed after a retry: report that test as flaky.
 
@@ -9,7 +9,7 @@ A framework-level retry (a retry count in the configuration of the tool) can hid
 | Framework | Command shape | Report to declare with `--report` | Notes |
 |---|---|---|---|
 | pytest | `python3 -m pytest --junitxml={evidence}/junit.xml` | `junit:{evidence}/junit.xml` | Do not add plugins that rerun failures (for example `--reruns`): they hide flakiness. |
-| Jest | `--shell -- 'JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx jest --reporters=default --reporters=jest-junit'` | `junit:{evidence}/junit.xml` | Needs the `jest-junit` package already installed; without the variable it writes where the project's configuration says, or `junit.xml` in the working directory. The variable names the whole file and overrides any path, directory or name the project configured. `--reporters` takes a list: put a test path before it, never right after it. If the package is absent, report `blocked`; do not install it. |
+| Jest | `--shell -- 'JEST_JUNIT_OUTPUT_DIR={evidence} JEST_JUNIT_OUTPUT_NAME=junit.xml JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx jest --reporters=default --reporters=jest-junit'` | `junit:{evidence}/junit.xml` | Needs the `jest-junit` package already installed; without the variables it writes where the project's configuration says, or `junit.xml` in the working directory. The variables override any path, directory or name the project configured. Set the three together: `jest-junit` knows the one for the whole file from 12.1.0, and an older one uses the directory and the name. `--reporters` takes a list: put a test path before it, never right after it. If the package is absent, report `blocked`; do not install it. |
 | Vitest | `npx vitest run --reporter=junit --outputFile.junit={evidence}/junit.xml` | `junit:{evidence}/junit.xml` | Use `run`, never watch mode. |
 | Playwright | `--shell -- 'PLAYWRIGHT_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx playwright test --reporter=junit'` | `junit:{evidence}/junit.xml` | The JUnit reporter writes to the file that environment variable names, or to stdout otherwise. A test that passed after a configured retry is listed as flaky in Playwright's own report: surface it. |
 | Cypress | `npx cypress run --reporter junit --reporter-options mochaFile={evidence}/junit.xml` | `junit:{evidence}/junit.xml` | Cypress needs its binary already cached; a missing one is `blocked`. |
@@ -36,12 +36,12 @@ The kernel's `run` starts the command in the project root. `detect tests` reads 
 
 ## Selecting one test to re-run in isolation (flaky protocol)
 
-The re-run must see the same commit, the same environment and the same isolation as the run it repeats. Select the failed test by the narrowest name the framework supports, keep the report flags or variable, and the `--shell` form where Report flags gives one, and add `--attempt-of <EXE>` to `run`.
+The re-run must see the same commit, the same environment and the same isolation as the run it repeats. Select the failed test by the narrowest name the framework supports, keep the report flags or variables, and the `--shell` form where Report flags gives one, and add `--attempt-of <EXE>` to `run`.
 
 | Framework | Select one test | Notes |
 |---|---|---|
 | pytest | `python3 -m pytest "tests/test_sync.py::test_sync_settles"` (node ID, with `::Class::method` for a class) | `--lf` reruns the last failures from pytest's cache and falls back to everything when nothing failed: prefer the node ID. |
-| Jest | `--shell -- 'JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx jest path/to/file.test.js -t "exact test name" --reporters=default --reporters=jest-junit'` | `-t` is a regular expression: anchor it, escape special characters. |
+| Jest | `--shell -- 'JEST_JUNIT_OUTPUT_DIR={evidence} JEST_JUNIT_OUTPUT_NAME=junit.xml JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx jest path/to/file.test.js -t "exact test name" --reporters=default --reporters=jest-junit'` | `-t` is a regular expression: anchor it, escape special characters. |
 | Vitest | `npx vitest run path/to/file.test.ts -t "exact test name"` | |
 | Playwright | `--shell -- 'PLAYWRIGHT_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx playwright test path/to/file.spec.ts:LINE --reporter=junit'`, or `-g "title"` in place of the line; `--last-failed` after a failed run | `--last-failed` needs a recent Playwright; if the flag is unknown, use the file and title. |
 | Cypress | `npx cypress run --spec path/to/spec.cy.js` | Selection is by spec file; a single test inside a spec needs `.only`, which edits the test: do not. Re-run the whole spec instead. |

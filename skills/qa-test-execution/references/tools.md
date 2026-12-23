@@ -36,7 +36,7 @@ All through `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-test-e
 
 | Tool | For | Command shape |
 |---|---|---|
-| `jest-junit` | JUnit XML from Jest | `--reporters=default --reporters=jest-junit` |
+| `jest-junit` | JUnit XML from Jest | `--shell -- 'JEST_JUNIT_OUTPUT_DIR={evidence} JEST_JUNIT_OUTPUT_NAME=junit.xml JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx jest --reporters=default --reporters=jest-junit'` |
 | `gotestsum` | JUnit XML from go test | `gotestsum --junitfile {evidence}/junit.xml -- ./...` |
 | `cargo-nextest` | JUnit XML from cargo | `cargo nextest run` with a JUnit report configured in its profile |
 
