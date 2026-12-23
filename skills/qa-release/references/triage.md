@@ -13,6 +13,9 @@ no linter ran: that is what `suspected` is for. Category `pipeline`, whose ancho
 | `confirmed` | Only when a recorded run of the pipeline itself, attached with `qa ingest`, shows the behaviour, with its EXE or bundle id in `evidence`. A linter's result is a reading of the file, not the behaviour: still `suspected` |
 | `false_positive` | A file shows the result does not apply (the step that looks unpinned uses a local action); the finding names the file and line that show why. Never because someone says it is fine |
 
+`probable` and `not_reproducible` are not used here: each records what a run of this skill saw or failed to see, and this skill never
+runs the pipeline. An attached run either shows the behaviour (`confirmed`) or leaves the finding `suspected`.
+
 ## The finding template
 
 ```json

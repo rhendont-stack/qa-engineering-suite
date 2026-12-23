@@ -108,3 +108,22 @@ def test_two_problems_read_in_one_file_are_two_findings_and_a_scan_rule_still_ma
     assert "`created: false`" in triage
     [step] = [line for line in text(skill, "SKILL.md").split("\n") if re.match(r"\d+\. Findings, before any container run\.", line)]
     assert "no `key_attributes` for a rule" in step and '`{"defect": "<defect>"}` for a `static-review` finding' in step
+
+
+def test_one_page_changed_at_two_viewports_is_two_findings(ws, actor):
+    """T10-B, fix round 1: a `changed` screenshot is a finding of its page and viewport, by the screenshot's name, which holds both.
+    The same difference seen again at the same viewport matches the finding already on record."""
+    triage = text("qa-frontend", "references", "triage.md")
+    template = json.loads(triage.split("```json\n", 1)[1].split("\n```", 1)[0])
+    [bullet] = [line for line in triage.split("\n") if line.startswith("- Baseline comparisons ")]
+    [key] = re.findall(r'`"key_attributes": (\{"screenshot": "<name>"\})`', bullet)
+    assert "`created: false`" in bullet
+
+    def changed(name):
+        return dict(template, category="usability", severity_rationale={"anchor": "FUNC-I1", "modifiers": []},
+                    key_attributes=filled(key, name=name), refs={"rule": "visual-baseline", "location": template["refs"]["location"]})
+
+    created, held = recorded(ws, actor, [changed("team-mobile"), changed("team-desktop"), changed("team-mobile")])
+    assert (created, held) == ([True, True, False], 2)
+    spec = text("qa-frontend", "assets", "checks.spec.mjs")
+    assert "`${shotName(path, info.project.name)}.png`" in spec    # the name a screenshot gets: page, then viewport project

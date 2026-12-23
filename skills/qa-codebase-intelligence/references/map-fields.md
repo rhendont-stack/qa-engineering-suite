@@ -19,5 +19,5 @@ The schema is `codebase-map.schema.json` in the vendored kernel (`scripts/_kerne
 
 - Absent is not "no": `unknowns` says "none found, searched X", never "there is no X" as a fact about the system.
 - A path in `evidence` must exist in the repository; `write` refuses otherwise. Do not cite `.qa/` files or the skill's own files.
-- Duplication, dead code and coupling findings from an optional analyzer belong in `modules[]` or `critical_components[]` only when a path shows them; the tool's execution ID goes in `evidence`.
+- Duplication, dead-code and coupling candidates from an optional analyzer belong in `modules[]` or `critical_components[]` only when a path shows them; the tool's execution ID goes in `evidence`.
 - Keep `purpose`, `reason` and `name` to one line, at most 600 characters.

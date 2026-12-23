@@ -585,7 +585,7 @@ LEFT_OUT = "- Not produced here, and the answer says so when it is asked for: "
 
 @pytest.mark.parametrize("skill", sorted(NOT_PRODUCED))
 def test_boundaries_name_card_deliverables_not_produced(skill):
-    """FND-021 (A1-2) and FND-022 (A1-3, R14): what the design gives a skill and the skill does not do is named in its
+    """FND-021 (A1-2, A1-3) and FND-022 (A1-7 to A1-9), R14: what the design gives a skill and the skill does not do is named in its
     Boundaries, in one list item of one form, with where the request goes instead."""
     named, routes = NOT_PRODUCED[skill]
     [item] = [line for line in skill_section(skill_md(skill), "Boundaries").split("\n") if line.startswith(LEFT_OUT)]
@@ -600,7 +600,7 @@ SHORT_CALL = re.compile(r"`(?:qa (?!ingest`)[a-z]|scripts/\w+\.py)")
 
 
 def test_every_procedure_call_writes_the_full_launcher():
-    """FND-025 (A1-6): no skill defines a shorthand for its launcher, and no step or worked example writes one; the host's
+    """FND-025 (A1-10): no skill defines a shorthand for its launcher, and no step or worked example writes one; the host's
     permission rules recognise a call only by its written path."""
     for skill in ALL_SKILLS:
         text = skill_md(skill)
@@ -615,7 +615,7 @@ def test_every_procedure_call_writes_the_full_launcher():
 
 
 def test_regression_guard_holds_when_the_change_has_no_parent():
-    """FND-026 (A1-7): a change with no parent commit has nothing to be compared with; the skill holds it with the reason the
+    """FND-026 (A1-11): a change with no parent commit has nothing to be compared with; the skill holds it with the reason the
     orchestrator uses, whether a plan is loaded or not."""
     reason = "`no base commit to compare`"
     text = skill_md("qa-regression-guard")
@@ -627,7 +627,7 @@ def test_regression_guard_holds_when_the_change_has_no_parent():
 
 
 def test_test_execution_never_installs():
-    """FND-035 (A2-7): "install nothing" has no exception anywhere in the skill, its frontmatter included."""
+    """FND-035 (A2-11): "install nothing" has no exception anywhere in the skill, its frontmatter included."""
     text = skill_md("qa-test-execution")
     [compatibility] = [line for line in text.split("\n") if line.startswith("compatibility: ")]
     assert "installs nothing" in compatibility and "approv" not in compatibility
@@ -640,15 +640,15 @@ def test_test_execution_never_installs():
 
 # How a call is written: one rule, in the same words in every skill, after the sentence on the launcher's path.
 COMMAND_SHAPE = ("the host's permission rules recognise the launcher only by its written path. One command per Bash call: never "
-                 "joined to another with `;`, `&&` or a pipe, and never redirected; what stands inside a quoted `--shell` text is "
-                 "one argument of its call.")
+                 "joined to another with `;`, `&&` or a pipe, and never redirected; what stands inside a quoted option of the call (a "
+                 "`--shell` text, for example) is one argument of it.")
 WORKTREE_EXCEPTION = " The one exception is the `cd` into a suite worktree, or back to the root, in the forms written below."
 WORKTREE_SKILLS = ("qa-mutation", "qa-orchestrator", "qa-regression-guard", "qa-test-generation")
 JOINING = re.compile(r"(?i)\b(?:may|can) be (?:joined|chained)|\b(?:any|a) chain of (?:literal )?calls")
 
 
 def test_no_skill_allows_joining_launcher_calls_with_a_chain_operator():
-    """FND-031 (A2-3): one command-shape rule, the same words in all sixteen skills; the only compound form is the `cd` of a
+    """FND-031 (A2-4): one command-shape rule, the same words in all sixteen skills; the only compound form is the `cd` of a
     suite worktree, named as the one exception where a skill uses it, and no text allows another."""
     for skill in ALL_SKILLS:
         tools = skill_section(skill_md(skill), "Tools")
@@ -665,13 +665,20 @@ GRANT_OWNERS = {"write-tests": "qa-orchestrator", "db-ephemeral": "qa-database",
 OWNS = re.compile(r"[Tt]his skill owns the (`[a-z-]+`(?: and `[a-z-]+`)?) grants?\b")
 SCAN_GRANT = ("A scan grant (`dast-passive`, and `dast-active` for fuzzing or an active scan) is recorded only with one sentence of "
               "the user's message, copied whole and exactly (`--approval \"<their sentence>\"`), that approves scanning the "
-              "project's own application and asks for nothing else; `dast-active` needs one that names fuzzing or an active scan. "
-              "A sentence that only approves running the project or its tests is not that approval.")
+              "project's own application and asks for nothing else; `dast-active` needs one that also approves by name what will run, an "
+              "active scan or fuzzing, each of which sends attack requests to the application. A sentence that names neither, or "
+              "only the other one, is not that approval, and neither is one that only approves running the project or its tests.")
+SCAN_RULE = {"qa-security": "safety rule 7", "qa-api-testing": "safety rule 4"}   # where each of the two states it
+# A text that says which sentence, words or approval of the user's a grant takes.
+QUALIFIES = re.compile(r"(?i)\b(?:sentences?|words|approval)\b[^.|]*?\bthat approves?\b|\bapproves? attack requests\b"
+                       r"|\bapproval the user would give\b|\bgrant recorded with\b")
+NOT_RECORDED = ("No skill records these: the user does. The `install-dependencies` grant that `qa-frontend` owns covers its runner's packages "
+                "only, never this download.")
 RECORDS_GRANT = re.compile(r"authorize [^`]*?--activity ([a-z-]+(?: \[[a-z-]+\])?)")
 
 
 def test_each_grant_activity_has_one_owner_sentence():
-    """FND-032 (A2-4): one skill owns each grant and says so in one sentence; a skill that records or needs another's grant
+    """FND-032 (A2-5): one skill owns each grant and says so in one sentence; a skill that records or needs another's grant
     names that owner, and the scan grants have one rule, the same words in both skills that run scans."""
     owners = {}
     for skill in ALL_SKILLS:
@@ -685,8 +692,7 @@ def test_each_grant_activity_has_one_owner_sentence():
         for activity in {a for found in RECORDS_GRANT.findall(text) for a in re.findall(r"[a-z-]+", found)} & set(GRANT_OWNERS):
             owner = GRANT_OWNERS[activity]
             assert owner == skill or "`%s` owns the" % owner in text, (skill, activity)
-    for skill in ("qa-security", "qa-api-testing"):
-        assert SCAN_GRANT in skill_section(skill_md(skill), "Safety rules"), skill
+    assert NOT_RECORDED in flat(SKILLS / "qa-security" / "references" / "tools.md")  # one activity, two uses: the second has no owner
     [step] = [line for line in skill_section(skill_md("qa-orchestrator"), "Procedure").split("\n") if line.startswith("4. ")]
     names = re.search(r"The `--activity` names you record are ([^;]*);", step).group(1)
     assert re.findall(r"`([a-z-]+)`", names) == ["static-analysis", "test-execution-local", "write-tests"]
@@ -697,11 +703,29 @@ def test_each_grant_activity_has_one_owner_sentence():
     assert "scan" in approval                                      # the example keeps the rule it stands under
 
 
+@pytest.mark.parametrize("skill", sorted(SCAN_RULE))
+def test_what_a_scan_grant_needs_is_said_once_and_pointed_to(skill):
+    """FND-032 (A2-5): the sentence of the user's that a scan grant takes is described in one safety rule. Every other place of the
+    skill that speaks of it (inputs, steps, tables, references) names that rule and describes nothing itself."""
+    [rule] = [line for line in skill_section(skill_md(skill), "Safety rules").split("\n") if "Grants: " in line]
+    assert SCAN_GRANT in rule and "safety rule %s" % rule.split(".", 1)[0] == SCAN_RULE[skill]
+    assert sum(flat(path).count(SCAN_GRANT) for path in skill_text(SKILLS / skill)) == 1
+    elsewhere = [unit.replace(SCAN_GRANT, "") for path in skill_text(SKILLS / skill)
+                 for unit in re.split(r"\n+", re.sub(r"(?<=[^\n|])\n(?![\n|#`-]|\d+\. )", " ", path.read_text(encoding="utf-8")))]
+    assert [unit[:200] for unit in elsewhere if QUALIFIES.search(unit) and "`project.trust` only" not in unit] == []
+    pointing = [unit for unit in elsewhere if SCAN_RULE[skill] in unit]
+    for place in {"qa-security": ("- For the running-application step", "6. Running-application step", "| `authorize ", "| `blocked` / `not_authorized` on ZAP",
+                                  "| `blocked`, `not_authorized`", "4. Dependencies: the image above, whose launcher"),
+                  "qa-api-testing": ("5. Tool runs.", "| `authorize ", "| `blocked` / `not_authorized` on a tool run",
+                                     "| `blocked`, `not_authorized`", "4. Dependencies: the image above; a service image")}[skill]:
+        assert len([unit for unit in pointing if unit.startswith(place)]) == 1, place
+
+
 VAGUE = re.compile(r"(?i)\b(?:some|several|many|few|most|reasonable|reasonably|recent|recently|simple workaround|too slow|too long|short)\b")
 
 
 def test_risk_scale_thresholds_are_counts():
-    """FND-034 (A2-6): a threshold that decides a rating, a selection or a list is a count or a recorded fact, and the worked
+    """FND-034 (A2-8, A2-9): a threshold that decides a rating, a selection or a list is a count or a recorded fact, and the worked
     ratings follow the scale of their own file."""
     scale = (SKILLS / "qa-test-strategy" / "references" / "risk-scale.md").read_text(encoding="utf-8")
     rows = {}
@@ -711,7 +735,7 @@ def test_risk_scale_thresholds_are_counts():
             assert not VAGUE.search(line), line
             rows[part[0] + line[2]] = line
         assert part == "Impact" or not VAGUE.search(body), body
-    assert len(rows) == 10 and "One or two of these four" in rows["L3"] and "Three or four of those" in rows["L4"]
+    assert len(rows) == 10
     bands = {"critical": lambda s, i: s >= 15 or i == 5, "high": lambda s, i: 10 <= s <= 14 and i < 5,
              "medium": lambda s, i: 5 <= s <= 9 and i < 5, "low": lambda s, i: s <= 4}
     rated = [m.groups() for m in re.finditer(r"\| ([1-5]) \| ([1-5]) \| (\d+) \| (\w+) \|", scale)]
@@ -733,16 +757,61 @@ def test_risk_scale_thresholds_are_counts():
     assert "three different mutants" in red and "reasonable mutant" not in red
 
 
+# What a likelihood row may ask of the signs, and which counts (all signs, the missing test included) it then takes.
+SIGN_COUNTS = {
+    "None of the four signs.": lambda others, untested: not others and not untested,
+    "One sign, and it is the missing test.": lambda others, untested: not others and untested,
+    "One or two signs, not the missing test alone.": lambda others, untested: others and others + untested <= 2,
+    "Three or four signs, ": lambda others, untested: others + untested >= 3,
+}
+
+
+def test_likelihood_levels_exclude_each_other():
+    """FND-034 (A2-8), fix round 1: whatever signs a risk shows, one level fits it and only one; the two levels that rest on the rule
+    itself win over the counts; and each sign has a source this skill reads."""
+    scale = (SKILLS / "qa-test-strategy" / "references" / "risk-scale.md").read_text(encoding="utf-8")
+    body = scale.split("\n## Likelihood: ", 1)[1].split("\n## ", 1)[0]
+    signs = re.findall(r"^- \*\*([^*]+)\*\*: ", body, re.M)
+    assert signs == ["Branching logic", "A stated limit", "A hotspot", "No test"]
+    cells = [line.strip("| ").split(" | ") for line in re.findall(r"^\| [1-5] \|.*$", body, re.M)]
+    use = {int(cell[0]): cell[2] for cell in cells}
+    takes = {level: [fits for words, fits in SIGN_COUNTS.items() if use[level].startswith(words)] for level in use}
+    assert {level: len(found) for level, found in takes.items()} == {1: 1, 2: 1, 3: 1, 4: 1, 5: 0}, use
+    for others in range(4):
+        for untested in (0, 1):
+            fitting = [level for level in range(1, 5) if takes[level][0](others, untested)]
+            assert len(fitting) == 1, (others, untested, fitting)
+    assert "When two levels seem to fit, the higher one is the rating." in flat(body)
+    hotspot = flat(body.split("- **A hotspot**: ", 1)[1].split("\n- ", 1)[0])
+    assert "`hotspots`" in hotspot and "`.qa/map/codebase-map.json`" in hotspot and "With no map" in hotspot
+    assert not re.search(r"\bdays?\b|\bstable\b|raise likelihood", body)      # no sign that nothing here can read, and no uncounted cue
+    [reads] = [line for line in skill_section(skill_md("qa-test-strategy"), "Inputs").split("\n") if "codebase-map.json" in line]
+    assert "hotspots" in reads
+    [slot] = [line for lines in blocks(outputs("qa-test-strategy")) for line in lines if line.startswith("Risks (")]
+    assert "hotspots: <from the map of <commit> | no map, not counted>" in slot
+    assert "no map, so hotspots are not counted" in skill_section(skill_md("qa-test-strategy"), "Example")
+
+
 def test_unproven_tests_are_listed_and_never_counted():
-    """FND-037 (A2-9): one sentence says what becomes of a test never seen failing, whether a mutant left it passing or no run
+    """FND-037 (A2-13): one sentence says what becomes of a test never seen failing, whether a mutant left it passing or no run
     was allowed, and the row for an untrusted project and the answer's slot follow it."""
-    rule = ("An `unproven` test, one that no mutant made fail or that no approved run has shown failing, may stay written: it is "
-            "listed under `Unproven:` with its reason, and is never counted as verification.")
+    rule = ("An `unproven` test, one that three different mutants left passing, whose patch is not applied, or that no approved run has "
+            "shown failing, may stay written: it is listed under `Unproven:` with its reason, and is never counted as verification.")
     text = skill_md("qa-test-generation")
     [six] = [line for line in skill_section(text, "Safety rules").split("\n") if line.startswith("6. ")]
     assert rule in six and "A test is kept only when" not in six
     [slot] = [line for lines in blocks(outputs("qa-test-generation")) for line in lines if line.startswith("Unproven: ")]
-    assert "no mutant made it fail" in slot and "no run approved" in slot
+    for reason in ("three different mutants left it passing", "patch not applied", "no run approved"):
+        assert reason in slot, reason
+    steps = skill_section(text, "Procedure")
+    assert "`unproven` (patch not applied)" in steps
+    red = (SKILLS / "qa-test-generation" / "references" / "red-check.md").read_text(encoding="utf-8")
+    [mutants] = [line for line in skill_section(text, "When things go wrong").split("\n") if "`unproven`" in line and "mutant" in line]
+    for place in (steps, flat(red), mutants):                      # one number everywhere
+        assert "three different mutants" in place.lower(), place[:80]
+    assert not re.search(r"\b(?:no|a) mutant (?:made|does not make)", text + red, re.I)
+    mission = skill_section(text, "Mission")
+    assert "counts as verification only once it has been seen failing on an assertion" in mission and "`unproven`" in mission
     [row] = [line for line in skill_section(text, "When things go wrong").split("\n") if "run nothing" in line]
     assert "`unproven`" in row and "`Unproven:`" in row
 
@@ -794,14 +863,16 @@ def test_regression_guard_compares_the_tree_with_what_it_was_at_the_start():
     call = "`python3 <skill-dir>/scripts/git_read.py status`"
     assert call in steps["1"] and "`entries`" in steps["1"] and "the user's own" in steps["1"]
     assert call in steps["12"] and "with the list of step 1" in steps["12"] and "only what differs" in steps["12"]
+    assert "was there before the run, and that status does not show whether its content changed since" in steps["12"]
+    assert "the user's own" not in steps["12"]                    # a path in both lists says nothing of who changed it last
     example = skill_section(text, "Example")
     numbered = {line.split(". ", 1)[0]: line for line in example.split("\n") if re.match(r"\d+\. ", line)}
     assert "`git_read.py status`" in numbered["1"] and "`git_read.py status`" in numbered["5"]
     own = re.search(r"one entry, `([^`]+)`", numbered["1"]).group(1)          # the example's user has a change of their own
     [changed] = [line for line in example.split("\n") if line.startswith("Changed: ")]
     assert "the same one entry" in numbered["5"]
-    assert changed.startswith("Changed: project files none by this run (git_read.py status lists the same entry before and after: %s, "
-                              "the user's own)" % own)
+    assert changed.startswith("Changed: project files none new in git_read.py status; %s was there before the run, and status does not "
+                              "show whether its content changed since; under .qa/: " % own)
 
 
 SUBDIR_SHELL = re.compile(r"`python3 <skill-dir>/scripts/qa\.py --role verifier --skill qa-test-execution run "
@@ -842,3 +913,92 @@ def test_subagents_are_described_by_what_they_do_with_claude_codes_form_beside_i
     for text in (skill_section(skill_md("qa-orchestrator"), "Tools"), skill_section(delegation, "Foreground only")):
         assert form in flat(text)
     assert "When the Task tool and these subagents are listed" not in flat(delegation)
+
+
+GENERIC_INSTALL = ("on another host, copy the skill's folder, `skills/<name>` in the suite's repository, into that host's skills "
+                   "directory")
+
+
+def test_missing_skill_is_reported_with_a_generic_install_beside_claude_codes():
+    """FND-049 (A4-4): the kernel's remedy names Claude Code's command; every place that reports a missing skill gives the generic
+    form beside it, and none says that a host works which the suite has not verified."""
+    text = skill_md("qa-orchestrator")
+    [rule] = [line for line in skill_section(text, "Safety rules").split("\n") if line.startswith("6. ")]
+    assert "quoted verbatim" in rule and GENERIC_INSTALL in rule
+    assert "never say that a host works: the suite's README lists the hosts it has verified" in rule
+    applicability = (SKILLS / "qa-orchestrator" / "references" / "applicability.md").read_text(encoding="utf-8")
+    slots = [line for lines in blocks(outputs("qa-orchestrator")) for line in lines]
+    places = [line for line in skill_section(text, "Boundaries").split("\n") if "is not installed" in line]
+    places += [line for line in slots if line.startswith(("Not available here: ", "Blocked or not run: "))]
+    places += [line for line in skill_section(text, "When things go wrong").split("\n") if "skill is not installed" in line]
+    places += [line for line in skill_section(text, "Red flags").split("\n") if "That skill is missing" in line]
+    places += [line for line in applicability.split("\n") if "prints the remedy" in line]
+    assert len(places) == 6 and [line[:120] for line in places if "generic form" not in line] == []
+    [example] = [line for line in skill_section(text, "Example").split("\n") if line.startswith("Not available here: ")]
+    assert "/plugin install qa-engineering-suite@<marketplace>" in example
+    assert GENERIC_INSTALL.replace("`", "").replace("<name>", "qa-regression-guard") in example
+
+
+def test_duplicated_and_dead_code_are_candidates_and_never_rated_findings():
+    """FND-021 (A1-3), fix round 1: the two Boundaries items, step 7 and the references say one thing of duplicated and dead code."""
+    skill = "qa-codebase-intelligence"
+    items = skill_section(skill_md(skill), "Boundaries").split("\n")
+    [use] = [line for line in items if line.startswith("- Use when ")]
+    [left_out] = [line for line in items if line.startswith(LEFT_OUT)]
+    [step] = [line for line in skill_section(skill_md(skill), "Procedure").split("\n") if line.startswith("7. ")]
+    assert "candidates for duplicated or dead code" in use
+    assert "rated maintainability findings" in left_out and "`FND-` record with a severity" in left_out
+    given = "candidates for duplicated or dead code, from an analyzer that is present, each cited by its recorded execution"
+    assert given in left_out and "with no analyzer, the answer says that none ran" in left_out
+    assert "candidates, never rated findings" in step and "asks for duplicated or dead code" in step
+    for path in skill_text(SKILLS / skill)[1:]:
+        assert not re.search(r"(?i)\b(?:duplication|dead[ -]code|coupling)\b[^.|]*\bfindings\b", path.read_text(encoding="utf-8")), path
+
+
+def test_red_check_reference_uses_the_worktree_form_of_the_skill():
+    """FND-031 (A2-4), fix round 1: the reference writes the `cd` into the worktree, and the way back, as SKILL.md does."""
+    red = flat(SKILLS / "qa-test-generation" / "references" / "red-check.md")
+    launcher = "python3 <skill-dir>/scripts/qa.py --role builder --skill qa-test-generation "
+    assert "cd <root>/.qa/work/wt-<hex> && " + launcher + "run " in red
+    assert "cd <root> && " + launcher + "trace link TC-nnn red_check EXE-..." in red
+    for path in [p for skill in WORKTREE_SKILLS for p in skill_text(SKILLS / skill)]:
+        text = path.read_text(encoding="utf-8")
+        assert "cd .qa/" not in text and "starts from the project root again" not in text, path
+
+
+IMAGE = re.compile(r"[\w./-]+@sha256:[0-9a-f]{64}")
+PINNED = {entry["image"] for entry in json.loads((REPO / "shared" / "policies" / "container-images.json").read_text(encoding="utf-8"))["images"]}
+
+
+def test_every_image_digest_a_skill_names_is_a_pinned_one():
+    """FND-062 (A7-4): an image a skill's text names by digest is one the policy lists, name and digest together."""
+    named = {}
+    for skill in ALL_SKILLS:
+        for path in skill_text(SKILLS / skill):
+            text = path.read_text(encoding="utf-8")
+            assert len(re.findall(r"@sha256:[0-9a-f]", text)) == len(IMAGE.findall(text)), path    # no digest is cut short
+            for image in IMAGE.findall(text):
+                named.setdefault(image, set()).add(path.relative_to(SKILLS).as_posix())
+    assert len(named) >= 15 and {image: sorted(where) for image, where in named.items() if image not in PINNED} == {}
+
+
+VERIFICATION = json.loads((REPO / "shared" / "schemas" / "defs.schema.json").read_text(encoding="utf-8"))["$defs"]["verification"]["enum"]
+
+
+def test_verification_status_tables_agree_or_say_why_a_status_is_left_out():
+    """FND-062 (A7-3): the four triage tables use the kernel's statuses, and a table without one says in the next paragraph that
+    this skill does not use it, and why."""
+    seen = {}
+    for skill in ALL_SKILLS:
+        path = SKILLS / skill / "references" / "triage.md"
+        if not path.is_file():
+            continue
+        part = path.read_text(encoding="utf-8").split("\n## How sure: `verification_status`\n", 1)[1].split("\n## ", 1)[0]
+        listed = re.findall(r"^\| `(\w+)` \|", part, re.M)
+        left_out = [status for status in VERIFICATION if status not in listed]
+        seen[skill] = len(left_out)
+        assert set(listed) <= set(VERIFICATION) and len(listed) == len(set(listed)), path
+        after = flat(part.rsplit("|\n", 1)[1])
+        if left_out:
+            assert after.startswith(" and ".join("`%s`" % status for status in left_out) + " are not used here: "), (path, after[:120])
+    assert seen == {"qa-frontend": 0, "qa-mobile": 2, "qa-release": 2, "qa-security": 0}

@@ -8,7 +8,7 @@ None of these is required, and none is installed by this skill. Check for one wi
 | JS or TS dependency graph | madge or dependency-cruiser | `madge --version` | `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-codebase-intelligence run -- madge --json <dir>` records the graph; use it to correct `modules[].imports` and set `approximate` to false for those modules. |
 | Python import contracts | pydeps, import-linter | `pydeps --version` | Not needed: the bundled reader uses `ast` and is exact for Python. |
 | Go, Rust, Java graphs | `go list -deps`, `cargo metadata`, `jdeps` | `go version`, `cargo --version`, `jdeps --version` | Run through the kernel's `run` where the project is authorized to run its toolchain; otherwise leave those modules approximate. |
-| Duplicated code | jscpd | `jscpd --version` | `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-codebase-intelligence run -- jscpd <dir> --reporters json`; cite the execution on each module it names. |
+| Duplicated code | jscpd | `jscpd --version` | `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-codebase-intelligence run -- jscpd <dir> --reporters json`; report as candidates, and cite the execution on each module it names. |
 | Dead code | knip (JS), vulture (Python) | `vulture --version` | Report as candidates, cited by execution; a name used only through reflection or a framework can be a false positive. |
 
 The kernel's `run` needs the project to be trusted for running its own tools; mapping itself needs no run. If trust is not granted, skip the analyzers and say so under `unknowns`.

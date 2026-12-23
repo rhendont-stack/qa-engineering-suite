@@ -107,7 +107,7 @@ Applicability is not authorization. A step that applies stays in the plan even w
 
 ## Using a template
 
-A template is used whole: a step that does not apply is held (What to hold), never removed. Whether a skill is installed is decided by the kernel, not by you: `plan status` marks a step whose skill is missing as `blocked` and prints the remedy. A step whose skill is missing stays `blocked`; the rule below for a base commit applies only to a `qa-regression-guard` step whose skill is installed.
+A template is used whole: a step that does not apply is held (What to hold), never removed. Whether a skill is installed is decided by the kernel, not by you: `plan status` marks a step whose skill is missing as `blocked` and prints the remedy, which the answer quotes with the generic form beside it (SKILL.md, safety rule 6). A step whose skill is missing stays `blocked`; the rule below for a base commit applies only to a `qa-regression-guard` step whose skill is installed.
 
 ## What to hold
 

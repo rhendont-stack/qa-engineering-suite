@@ -12,6 +12,9 @@ device check ran: that is what `suspected` is for.
 | `confirmed` | Only when a report attached with `qa ingest` shows the behaviour (the traffic in cleartext, the file restored from a backup, the provider answering another app), and its EXE or bundle is in `evidence`. Never from reading, never from the static check, never from a person's word, never from a `blocked` or `not_run` run |
 | `false_positive` | A file shows the setting does not apply (a later configuration overrides it); the finding names the file and line that show why. Never because someone says a device check went well |
 
+`probable` and `not_reproducible` are not used here: each records what a run of this skill saw or failed to see, and no device check
+runs here. An attached report either shows the behaviour (`confirmed`) or leaves the finding `suspected`.
+
 ## The finding template
 
 ```json

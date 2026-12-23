@@ -26,11 +26,11 @@ When the new test passes on HEAD, break the behaviour it checks in a copy of the
    - change a stated constant to another value.
    A mutant that breaks everything (an exception on import, an empty module) is not targeted: the test then fails with an error, which is no red check.
 4. Run the new tests there, in one Bash command:
-   `cd .qa/work/wt-<hex> && python3 <skill-dir>/scripts/qa.py --role builder --skill qa-test-generation run --report 'junit:{evidence}/junit.xml' -- python -m pytest '--junitxml={evidence}/junit.xml' <test file>`
-   The next Bash call starts from the project root again: write it as usual, with no `cd`. Test ids are the same as in the project, because the paths are relative.
-5. Link each test that failed on an assertion: `python3 <skill-dir>/scripts/qa.py --role builder --skill qa-test-generation trace link TC-nnn red_check EXE-...`.
-6. A test that still passed: its mutant did not reach what it checks, or the test checks nothing. Change that mutant (Edit in the worktree) and run again; if three different mutants leave it passing, rewrite the test from the oracle or report it `unproven`.
-7. `python3 <skill-dir>/scripts/qa.py --role builder --skill qa-test-generation worktree remove .qa/work/wt-<hex>`.
+   `cd <root>/.qa/work/wt-<hex> && python3 <skill-dir>/scripts/qa.py --role builder --skill qa-test-generation run --report 'junit:{evidence}/junit.xml' -- python -m pytest '--junitxml={evidence}/junit.xml' <test file>`
+   `<root>` is the project root's absolute path. The `cd` stays in effect for the Bash calls that follow, so the first call meant for the root goes back with `cd <root> && ...` (step 5). Test ids are the same as in the project, because the paths are relative.
+5. Link each test that failed on an assertion. The first call goes back to the root: `cd <root> && python3 <skill-dir>/scripts/qa.py --role builder --skill qa-test-generation trace link TC-nnn red_check EXE-...`. Each further one is plain: `python3 <skill-dir>/scripts/qa.py --role builder --skill qa-test-generation trace link TC-nnn red_check EXE-...`.
+6. A test that still passed: its mutant did not reach what it checks, or the test checks nothing. Change that mutant (Edit in the worktree) and run again as in step 4; if three different mutants leave it passing, rewrite the test from the oracle or report it `unproven`.
+7. From the root: `python3 <skill-dir>/scripts/qa.py --role builder --skill qa-test-generation worktree remove .qa/work/wt-<hex>`.
 
 Several mutants may sit in the worktree at once when each test checks a different behaviour: one run then gives every test its red check. Mutants never leave `.qa/work/`; the project's own files are not edited, not even "for a moment".
 
