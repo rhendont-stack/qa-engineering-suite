@@ -80,6 +80,8 @@
       "image": "semgrep/semgrep@sha256:67518c174185a2043fdbed16c70631b79209499b3671178e7194379b48295a0d",
       "platforms": ["linux/amd64", "linux/arm64"],
       "tool_version": "1.185.0",
+      "tools": [{"name": "git", "version": "2.52.0"}, {"name": "python", "version": "3.12.16"}],
+      "notes": "Also the image of the kernel's mutation leg for the module ci (tools/mutate_kernel.py), whose tests need git. Probed on 2026-12-22 with no network and pulling disabled: git, Python with venv and pip, musl libc, image user root.",
       "size_bytes": 432766099
     },
     {
