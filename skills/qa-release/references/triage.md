@@ -37,8 +37,13 @@ no linter ran: that is what `suspected` is for. Category `pipeline`, whose ancho
   dangerous) cites both in the description, the result's line in the title.
 - `refs.rule` is the check's rule id, or `static-review` for a problem you read that no rule lists. `refs.location` and
   `component.path` are the file. `refs.cwe` is the rule's CWE list, copied from the result (none for a rule without one).
-  Leave out `key_attributes`: a leg's result for the same rule in the same file is then a new sighting of this finding,
-  not a second one.
+  For a rule of a check, leave out `key_attributes`: a leg's result for the same rule in the same file is then a new sighting
+  of this finding, not a second one.
+- A `static-review` finding carries `"key_attributes": {"defect": "<defect>"}`, a few words that name what is wrong
+  (`no concurrency group`): without it, the kernel takes the second problem you read in a file for the first one.
+- `created: false` from `finding add` means that the kernel matched a finding already on record and kept that record's text,
+  not yours. Read it: the same problem is updated by its ID (`finding update`); a different one has a `defect` of its own
+  and is added again.
 - Two results of one rule in one file (two actions referenced by tag) are one finding: list each with its line in the
   description.
 - `criticality` is `critical` for a workflow or job that deploys or publishes, `normal` otherwise.

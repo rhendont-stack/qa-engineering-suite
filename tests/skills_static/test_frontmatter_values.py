@@ -52,7 +52,7 @@ BEFORE = {
         "legs, the release gate's verdict, and a CI re-execution job as a patch. Load it first for any pipeline review, "
         "release readiness, deploy, tag or push request, or CI job.",
     ("skills/qa-release/SKILL.md", 5, "compatibility"):
-        "Requires python3 3.9+. Reads workflow, CI, Dockerfile and documentation files; actionlint and zizmor run only "
+        "Requires python3 3.9+ and git. Reads workflow, CI, Dockerfile and documentation files; actionlint and zizmor run only "
         "through the kernel, in containers pinned by digest, offline. Deploys, tags, pushes and publishes nothing, runs no "
         "gh, and never writes under .github/: the CI job is a patch under .qa/work/patches/ that a person reviews and "
         "applies. Writes only under .qa/work/release/.",
@@ -344,3 +344,18 @@ def test_description_states_throwaway_databases_only():
                  "races", "N+1", "query plans"):
         assert kept in use, kept
     assert len(description) <= 300 and "\n" not in description
+
+
+# The skills whose text or whose kernel calls read git beyond the commit every record carries.
+READS_GIT = ("qa-codebase-intelligence", "qa-mutation", "qa-orchestrator", "qa-regression-guard", "qa-release", "qa-test-execution",
+             "qa-test-generation")
+
+
+def test_compatibility_names_git_where_the_skill_reads_git():
+    """FND-049 (A4-3, R16): a skill that needs git says so in `compatibility`; every skill whose text calls `git_read.py` is on
+    the list above."""
+    for path in sorted((REPO / "skills").glob("*/SKILL.md")):
+        skill, text = path.parent.name, path.read_text(encoding="utf-8")
+        named = re.search(r"\bgit\b", catalog.parse_frontmatter(text)["compatibility"])
+        assert "git_read.py" not in text or skill in READS_GIT, skill
+        assert skill not in READS_GIT or named, skill

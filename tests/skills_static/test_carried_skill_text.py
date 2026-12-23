@@ -784,3 +784,61 @@ def test_copied_blocked_run_rows_and_triage_text_agree_across_skills():
             first = re.sub(r"--json [^`]+`", "--json <file>`", flat(first))
             calls[skill] = (re.sub(r" \([^)]*\)", "", first), flat(second))
     assert sorted(calls) == ["qa-frontend", "qa-mobile", "qa-release"] and len(set(calls.values())) == 1, calls
+
+
+def test_regression_guard_compares_the_tree_with_what_it_was_at_the_start():
+    """T9-D: `git_read.py status` is taken before anything runs and again at the end; the `Changed:` line names what differs,
+    so the user's own uncommitted changes are never credited to the run."""
+    text = skill_md("qa-regression-guard")
+    steps = {line.split(". ", 1)[0]: line for line in skill_section(text, "Procedure").split("\n") if re.match(r"\d+\. ", line)}
+    call = "`python3 <skill-dir>/scripts/git_read.py status`"
+    assert call in steps["1"] and "`entries`" in steps["1"] and "the user's own" in steps["1"]
+    assert call in steps["12"] and "with the list of step 1" in steps["12"] and "only what differs" in steps["12"]
+    example = skill_section(text, "Example")
+    numbered = {line.split(". ", 1)[0]: line for line in example.split("\n") if re.match(r"\d+\. ", line)}
+    assert "`git_read.py status`" in numbered["1"] and "`git_read.py status`" in numbered["5"]
+    own = re.search(r"one entry, `([^`]+)`", numbered["1"]).group(1)          # the example's user has a change of their own
+    [changed] = [line for line in example.split("\n") if line.startswith("Changed: ")]
+    assert "the same one entry" in numbered["5"]
+    assert changed.startswith("Changed: project files none by this run (git_read.py status lists the same entry before and after: %s, "
+                              "the user's own)" % own)
+
+
+SUBDIR_SHELL = re.compile(r"`python3 <skill-dir>/scripts/qa\.py --role verifier --skill qa-test-execution run "
+                          r"--report '(junit:[^']+)' --shell -- '(cd <dir> && <command>)'`")
+
+
+def test_a_suite_below_the_root_runs_from_the_root_as_one_recorded_command(trusted, qa_cli):
+    """T10-A: the text gives one way to run a suite whose directory is below the root, from the root and with options the
+    launcher has; that way, taken from the text, is run here on a suite that passes only in its own directory."""
+    step = skill_section(skill_md("qa-test-execution"), "Procedure").split("\n4. ", 1)[1].split("\n5. ", 1)[0]
+    assert "A suite below the project root" in step and "`references/frameworks.md`" in step
+    assert "never `cd` in the Bash call" in step
+    [(report, shell)] = SUBDIR_SHELL.findall(step)
+    frameworks = (SKILLS / "qa-test-execution" / "references" / "frameworks.md").read_text(encoding="utf-8")
+    table = skill_section(frameworks, "A suite below the project root")
+    for option in ("npm --prefix <dir>", "./gradlew -p <dir>", "mvn -f <dir>/pom.xml", "go test -C <dir>", "--manifest-path <dir>/Cargo.toml"):
+        assert option in table, option
+    suite = trusted.root / "tools" / "sync"
+    suite.mkdir(parents=True)
+    (suite / "rates.txt").write_text("7\n", encoding="utf-8")
+    (suite / "test_rates.py").write_text("def test_rates():\n    assert open('rates.txt').read() == '7\\n'\n", encoding="utf-8")
+    command = "python3 -B -m pytest -p no:cacheprovider --junitxml={evidence}/junit.xml test_rates.py"
+    code, out = qa_cli("run", "--report", report, "--shell", "--", shell.replace("<dir>", "tools/sync").replace("<command>", command),
+                       cwd=trusted.root)
+    assert (code, out["status"], out["tests"]["passed"]) == (0, "passed", 1), out
+    recorded = qa_cli("state", "show", "executions")[1]["state"][out["execution"]]["command"]
+    assert (recorded["cwd"], recorded["shell"]) == (".", True) and recorded["argv"][0].startswith("cd tools/sync && ")
+    code, out = qa_cli("run", "--report", "junit:{evidence}/junit.xml", "--", *command.replace("test_rates.py", "tools/sync/test_rates.py").split(),
+                       cwd=trusted.root)
+    assert (code, out["status"]) == (1, "failed"), out              # from the root alone, this suite does not find its file
+
+
+def test_subagents_are_described_by_what_they_do_with_claude_codes_form_beside_it():
+    """FND-049 (A4-4): the orchestrator's text says what a dispatch is in words any host can read, and names Claude Code's tool
+    and option as that host's form."""
+    form = "in Claude Code, the Task tool with `run_in_background: false`"
+    delegation = (SKILLS / "qa-orchestrator" / "references" / "delegation.md").read_text(encoding="utf-8")
+    for text in (skill_section(skill_md("qa-orchestrator"), "Tools"), skill_section(delegation, "Foreground only")):
+        assert form in flat(text)
+    assert "When the Task tool and these subagents are listed" not in flat(delegation)

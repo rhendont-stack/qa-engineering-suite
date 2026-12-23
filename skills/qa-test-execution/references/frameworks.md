@@ -18,6 +18,22 @@ A framework-level retry (a retry count in the configuration of the tool) can hid
 | go test | `go test -json ./...` | none built in | No JUnit output without a converter (`references/tools.md`). Without a report the result has only the exit code as evidence and is recorded with that weaker strength; say so. Add `-count=1` so the build cache does not replay an old result. |
 | cargo test | `cargo test` | none built in | No JUnit output without `cargo-nextest` (`references/tools.md`). Same limitation as go test. |
 
+## A suite below the project root
+
+The kernel's `run` starts the command in the project root. `detect tests` reads manifests only there, so a suite in a subdirectory may come to you with no command. Use the runner's own option for its directory:
+
+| Framework | Command from the root | Report to declare |
+|---|---|---|
+| pytest | `python3 -m pytest <dir> --junitxml={evidence}/junit.xml`, when the tests import and open nothing relative to `<dir>` | `junit:{evidence}/junit.xml` |
+| npm script | `npm --prefix <dir> test` | the path the script writes, with `<dir>/` before it |
+| Gradle | `./gradlew -p <dir> cleanTest test` | `junit:<dir>/build/test-results/test/*.xml` |
+| Maven | `mvn -f <dir>/pom.xml test` | `junit:<dir>/target/surefire-reports/TEST-*.xml` |
+| go test | `go test -C <dir> -json ./...` (Go 1.20 or later) | none built in |
+| cargo test | `cargo test --manifest-path <dir>/Cargo.toml` | none built in |
+| Any other, and any suite that needs `<dir>` as its working directory | `--shell -- 'cd <dir> && <command>'` (SKILL.md, step 4) | under `{evidence}`, or with `<dir>/` before the path |
+
+`{evidence}` is an absolute path, so it reads the same after the `cd`. A report path without it is read from the root, whatever directory the runner writes from. A shell text that ends in anything but the runner's own command (`|| true`, a second command after it) hides the runner's exit code: end it with the runner.
+
 ## Selecting one test to re-run in isolation (flaky protocol)
 
 The re-run must see the same commit, the same environment and the same isolation as the run it repeats. Select the failed test by the narrowest name the framework supports, keep the report flags, and add `--attempt-of <EXE>` to `run`.

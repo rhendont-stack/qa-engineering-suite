@@ -339,8 +339,8 @@ def test_a_step_reuses_a_finding_an_earlier_step_recorded():
     [line] = [line for line in message if line.startswith("Findings on record: ")]
     # Every skill a subagent runs writes no file and records no finding, so the message asks for the ID back, not for an update.
     assert line.endswith("If you meet a problem one of them describes, return its ID with what you saw; change no finding.")
-    assert ("For `qa-reporting`, leave the `Findings on record:` line out: the evaluator reads the record itself and changes no "
-            "finding.") in " ".join(section(DELEGATION, "The dispatch message").split())
+    assert ("For `qa-reporting`, leave the `Findings on record:` line out: the evaluator reads the record itself, and the only "
+            "change it makes to a finding is to link a confirmed duplicate.") in " ".join(section(DELEGATION, "The dispatch message").split())
     for skill in SEATS:
         assert "finding add" not in (REPO / "skills" / skill / "SKILL.md").read_text(encoding="utf-8"), skill
     assert "(`references/delegation.md`, Findings already on record)" in procedure_step(6)

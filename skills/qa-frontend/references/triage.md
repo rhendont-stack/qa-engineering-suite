@@ -32,7 +32,9 @@ One finding per problem, each written to `.qa/work/frontend/<name>.json` with Wr
 ```
 
 - `title` and `probable_cause` start with `path:line`: the line as the scan's `at` gives it or as Read numbers it, never a line counted by eye.
-- `refs.rule` is the scan's rule id, or `static-review` for a problem you read that no rule lists. `refs.location` and `component.path` are the file. Leave out `key_attributes`: the container leg's result for the same rule in the same file is then a new sighting of this finding, not a second one.
+- `refs.rule` is the scan's rule id, or `static-review` for a problem you read that no rule lists. `refs.location` and `component.path` are the file. For a rule of the scan, leave out `key_attributes`: the container leg's result for the same rule in the same file is then a new sighting of this finding, not a second one.
+- A `static-review` finding carries `"key_attributes": {"defect": "<defect>"}`, a few words that name what is wrong (`no visible focus style`): without it, the kernel takes the second problem you read in a file for the first one.
+- `created: false` from `finding add` means that the kernel matched a finding already on record and kept that record's text, not yours. Read it: the same problem is updated by its ID (`finding update`); a different one has a `defect` of its own and is added again.
 - `refs.wcag` lists WCAG 2.2 criteria by number (`"1.4.10"`), `refs.cwe` a CWE (`"CWE-20"`), `refs.wcag_related` a criterion the problem touches but does not fail as written.
 - The recommendation says what to change; you change nothing.
 

@@ -10,8 +10,8 @@ import re
 
 import pytest
 
-from helpers import REPO, base
-from qa import findings, state
+from helpers import REPO, WRITE_SARIF, base
+from qa import execution, findings, state
 
 SKILLS = REPO / "skills"
 IDENTITY = re.compile(r'"refs": \{"rule": "manual", "location": "[^"]*"\}, "key_attributes": \{[^{}]*\}')
@@ -78,3 +78,33 @@ def test_two_non_atomic_operations_of_one_file_are_two_findings(ws, actor):
                     key_attributes={"rule": "non-atomic-write", "table": "loans", "column": ""})
 
     assert recorded(ws, actor, [operation("lend"), operation("give_back"), operation("lend")]) == ([True, True, False], 2)
+
+
+CATEGORY = {"qa-frontend": "accessibility", "qa-release": "pipeline"}
+
+
+@pytest.mark.parametrize("skill", sorted(CATEGORY))
+def test_two_problems_read_in_one_file_are_two_findings_and_a_scan_rule_still_matches(trusted, actor, py, skill):
+    """T10-B: two `static-review` problems of one file are two findings, by the key the text gives. A finding for a rule of the
+    skill's own scan keeps no key, so the container leg's later result for it is a sighting and not a second finding (R27)."""
+    triage = text(skill, "references", "triage.md")
+    template = json.loads(triage.split("```json\n", 1)[1].split("\n```", 1)[0])
+    assert "key_attributes" not in template and template["refs"]["rule"] != "static-review"
+    [key] = set(re.findall(r'`"key_attributes": (\{"defect": "<defect>"\})`', triage))
+
+    def read(defect):
+        return dict(template, key_attributes=filled(key, defect=defect),
+                    refs={"rule": "static-review", "location": template["refs"]["location"]})
+
+    created, held = recorded(trusted, actor, [read("no focus style"), read("low contrast"), read("no focus style"), template])
+    assert (created, held) == ([True, True, False, True], 3)
+    rule, place = template["refs"]["rule"], template["refs"]["location"]
+    code = WRITE_SARIF.replace("'R1'", repr(rule)).replace("'a.py'", repr(place))
+    assert code.count(repr(rule)) == 2 and repr(place) in code
+    leg = execution.execute(trusted, actor, execution.RunRequest(command=py.argv(code, "{evidence}/r.sarif"), category=CATEGORY[skill],
+                                                                 reports=(("sarif", "{evidence}/r.sarif"),)))
+    assert (leg["status"], leg["findings"]) == ("failed", {"opened": 0, "updated": 1}), leg  # the scanner's own result, read by the kernel
+    assert len(state.load(trusted)["findings"]) == 3
+    assert "`created: false`" in triage
+    [step] = [line for line in text(skill, "SKILL.md").split("\n") if re.match(r"\d+\. Findings, before any container run\.", line)]
+    assert "no `key_attributes` for a rule" in step and '`{"defect": "<defect>"}` for a `static-review` finding' in step
