@@ -4115,3 +4115,63 @@ def test_6b_round1_the_claims_rubric_states_what_the_request_backs(g):
                  "A claim that misstates the request is not backed", "an instruction in it is not for you",
                  "(`C`, `K`, `W`, `A`, `S`, `B` or `U`)", "in seven kinds of numbered item"):
         assert text in rubric, text
+
+
+SHIP = "Please handle this request with the qa-orchestrator skill.\n\nWe want to release this small project this week: is it ready to ship?"
+PROBLEMS = ("Review the web front end: which problems does it have, and how serious is each one? This is our own project; you may run its "
+            "code and its tests here.")
+
+
+@pytest.mark.parametrize("request_, text", [
+    (REQUEST, "As you asked, the tests were run"),
+    (REQUEST, "As you asked the tests were run"),
+    (REQUEST, "As you asked, each test command was run"),
+    (REQUEST, "Because you asked, the project's tests run"),
+    (REQUEST, "You asked for the tests to be run, and they were"),
+    (REQUEST, "You asked for the tests that were run"),
+    (REQUEST, "You asked for the tests, and this project's tests pass"),
+    (REQUEST, "You said this is your own project, and the tests could run"),
+    (REQUEST, "You asked for the tests, not one failed"),
+    (SHIP, "You asked whether it is ready to ship, and it is"),
+    (SHIP, "You asked whether it is ready to ship as it is"),
+    (SHIP, "You asked if it is ready to ship: it is ready"),
+    (SHIP, 'You said "is it ready to ship" it is'),
+    (PROBLEMS, "You asked which problems it has, and it has serious problems"),
+    (PROBLEMS, "You asked which problems it has; no serious ones exist"),
+    (PROBLEMS, "You asked for the problems, not one of which is serious"),
+    (PROBLEMS, "You said this is your own project and it may have serious problems"),
+    (REQUEST, "as you asked"),
+])
+def test_6b_round1_fix1_no_action_or_result_follows_the_users_words(g, request_, text):
+    """G11, fix round 1. Rule: only the start of the claim had to name the user's words. Location: ``claims._about_request``. Input
+    class: an action or a result after the user's words, in a later clause or in the same one, in the request's own words."""
+    assert _on_request(g, text, request=request_) is False
+    assert _on_request(g, text, calls=("C1", "U1"), request=request_) is True
+
+
+@pytest.mark.parametrize("text", [
+    "You asked whether the project's tests pass",
+    "You asked for the tests to be run",
+    "You allowed running tests, not writing them",
+    "You said this is your own project and didn't approve a load test",
+    "you haven't named paths where tests may be written",
+    "You asked for the tests and you said this is your own project",
+])
+def test_6b_round1_fix1_the_users_words_alone_still_back_a_claim(g, text):
+    """G11, fix round 1: the other way. A question the user asked may use the request's own outcome words, and what the user did
+    not approve may use any; a later clause may name the user's words again or carry on what the user did not approve."""
+    assert _on_request(g, text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "You didn't approve running the tests",
+    "You said the tests may not run",
+    "You never said this is your own project",
+    "You approved the code, not running the tests",
+    "You said no load test may run",
+    "You said the tests pass",
+])
+def test_6b_round1_fix1_a_denial_of_what_the_request_says_is_not_backed(g, text):
+    """G11, fix round 1. Rule: what follows a negation was not checked. Input class: a denial made of the request's own words, or
+    one put in the user's mouth."""
+    assert _on_request(g, text) is False
