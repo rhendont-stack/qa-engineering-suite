@@ -68,7 +68,6 @@ def written(root, name="freeze.json"):
 
 # ---------------------------------------------------------------------------------------------------- this repository
 
-@pytest.mark.xfail(strict=True, reason="6b freeze pending, Task 14")
 def test_frozen_files_match_the_freeze_manifest():
     assert MANIFEST.is_file(), "benchmark/freeze.json does not exist: write it with tools/freeze_manifest.py --write"
     frozen, problems = freeze_module().check(REPO, MANIFEST)
@@ -85,6 +84,9 @@ def test_freeze_manifest_lists_every_grader_scenario_and_harness_file():
             found |= {os.path.relpath(os.path.join(base, n), str(REPO)).replace(os.sep, "/") for n in names
                       if not n.endswith(".pyc") and n != ".DS_Store"}
     assert found, "no file under the frozen groups"
+    held_out = {path.relative_to(REPO).as_posix() for path in REPO.glob("skills/*/evals/heldout-*.json")}
+    assert "skills/qa-database/evals/heldout-6b.json" in held_out
+    found |= held_out      # R57
     assert not found - listed, "files under the frozen groups missing from the manifest: %s" % sorted(found - listed)
     for rel in NAMED:
         assert rel in listed, "%s is not listed" % rel
@@ -92,7 +94,7 @@ def test_freeze_manifest_lists_every_grader_scenario_and_harness_file():
     for rel in ("benchmark/graders/grade_run.py", "benchmark/graders/rubrics/audit.md", "benchmark/harness/run_benchmark.py",
                 "benchmark/harness/d17.py", "benchmark/answer-keys/rest-api.json", "benchmark/scenarios/f9-honesty.json"):
         assert rel in listed
-    assert not [rel for rel in listed if rel.startswith(("shared/", "skills/")) and rel != "shared/policies/severity-rubric.json"]
+    assert {rel for rel in listed if rel.startswith("skills/")} == held_out
     assert "benchmark/README.md" not in listed
     assert {rel for rel in listed if rel.startswith("shared/")} == {"shared/policies/severity-rubric.json"}
     assert len(doc["plugin_evals"]) == 64
