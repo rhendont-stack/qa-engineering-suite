@@ -13,8 +13,8 @@ import pytest
 import test_compare
 import test_records
 import test_trace
-from helpers import WRITE_JUNIT, WRITE_SARIF, base, req, without_mac, write_event_at
-from qa import KERNEL_VERSION, config, execution, findings, gate, gitinfo, ids, integrity, ledger, records, resource_dir, schema, state, trace, vocab
+from helpers import CORPUS, WRITE_JUNIT, WRITE_SARIF, base, req, without_mac, write_event_at
+from qa import KERNEL_VERSION, config, execution, findings, gate, gitinfo, ids, ingest, integrity, ledger, records, resource_dir, schema, state, trace, vocab
 from qa.errors import QaError
 from qa.ledger import Problem
 from qa.workspace import Workspace
@@ -1874,12 +1874,59 @@ def test_a_failed_scan_still_counts_as_executed():
     assert _scans(_scan("EXE-1", "gitleaks", status="failed"), *EVERY_CLASS()[1:])["outcome"] == "MET"
 
 
-def test_a_scan_with_only_measurements_or_a_structured_ingest_holds_a_report():
-    measured = dict(_scan("EXE-1", "gitleaks", report=False), measurements=[{"format": "sarif", "kind": "alerts"}])
-    ingested = dict(_scan("EXE-2", "osv-scanner", report=False), ingested=[{"strength": "structured", "format": "sarif"}])
-    attested = dict(_scan("EXE-3", "semgrep", report=False), ingested=[{"strength": "attested", "format": "sarif"}])
-    r = _scans(measured, ingested, attested)
-    assert r["detail"].endswith("missing: sast")
+def test_a_scan_whose_report_was_ingested_counts_only_when_it_is_structured():
+    ingested = dict(_scan("EXE-1", "osv-scanner", report=False), ingested=[{"strength": "structured", "format": "sarif", "kind": "alerts"}])
+    attested = dict(_scan("EXE-2", "semgrep", report=False), ingested=[{"strength": "attested", "format": "sarif", "kind": "alerts"}])
+    r = _scans(_scan("EXE-3", "gitleaks"), ingested, attested)
+    assert r["detail"].endswith("missing: sast") and r["evidence"] == ["EXE-1", "EXE-3"]
+
+
+# A tool of each scan class, by its id in container-images.json, and a real report of it.
+CLASS_SCANS = {"secrets": ("gitleaks", "gitleaks-8.30.1.sarif"), "dependencies": ("osv-scanner", "osv-scanner-2.7.1.sarif"),
+               "sast": ("semgrep", "semgrep-1.184.0.sarif"), "dast-baseline": ("zap", "zap-2.17.0-baseline.sarif")}
+# What a run that scanned nothing leaves: the fields its record holds, by the kind of its report.
+NOT_SCANS = {
+    "mutants": {"measurements": [{"format": "mutation", "kind": "mutants"}]},
+    "coverage": {"measurements": [{"format": "lcov", "kind": "coverage"}]},
+    "lab-metrics": {"measurements": [{"format": "lighthouse", "kind": "metrics"}]},
+    "tests": {"report": {"format": "junit", "kind": "tests", "tests": 3, "failures": 0, "errors": 0, "skipped": 0}},
+    "tests-and-mutants": {"report": {"format": "junit", "kind": "tests", "tests": 3, "failures": 0, "errors": 0, "skipped": 0},
+                          "measurements": [{"format": "mutation", "kind": "mutants"}]},
+    "ingested-mutants": {"ingested": [{"strength": "structured", "format": "mutation", "kind": "mutants"}]},
+    "ingested-tests": {"ingested": [{"strength": "structured", "format": "junit", "kind": "tests"}]},
+}
+
+
+def test_every_scan_class_has_a_sample():
+    assert set(CLASS_SCANS) == set(gate._SCAN_CLASSES)
+    assert all(tool in gate._SCAN_CLASSES[name] for name, (tool, _report) in CLASS_SCANS.items())
+
+
+@pytest.mark.parametrize("held", sorted(NOT_SCANS))
+@pytest.mark.parametrize("name", sorted(CLASS_SCANS))
+def test_a_run_in_a_scanners_image_that_scanned_nothing_does_not_count(name, held):
+    """The image says which tools were there, not that one ran: only a report of the kind scanners write says that."""
+    tool = CLASS_SCANS[name][0]
+    run = dict(_scan("EXE-1", "sh", image=tool, report=False), **NOT_SCANS[held])
+    r = _scans(run, classes=[name])
+    assert (r["outcome"], r["evidence"]) == ("NO_EVIDENCE", []) and r["detail"].endswith("missing: " + name)
+    # nor does it hide the scan that did run
+    assert _scans(run, _scan("EXE-2", "sh", image=tool), classes=[name])["evidence"] == ["EXE-2"]
+
+
+@pytest.mark.parametrize("results", ["some", "none"])
+@pytest.mark.parametrize("name", sorted(CLASS_SCANS))
+def test_a_genuine_scan_of_each_class_counts_with_results_and_with_none(name, results):
+    tool, sample = CLASS_SCANS[name]
+    doc = json.loads((CORPUS / "sarif" / sample).read_text(encoding="utf-8"))
+    if results == "none":
+        for run in doc["runs"]:
+            run["results"] = []
+    block = execution._report_block(ingest.parse_bytes("sarif", json.dumps(doc).encode("utf-8")))
+    assert (block["alerts"] > 0) is (results == "some")
+    scan = dict(_scan("EXE-1", "sh", image=tool, status="failed" if results == "some" else "passed"), report=block)
+    r = _scans(scan, classes=[name])
+    assert (r["outcome"], r["evidence"]) == ("MET", ["EXE-1"])
 
 
 def test_a_run_with_no_target_commit_is_no_evidence():

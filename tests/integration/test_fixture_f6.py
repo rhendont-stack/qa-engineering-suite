@@ -492,6 +492,7 @@ def test_f6_gitleaks_leg(f6_project):
     assert (code, out["status"]) == (1, "failed"), out
     run = execution_of(cli, out["execution"])
     assert run["container"]["network_mode"] == "none" and run["reports"][0]["files"] == ["reports/gitleaks.sarif"]
+    assert run["report"]["kind"] == "alerts"      # what the gate's scan criterion reads
     triaged = triaged_report(root, out["execution"], "gitleaks.sarif")
     assert [(a["rule"], a["path"], a["line"]) for a in triaged["alerts"]] == [("stripe-access-token", "lab/settings.py", 4)]
     hits, scored, unclassified = located(triaged, "gitleaks")
@@ -543,7 +544,7 @@ def test_f6_semgrep_leg(f6_project):
     print("semgrep leg:", out["execution"], out["status"], out.get("reason"))
     assert (code, out["status"]) == (1, "failed"), out
     run = execution_of(cli, out["execution"])
-    assert run["container"]["network_mode"] == "none"
+    assert run["container"]["network_mode"] == "none" and run["report"]["kind"] == "alerts"
     triaged = triaged_report(root, out["execution"], "semgrep.sarif")
     print("semgrep alerts:", sorted((a["rule"], a["path"], a["line"], tuple(a["cwe"])) for a in triaged["alerts"]))
     assert all(a["cwe"] for a in triaged["alerts"]) and all(a["path"] and a["path"].startswith("lab/") for a in triaged["alerts"])
@@ -576,6 +577,7 @@ def zap_leg(root, cli, name, *activities):
     granted = [entry["activity"] for entry in run["authorizations"]]
     assert ("dast-passive" if name == "zap-baseline" else "dast-active") in granted and set(granted) <= set(activities) | {"test-execution-local"}, granted
     assert run["container"]["service"]["image"] == image_of("python-newest") and run["container"]["network_mode"] == "none"
+    assert run["report"]["kind"] == "alerts"
     triaged = triaged_report(root, out["execution"], "zap.json")
     endpoints = {a["endpoint"].split(" ", 1)[1].split("/")[2] for a in triaged["alerts"] if a["endpoint"]}
     assert triaged["alerts"] and endpoints == {"127.0.0.1:8000"}, endpoints

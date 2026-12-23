@@ -13,11 +13,14 @@ An agent reads these files as instructions, so what a reviewer cannot see in the
 * ``stale_review``: an entry whose line is no longer there.
 * ``not_text``, ``not_a_regular_file``: a file that is not UTF-8, or a link. It cannot be scanned, so it is not passed over.
 
+Two limits. The marker rule reads one line at a time, so a phrase that continues on the next line is not seen. File names are not
+scanned, only contents.
+
 In a git work tree it reads the files git lists (tracked, plus untracked and not ignored); anywhere else, every file but compiled
 Python. Nothing found is quoted: the text may be addressed to whoever reads the output.
 
 Prints one line per problem, ``<path>: <kind>: <detail>``, sorted, then ``<n> problem(s)``. Exit 1 on any problem, 2 when there is
-nothing to scan.
+nothing to scan or when a directory or a file cannot be read.
 """
 from __future__ import annotations
 
@@ -74,12 +77,16 @@ def hidden(char: str) -> bool:
     return unicodedata.category(char) in _HIDDEN_CATEGORIES or any(low <= ord(char) <= high for low, high in _HIDDEN_RANGES)
 
 
+def _not_listed(error: OSError) -> None:
+    raise error      # os.walk passes over a directory it cannot list unless told otherwise
+
+
 def files_to_scan(root: Path) -> List[str]:
     listed = check_repo.git_listing(root)
     if listed is None:
         listed = []
-        for top in SCANNED:
-            for here, directories, files in os.walk(str(root / top), followlinks=False):
+        for top in (name for name in SCANNED if os.path.lexists(str(root / name))):
+            for here, directories, files in os.walk(str(root / top), onerror=_not_listed, followlinks=False):
                 linked = [d for d in directories if os.path.islink(os.path.join(here, d))]
                 directories[:] = sorted(d for d in directories if d != "__pycache__" and d not in linked)
                 listed += [os.path.relpath(os.path.join(here, name), str(root)) for name in files + linked]
@@ -133,10 +140,14 @@ def main(argv: List[str]) -> int:
         print("usage: scan_skills.py [root]")
         return 2
     root = Path(argv[0]) if argv else Path(".")
-    if not root.is_dir() or not files_to_scan(root):
-        print("scan_skills.py: no skills/ or agents/ files under %s" % root)
+    try:
+        if not root.is_dir() or not files_to_scan(root):
+            print("scan_skills.py: no skills/ or agents/ files under %s" % root)
+            return 2
+        found = check(root)
+    except OSError as error:
+        print("scan_skills.py: cannot read %s: %s" % (error.filename, error.strerror))
         return 2
-    found = check(root)
     for relative, kind, detail in found:
         print("%s: %s: %s" % (relative, kind, detail))
     print("%d problem(s)" % len(found))

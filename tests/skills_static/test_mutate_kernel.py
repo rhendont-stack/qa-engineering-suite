@@ -7,6 +7,7 @@ repository, as the tool is run (``python -I``).
 from __future__ import annotations
 
 import configparser
+import importlib.util
 import json
 import re
 import shlex
@@ -166,6 +167,22 @@ def test_the_output_and_the_help_say_the_file_is_untracked_and_temporary(tmp_pat
     assert code == 0 and "untracked" in summary["note"] and "must not be committed" in summary["note"] and "deleted" in summary["note"]
     help_text = " ".join(subprocess.run([sys.executable, "-I", str(TOOL), "--help"], capture_output=True, text=True).stdout.split())
     assert "untracked, must not be committed" in help_text and "deleted" in help_text and "--force" in help_text
+
+
+def test_a_catalog_without_the_image_with_git_is_refused(tmp_path, monkeypatch, capsys):
+    spec = importlib.util.spec_from_file_location("mutate_kernel_t", str(TOOL))
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    catalog = json.loads(tool.POLICY.read_text(encoding="utf-8"))
+    catalog["images"] = [entry for entry in catalog["images"] if entry["id"] != tool.GIT_IMAGE_ID]
+    (tmp_path / "images.json").write_text(json.dumps(catalog), encoding="utf-8")
+    monkeypatch.setattr(tool, "POLICY", tmp_path / "images.json")
+    out = tmp_path / "cfg"
+    assert tool.main(["--modules", "ci", "--out", str(out)]) == 2
+    refused = json.loads(capsys.readouterr().out)
+    assert (refused["ok"], refused["error"], refused["image"]) == (False, "image_not_in_catalog", tool.GIT_IMAGE_ID)
+    assert not out.exists(), "a refused request writes nothing"
+    assert tool.main(["--modules", "status", "--out", str(out)]) == 0      # which needs no catalog image
 
 
 def test_ci_module_is_known(tmp_path):

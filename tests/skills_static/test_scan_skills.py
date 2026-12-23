@@ -103,6 +103,28 @@ def test_what_cannot_be_read_as_text_is_a_problem_not_a_skip(tool, tmp_path):
                                                ("skills/qa-x/node_modules/b.md", "not_text")]
 
 
+def test_a_directory_that_cannot_be_listed_is_not_passed_over(tool, tmp_path, monkeypatch, capsys):
+    """Outside git the tree is walked. The refusal is simulated: the containers run as root, whom no file mode stops."""
+    put(tmp_path, "skills/qa-x/SKILL.md", "# X\n")
+    put(tmp_path, "skills/qa-y/SKILL.md", "# Y\n")
+    monkeypatch.setattr(tool, "REVIEWED_MARKERS", {})      # they name files of the suite, which this tree does not hold
+    assert tool.main([str(tmp_path)]) == 0
+    capsys.readouterr()
+    listing, closed = os.scandir, str(tmp_path / "skills" / "qa-y")
+
+    def scandir(path="."):
+        if os.fspath(path) == closed:
+            raise PermissionError(13, "Permission denied", closed)
+        return listing(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(PermissionError):
+        tool.check(tmp_path, {})
+    assert tool.main([str(tmp_path)]) == 2
+    out = capsys.readouterr().out
+    assert closed in out and "problem(s)" not in out
+
+
 def test_a_tree_with_nothing_to_scan_is_not_a_pass(tmp_path):
     done = subprocess.run([sys.executable, "-I", str(TOOL), str(tmp_path)], capture_output=True, text=True, timeout=60)
     assert done.returncode == 2 and "0 problem" not in done.stdout

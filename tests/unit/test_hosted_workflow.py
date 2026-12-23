@@ -25,9 +25,13 @@ TOOL = REPO / "tools" / "hosted_route_project.py"
 READER = REPO / "skills" / "qa-release" / "scripts" / "_workflow_yaml.py"
 PIN_STEP = "      - name: Pin the workspace to the accepted configuration\n"
 CHECKOUT_STEP = "      - name: Check out the recorded commit\n"
+# The generator writes one group per workflow, for a job started by hand. Here every pull request starts one, so each has its own.
+GENERATED_GROUP = "      group: %s\n" % NAME
+GROUP = "      group: %s-${{ github.event.pull_request.number }}\n" % NAME
 WORKING_DIRECTORY = "    defaults:\n      run:\n        working-directory: project\n"
-# The recorded run: the fixture's runner that finds no tests, told that an empty report is expected, so the job is green
-# exactly when the route works.
+# The recorded run: the fixture's runner that finds no tests, told that an empty report is expected. A green job therefore says
+# that the container started, wrote its report and was bundled. It says nothing about a test result, and nothing about the
+# comparison with the recorded run, which happens later, where the bundle is ingested.
 ARGV = ("python3", "runners/zero_tests.py", "{evidence}/junit.xml")
 REPORTS = (("junit", "{evidence}/junit.xml"),)
 
@@ -60,6 +64,7 @@ def make_project(target):
 
 def test_hosted_runner_workflow_is_pinned_and_read_only():
     doc, text = parsed(), WORKFLOW.read_text(encoding="utf-8")
+    assert set(doc) == {"name", "on", "permissions", "jobs"}      # and so no workflow-wide env, defaults or concurrency
     assert doc["name"] == NAME
     assert doc["on"] == {"pull_request": {"branches": ["main"]}}      # and so never pull_request_target
     assert doc["permissions"] == {"contents": "read"}
@@ -104,9 +109,14 @@ def test_the_fixture_project_is_the_same_commit_wherever_it_is_built(tmp_path):
     assert (code, refused["ok"], refused["error"]) == (2, False, "exists")
 
 
+def test_the_header_says_what_a_green_check_does_not_mean():
+    header = " ".join(line.lstrip("# ") for line in WORKFLOW.read_text(encoding="utf-8").split("\nname:")[0].splitlines())
+    assert "holds no tests" in header and "says nothing about test results" in header
+
+
 def test_hosted_workflow_holds_the_job_qa_ci_generate_writes(tmp_path, fake_engine):
     """The committed text against the generator's, for the same run of the same project: the job's head, and every step after
-    the project is there. Only the trigger and the checkout are this repository's own."""
+    the project is there. Only the trigger, the concurrency group and the first two steps are this repository's own."""
     if shutil.which("git") is None:
         pytest.skip("tool missing: git")
     committed = WORKFLOW.read_text(encoding="utf-8")
@@ -126,8 +136,11 @@ def test_hosted_workflow_holds_the_job_qa_ci_generate_writes(tmp_path, fake_engi
     assert generated.count(PIN_STEP) == committed.count(PIN_STEP) == 1
     assert committed.split(PIN_STEP)[1] == generated.split(PIN_STEP)[1]
     head = generated[generated.index("\njobs:\n"):generated.index(CHECKOUT_STEP)]
-    assert committed.count(WORKING_DIRECTORY) == 1
-    assert committed.replace(WORKING_DIRECTORY, "")[committed.index("\njobs:\n"):].startswith(head)
-    own = parsed()["jobs"]["reexecute"]["steps"][:2]
+    assert committed.count(WORKING_DIRECTORY) == committed.count(GROUP) == head.count(GENERATED_GROUP) == 1
+    as_generated = committed.replace(WORKING_DIRECTORY, "").replace(GROUP, GENERATED_GROUP)
+    assert as_generated[as_generated.index("\njobs:\n"):].startswith(head)
+    steps = parsed()["jobs"]["reexecute"]["steps"]
+    assert [step["name"] for step in steps].index(PIN_STEP.split("name: ")[1].strip()) == 2      # nothing between the two and the pin
+    own = steps[:2]
     assert own[0]["uses"].startswith("actions/checkout@")
     assert own[1]["working-directory"] == "." and own[1]["run"].strip() == "python3 -I tools/hosted_route_project.py project"
