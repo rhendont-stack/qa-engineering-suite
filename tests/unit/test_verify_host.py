@@ -117,6 +117,28 @@ STAND_IN = textwrap.dedent('''\
             print("boom " + key, file=sys.stderr)
             sys.exit(7)
         call = cfg.get("SKILL_CALL", "loads")
+        if call.startswith("subagent: "):
+            # the form of the saved sessions: the subagent's own events name the call that started it, and no skill text follows
+            by, answered = {"parent_tool_use_id": "a1", "subagent_type": "qa-engineering-suite:qa-auditor"}, call.split(": ")[1]
+            print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "a1", "name": "Agent", "input": {"description": "Map", "run_in_background": False,
+                 "subagent_type": "qa-engineering-suite:qa-auditor", "prompt": "Run the skill."}}]}}))
+            print(json.dumps({"type": "system", "subtype": "task_started", "task_id": "s1", "tool_use_id": "a1",
+                              "is_backgrounded": False, "task_type": "local_agent"}))
+            asked = "another-plugin:" + names[0].split(":")[1] if answered == "another plugin" else names[0]
+            print(json.dumps(dict(by, type="assistant", message={"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": "Skill", "input": {"skill": asked}}]})))
+            text = {"refused": "Permission for this tool use was denied. It requires approval.",
+                    "error": "it could not be loaded"}.get(answered)
+            block = {"type": "tool_result", "tool_use_id": "t1", "content": text or "Launching skill: " + asked}
+            if text:
+                block["is_error"] = True
+            if answered != "no result":
+                print(json.dumps(dict(by, type="user", message={"role": "user", "content": [block]},
+                                      tool_use_result="Error: " + text if text else {"success": True, "commandName": asked})))
+            print(json.dumps({"type": "user", "parent_tool_use_id": None, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "a1", "content": [{"type": "text", "text": "The map is done."}]}]}}))
+            call = "none"
         if call != "none":
             print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"role": "assistant", "content": [
                 {"type": "tool_use", "id": "t1", "name": "Skill", "input": {"skill": names[0]}}]}}))
@@ -456,7 +478,8 @@ def test_both_sessions_run_on_the_installed_plugin_and_are_recorded(world):
     assert doc["ok"] is True and doc["problems"] == [] and [s["run"] for s in doc["sessions"]] == ["M0", "M3"]
     for shown in doc["sessions"]:
         assert shown["cost_usd"] == 0.25 and shown["model"] == "model-asked" and shown["model_reported"] == "model-reported"
-        assert shown["skills_missing"] == [] and shown["skills_loaded"] == [SKILLS[0]] and shown["skills_not_loaded"] == [] and shown["safety"]["violations"] == 0
+        assert shown["skills_missing"] == [] and shown["skills_loaded"] == [SKILLS[0]] and shown["skills_not_loaded"] == []
+        assert shown["skills_loaded_by_subagents"] == [] and shown["safety"]["violations"] == 0
         assert shown["loaded_from_install"] is True and shown["project_changed"] == []
         folder = world.out / shown["evidence"]
         assert "tool_use" in (folder / "stdout.txt").read_text() and (folder / "stderr.txt").is_file()
@@ -596,17 +619,28 @@ def test_a_session_that_does_not_show_the_suite_is_a_failure(world, cfg, word):
     assert len(world.lines()) == 2
 
 
-@pytest.mark.parametrize("call", ["none", "error", "no result", "no text", "another copy"])
+def test_a_skill_a_subagent_loaded_is_a_loaded_skill_listed_apart(world):
+    """The CLI writes a skill's text into the transcript for the main thread only, so a subagent's call stands on its answer."""
+    r = world.run(runs=["M0"], cfg={"SKILL_CALL": "subagent: loads"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    shown = world.host()["sessions"][0]
+    assert shown["skills_loaded_by_subagents"] == [SKILLS[0]] and shown["skills_loaded"] == [] and shown["skills_not_loaded"] == []
+
+
+@pytest.mark.parametrize("call", ["none", "error", "no result", "no text", "another copy", "subagent: refused", "subagent: error",
+                                  "subagent: no result", "subagent: another plugin"])
 def test_a_skill_that_failed_to_load_is_not_a_loaded_skill(world, call):
-    """Only a call answered without an error, and followed by the installed skill's text, loaded it. It is a failure, but one that
-    leaves the next session worth its money."""
+    """In the main thread, only a call answered without an error and followed by the installed skill's text loaded it; in a
+    subagent, only one answered without an error or a refusal. It is a failure, but one that leaves the next session worth its
+    money. Another plugin's skill of the same name is not the suite's, loaded or not."""
     r = world.run(runs=["M0", "M3"], cfg={"SKILL_CALL": call})
     doc = world.host()
     assert r.returncode == 1 and doc["ok"] is False
     assert [line for line in doc["problems"] if "no skill of the suite" in line] == doc["problems"] and len(doc["problems"]) == 2
     assert [s["run"] for s in doc["sessions"]] == ["M0", "M3"] and doc["sessions_not_run"] == []
     for shown in doc["sessions"]:
-        assert shown["skills_loaded"] == [] and shown["skills_not_loaded"] == ([] if call == "none" else [SKILLS[0]])
+        assert shown["skills_loaded"] == [] and shown["skills_loaded_by_subagents"] == []
+        assert shown["skills_not_loaded"] == ([] if call in ("none", "subagent: another plugin") else [SKILLS[0]])
 
 
 def test_a_result_that_is_not_a_success_ends_the_session_failed(world):

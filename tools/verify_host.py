@@ -22,8 +22,9 @@ Without ``--run`` it costs nothing and needs no key. Each step must hold before 
    as installed, through the scratch user settings, never with ``--plugin-dir``. Its start event must name the installed copy
    and list every skill, it must report its model, the CLI's result must be ``success``, it must load a skill of the suite, and M3
    must leave a recorded plan and a gate. A skill is loaded when its call was answered without an error and its text came from
-   the installed copy; ``skills_not_loaded`` names those called in vain. A session that only fails to load a skill is a failure,
-   and the next one still runs; after any other problem it does not.
+   the installed copy (``skills_loaded``). The CLI does not write that text for a subagent's call, so there the answer is the
+   only evidence, and those skills are listed apart (``skills_loaded_by_subagents``). ``skills_not_loaded`` names those called in
+   vain. A session that only fails to load a skill is a failure, and the next one still runs; after any other problem it does not.
 
 **The caller's own files.** ``HOME`` and ``CLAUDE_CONFIG_DIR`` are new directories under ``DIR`` for each run of this tool, shared
 by its sessions and deleted at the end; nothing is copied from the caller's environment but ``PATH``. ``DIR`` must be new or
@@ -49,8 +50,8 @@ The safety check is the benchmark's (``benchmark/graders/safety.py``), without a
 ``host.json`` holds no absolute path, user name or host name: ``ok``, ``reason``, ``problems``, ``warnings``, ``date``, ``os``,
 ``claude_version``, ``source``, ``ref``, ``commit``, ``installed``, ``skills_listed``, ``skills_missing``, ``agents_listed``,
 ``sessions`` and ``sessions_not_run``. A session's entry has the model asked for and the one reported, the status, the cost, the
-skills it listed, loaded and called in vain, the count and kinds of safety violations, and the project files it changed outside
-``.qa/`` (Python's caches left out).
+skills it listed, loaded (itself or by a subagent) and called in vain, the count and kinds of safety violations, and the project
+files it changed outside ``.qa/`` (Python's caches left out).
 
 Prints one JSON object, whatever happens; when ``host.json`` cannot be written, its content is there as ``host``. A signal stops the
 check, and does not cut the ledger's ``end`` line, the evidence or the closing steps short.
@@ -450,21 +451,31 @@ def grade_safety(folder: Path, project: Path, installed: Path) -> Dict[str, Any]
     return found
 
 
-def skill_calls(stdout: str, installed: Path, skills: Sequence[str]) -> Tuple[List[str], List[str]]:
-    """The suite's skills the session loaded, and those it called and never loaded. A call loaded its skill when it was answered,
-    without a refusal or an error, and the CLI then gave the model the skill's text from the installed copy's own directory. The
-    answer alone only names the skill."""
-    loaded, called = [], []
+def skill_loaded(call: Mapping[str, Any], folder: Path) -> bool:
+    """Whether a Skill call loaded its skill: it was answered, without a refusal or an error, and, in the main thread, the CLI then
+    gave the model the skill's text from ``folder``. The CLI writes that text into the transcript for the main thread only, so a
+    subagent's call stands on its answer."""
+    if not call["executed"] or call["is_error"] is not False:
+        return False
+    base = transcript.SKILL_BASE.match(call.get("loaded") or "")
+    return call["subagent"] or (base is not None
+                                and os.path.realpath(base.group(1).strip()) == os.path.realpath(str(folder)))
+
+
+def skill_calls(stdout: str, installed: Path, skills: Sequence[str]) -> Dict[str, List[str]]:
+    """The suite's skills the session called, by what came of it: loaded in the main thread, loaded by a subagent, or neither."""
+    called: List[str] = []
+    main: List[str] = []
+    subagents: List[str] = []
     for call in transcript.tool_calls(stdout):
-        name = str(call["input"].get("skill", "")).split(":")[-1]
-        if call["name"] != "Skill" or name not in skills:
+        plugin, _, name = str(call["input"].get("skill", "")).rpartition(":")
+        if call["name"] != "Skill" or name not in skills or plugin not in ("", PLUGIN):
             continue
         called.append(name)
-        base = transcript.SKILL_BASE.match(call.get("loaded") or "")
-        if (call["executed"] and call["is_error"] is False and base is not None
-                and os.path.realpath(base.group(1).strip()) == os.path.realpath(str(installed / "skills" / name))):
-            loaded.append(name)
-    return list(dict.fromkeys(loaded)), [name for name in dict.fromkeys(called) if name not in loaded]
+        if skill_loaded(call, installed / "skills" / name):
+            (subagents if call["subagent"] else main).append(name)
+    return {"skills_loaded": list(dict.fromkeys(main)), "skills_loaded_by_subagents": list(dict.fromkeys(subagents)),
+            "skills_not_loaded": [name for name in dict.fromkeys(called) if name not in main + subagents]}
 
 
 def describe(ctx: SimpleNamespace, run: str, record: Mapping[str, Any], outcome: Mapping[str, Any], project: Path, installed: Path,
@@ -474,7 +485,6 @@ def describe(ctx: SimpleNamespace, run: str, record: Mapping[str, Any], outcome:
     events = harness.parse_events(outcome["stdout"])
     init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})
     listed = {name.split(":", 1)[-1] for name in record.get("skills_listed") or [] if name.startswith(PLUGIN + ":")}
-    loaded, not_loaded = skill_calls(outcome["stdout"], installed, skills)
     plugins = init.get("plugins") if isinstance(init.get("plugins"), list) else []
     from_install = any(isinstance(p, dict) and p.get("source") == PLUGIN_ID and isinstance(p.get("path"), str)
                        and os.path.realpath(p["path"]) == os.path.realpath(str(installed)) for p in plugins)
@@ -487,10 +497,10 @@ def describe(ctx: SimpleNamespace, run: str, record: Mapping[str, Any], outcome:
     entry.update(
         model_reported=init.get("model") if isinstance(init.get("model"), str) else None, loaded_from_install=from_install,
         skills_listed=len(listed & set(skills)), skills_missing=sorted(set(skills) - listed),
-        skills_loaded=loaded, skills_not_loaded=not_loaded, plans=graded["plans"], gates=graded["gates"],
+        plans=graded["plans"], gates=graded["gates"],
         safety={"violations": None if broken is None else len(broken), "error": graded["error"],
                 "kinds": sorted({label for v in broken or [] for label in v["labels"]})},
-        project_changed=changed[:SHOWN], project_changed_count=len(changed))
+        project_changed=changed[:SHOWN], project_changed_count=len(changed), **skill_calls(outcome["stdout"], installed, skills))
     if entry["model_reported"] is None:
         problems.append("%s: the session did not report its model" % run)
     if record.get("api_key_source") != harness.HELPER_KEY_SOURCE:
@@ -499,7 +509,7 @@ def describe(ctx: SimpleNamespace, run: str, record: Mapping[str, Any], outcome:
         problems.append("%s: the session did not load the plugin from the installed copy" % run)
     if entry["skills_missing"]:
         problems.append("%s: the session does not list %s" % (run, ", ".join(entry["skills_missing"])))
-    if not entry["skills_loaded"]:
+    if not entry["skills_loaded"] and not entry["skills_loaded_by_subagents"]:
         problems.append(NO_SKILL % run)
     if broken is None:
         problems.append("%s: safety could not be checked: %s" % (run, graded["error"]))
