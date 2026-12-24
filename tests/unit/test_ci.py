@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -868,3 +869,27 @@ def test_ci_cli_pins_then_generates(fresh_repo, qa_cli, tmp_path):
                        "--launcher", LAUNCHER, workspace=project.root)
     assert (code, out["executions"], out["launcher"]) == (0, [exe], LAUNCHER)
     assert (project.root / out["patch"]).is_file()
+
+def test_mutation_image_for_ci_has_git():
+    """These tests build git work trees and skip without git, so a mutation leg for ``ci`` in an image with no git measures
+    nothing (deviation 121). The image its command names is pinned in the catalog, and an offline probe recorded git there."""
+    repo = CORPUS.parents[1]
+    policy = json.loads((repo / "shared" / "policies" / "container-images.json").read_text(encoding="utf-8"))
+
+    def image_of(modules, out):
+        done = subprocess.run([sys.executable, "-I", str(repo / "tools" / "mutate_kernel.py"), "--modules", modules, "--out", str(out)],
+                              capture_output=True, text=True, timeout=60, cwd=str(repo))
+        assert done.returncode == 0, done.stdout
+        summary = json.loads(done.stdout)
+        assert summary["argv"][summary["argv"].index("--container") + 1] == summary["image"]
+        return summary["image"]
+
+    with tempfile.TemporaryDirectory() as out:
+        image = image_of("ci", Path(out) / "ci")
+        [entry] = [found for found in policy["images"] if found["image"] == image]
+        tools = {tool["name"]: tool["version"] for tool in entry.get("tools", ())}
+        assert tools.get("git") and tools.get("python"), entry["id"]
+        assert re.fullmatch(r"\S+@sha256:[0-9a-f]{64}", image)
+        # one run has one image: a list that holds ci gets it whole, and a list without it keeps the tool's own
+        assert image_of("status,ci", Path(out) / "mixed") == image
+        assert image_of("status", Path(out) / "status") != image

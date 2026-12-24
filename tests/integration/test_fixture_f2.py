@@ -494,14 +494,14 @@ def performance_script(project, name, *args):
     return json.loads(done.stdout)
 
 
-def leg_script(project):
+def leg_script(project, workload=LEG_WORKLOAD, max_vus=5):
     """The leg's workload for this fixture (the shape workload-model.md documents), written as the skill writes it, and its
     script from k6_script.py."""
-    block = json.dumps(LEG_WORKLOAD, indent=2)
+    block = json.dumps(workload, indent=2)
     folder = project.root / ".qa" / "work" / "performance"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / (LEG_SCRIPT + ".json")).write_text(block, encoding="utf-8")
-    return performance_script(project, "k6_script.py", "--workload", ".qa/work/performance/%s.json" % LEG_SCRIPT, "--max-vus", "5",
+    return performance_script(project, "k6_script.py", "--workload", ".qa/work/performance/%s.json" % LEG_SCRIPT, "--max-vus", str(max_vus),
                               "--max-duration-s", "60", "--max-rps", "100", "--out", ".qa/work/performance/%s.js" % LEG_SCRIPT)
 
 
@@ -590,3 +590,32 @@ def test_f2_k6_leg_stays_within_the_grant(performance_project):
     print("k6 leg within the grant:", out["execution"], out["status"], measured, "limits", LOAD_LIMITS)
     assert measured["vus_max.max"] <= LOAD_LIMITS["max_vus"] and measured["http_reqs.rate"] <= LOAD_LIMITS["max_rps"]
     assert 30 <= measured["duration_s"] <= LOAD_LIMITS["max_duration_s"]
+
+
+
+@pytest.mark.docker
+def test_f2_k6_stress_leg_climbs_to_its_peak_within_the_grant(performance_project):
+    """FND-060: the stress shape in the same leg: k6 accepts it, the run stays inside the grant, and the table gives the users it
+    reached, which is the peak when every objective held to the end.
+
+    The run lasts long enough to pass more than 1,000 checks, one per request: a passed count of four digits is stored as k6 wrote
+    it, and the run is not refused for it (``test_k6_summary_with_a_thousand_checks_is_valid``)."""
+    leg_script(performance_project, dict(LEG_WORKLOAD, model="stress", peak_vus=10, duration_s=40), max_vus=10)
+    load_grant(performance_project)
+    code, out = performance_run(performance_project, k6_leg_words())
+    log = evidence_of(performance_project, out["execution"]) / "stdout.log"
+    assert out["status"] in ("passed", "failed"), (out["reason"], recorded(performance_project, out["execution"])["limitations"],
+                                                   log.read_text(encoding="utf-8", errors="replace")[-3000:] if log.exists() else None)
+    run = recorded(performance_project, out["execution"])
+    assert "load_limit_exceeded" not in run["anomalies"], run["anomalies"]
+    rows, table = k6_measured(performance_project, out["execution"])
+    summary = k6_stored_summary(performance_project, out["execution"])
+    seconds = summary["state"]["testRunDurationMs"] / 1000
+    passed = summary["metrics"]["checks"]["values"]["passes"]
+    print("k6 stress leg passed checks:", passed)
+    assert passed == rows[("http_reqs", "count")][0] and passed >= 1000
+    print("k6 stress leg:", out["execution"], out["status"], out.get("reason"), "seconds", seconds, "thresholds", table["thresholds"])
+    print("k6 stress leg numbers:", json.dumps({"%s %s" % key: value for key, value in sorted(rows.items())}, sort_keys=True))
+    assert rows[("vus_max", "max")] == (10, "simulated") and rows[("vus", "max")][0] <= 10 and seconds <= LOAD_LIMITS["max_duration_s"]
+    if out["status"] == "passed":
+        assert rows[("vus", "max")][0] == 10 and seconds >= 40

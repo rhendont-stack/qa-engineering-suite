@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "finding.opened event data",
-  "description": "A finding record (Appendix A.3). Every key is present; absent optional text is null. refs also carries rule (the detecting rule, or manual) and location (the fingerprint's path plus an optional symbol), and key_attributes feeds the fingerprint.",
+  "description": "A finding record (Appendix A.3). Every key is present; absent optional text is null. refs also carries rule (the detecting rule, or manual) and location (the fingerprint's path, or path::symbol for a finding in code), and key_attributes feeds the fingerprint.",
   "type": "object",
   "properties": {
     "id": {"$ref": "defs.schema.json#/$defs/fnd_id"},
@@ -60,7 +60,8 @@
         "cwe": {"type": "array", "items": {"type": "string"}},
         "owasp_api_2023": {"type": "array", "items": {"type": "string"}},
         "rule": {"type": "string", "minLength": 1},
-        "location": {"type": "string", "minLength": 1}
+        "location": {"type": "string", "minLength": 1,
+                     "description": "A repo-relative path, or path::symbol for a finding in code (path::Class.method); never a line number (§10.7)."}
       },
       "required": ["rule"],
       "additionalProperties": {"type": "array", "items": {"type": "string"}}

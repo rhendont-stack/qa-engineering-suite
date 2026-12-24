@@ -237,8 +237,8 @@ def test_the_earlier_flow_converting_outside_the_run_gives_an_attested_ingest_th
     assert run["status"] == "passed", run
     converter = work / ".claude" / "skills" / "qa-mutation" / "scripts" / "mutmut_to_report.py"
     done = subprocess.run([sys.executable, "-I", str(converter), "--root", str(wt), "--out", str(work / ".qa" / "work" / "m.json")],
-                          capture_output=True, text=True, timeout=120, env=env)
-    assert done.returncode == 0, done.stderr
+                          cwd=str(work), capture_output=True, text=True, timeout=120, env=env)
+    assert done.returncode == 0, (done.stdout, done.stderr)
     code, ingested = kernel(work, env, "ingest", "mutation", ".qa/work/m.json", "--from", run["execution"])
     assert ingested["strength"] == "attested", ingested
     override = json.dumps({"enabled": True, "params": {"paths": ["shipping/**"], "min_score": 50}})

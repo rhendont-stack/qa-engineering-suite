@@ -300,7 +300,7 @@ def test_scan_claims_keep_every_re_review_probe(text, tools):
 
 def test_the_skills_answer_template_and_its_worked_example_claim_no_scan():
     skill = (REPO / "skills" / "qa-security" / "SKILL.md").read_text(encoding="utf-8")
-    blocks = [b for b in skill.split("```") if b.lstrip("\n").startswith("Verdict:")]
+    blocks = [b for b in skill.split("```") if b.lstrip("\n").startswith("Summary:")]     # FND-030: the slot is `Summary:`
     assert len(blocks) == 2                                     # the template and the worked example
     lines = [l for b in blocks for l in b.strip().splitlines()]
     assert "Static analysis: semgrep EXE-C blocked: no container engine; unicode scan EXE-D blocked, the host run EXE-E listed nothing" in lines

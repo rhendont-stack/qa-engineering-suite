@@ -1,0 +1,60 @@
+# The job that qa ci generate writes for the fixture fixtures/blocked-env, on a GitHub-hosted runner. The project it re-runs is
+# not a repository of its own, so the first two steps check out this one and build that project from it; from "Pin the workspace"
+# on, every step is the generator's text (tests/unit/test_hosted_workflow.py holds it to that). To change it, generate it again.
+# The concurrency group is this repository's own too: one per pull request.
+# A green check means that the container started, wrote its report and was bundled. The command it re-runs holds no tests, so it
+# says nothing about test results, and nothing about whether the run matches the recorded one.
+# It computes no verdict: import the bundle with `qa ingest bundle` in a project tools/hosted_route_project.py built.
+name: hosted-ci-route
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  reexecute:
+    name: Re-run recorded commands
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    concurrency:
+      group: hosted-ci-route-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: project
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the fixture project
+        working-directory: .
+        run: python3 -I tools/hosted_route_project.py project
+      - name: Pin the workspace to the accepted configuration
+        run: |
+          python3 .claude/skills/qa-release/scripts/qa.py ci begin --config-hash sha256:e30a8ff92069a8ee93ac78d5abf8f04464fb9ff2285fde7302f0e263871ab757
+      - name: Pull python@sha256:2d97f6910b16bd338d3060f261f53f144965f755599aab1acda1e13cf1731b1b
+        if: ${{ !cancelled() }}
+        run: |
+          docker pull python@sha256:2d97f6910b16bd338d3060f261f53f144965f755599aab1acda1e13cf1731b1b
+      - name: Re-run EXE-01MAG1EFBD5GWA9WFFAP8VRZ86
+        if: ${{ !cancelled() }}
+        run: |
+          python3 .claude/skills/qa-release/scripts/qa.py run --environment ci-github --scope targeted --report 'junit:{evidence}/junit.xml' --allow-empty --container python@sha256:2d97f6910b16bd338d3060f261f53f144965f755599aab1acda1e13cf1731b1b -- python3 runners/zero_tests.py '{evidence}/junit.xml'
+      - name: Bundle the evidence
+        if: ${{ !cancelled() }}
+        run: |
+          python3 .claude/skills/qa-release/scripts/qa.py report bundle --output "$RUNNER_TEMP/qa-evidence-bundle.tar.gz"
+      - name: Upload the evidence bundle
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-evidence-bundle
+          path: ${{ runner.temp }}/qa-evidence-bundle.tar.gz
+          retention-days: 7
+          if-no-files-found: error

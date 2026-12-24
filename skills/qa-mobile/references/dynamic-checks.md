@@ -1,12 +1,12 @@
 # Dynamic checks
 
 The MASTG tests below install the app on a device, an emulator or a simulator and exercise it. A reading of the configuration
-cannot stand in for them, and this machine cannot run them. `dynamic_checks.py` writes them to
+cannot stand in for them, and this skill never runs them here. `dynamic_checks.py` writes them to
 `.qa/work/mobile/dynamic-checks.json`, each `not_run`, or `blocked` with the EXE of the blocked device run, and each with the
 same remediation:
 
-> It needs a device or emulator and a device-control grant, which this machine does not have. Run it on a machine that has
-> them, then attach the report with qa ingest.
+> It needs a device or emulator and a device-control grant; this skill never looks for a device here. Run it on a machine
+> that has both, then attach the report with qa ingest.
 
 They are the tests whose published steps need a device, among the tests that the MASWE pages of this skill's weaknesses list
 (MASWE-0026, MASWE-0006, MASWE-0018; MASWE-0063 lists static tests only), read on mas.owasp.org on 2026-11-14.
@@ -28,8 +28,8 @@ reading of the code.
 
 ## The status of a dynamic check here
 
-- `not_run`, reason `no-device`: the default. There is no device, emulator or simulator here, and no `device-control`
-  grant.
+- `not_run`, reason `not-attempted`: the default. This skill runs no device check, and it never looked for a device, an
+  emulator or a simulator, so it says nothing about whether this machine has one.
 - `blocked`: after the `device-check` leg of `references/tools.md`, whose run the guard blocks for want of a
   `device-control` grant. Give its EXE: `dynamic_checks.py --blocked-execution EXE`.
 - Nothing else. A dynamic check has a result here only when a report of a run on a device is attached with `qa ingest`, and

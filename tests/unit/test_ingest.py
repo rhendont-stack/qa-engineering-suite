@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 import pytest
 
 from helpers import finishes
-from qa import ingest
+from qa import execution, ingest, redact
 from qa.errors import QaError
 
 
@@ -50,6 +51,57 @@ def test_junit_refuses_doctype_with_declared_latin1(tmp_path):
     p.write_bytes(text.encode("iso-8859-1"))
     with pytest.raises(ingest.ReportInvalid):
         ingest.parse_report("junit", p, 10**6)
+
+
+COBERTURA_DOCTYPE = '<!DOCTYPE coverage SYSTEM "http://cobertura.sourceforge.net/xml/coverage-04.dtd">'
+XML_REFUSALS = {   # format, document, encoding -> the reason the refusal gives
+    "internal_subset_with_an_entity": ("junit", '<!DOCTYPE x [<!ENTITY a "b">]><testsuite/>', "utf-8", "doctype_or_entity"),
+    "doctype_alone": ("junit", '<!DOCTYPE testsuite><testsuite/>', "utf-8", "doctype_or_entity"),
+    "external_dtd": ("junit", '<!DOCTYPE testsuite SYSTEM "x.dtd"><testsuite/>', "utf-8", "doctype_or_entity"),
+    "entity_outside_a_doctype": ("junit", '<!ENTITY a "b"><testsuite/>', "utf-8", "malformed_xml"),
+    "doctype_in_utf16": ("junit", '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x><testsuite/>', "utf-16", "doctype_or_entity"),
+    "doctype_in_declared_latin1": ("junit", '<?xml version="1.0" encoding="iso-8859-1"?><!DOCTYPE x><testsuite/>', "iso-8859-1",
+                                   "doctype_or_entity"),
+    "not_xml": ("junit", "no document", "utf-8", "malformed_xml"),
+    "encoding_nobody_knows": ("junit", '<?xml version="1.0" encoding="x-none"?><testsuite/>', "utf-8", "unsupported_encoding"),
+    "allowed_doctype_with_an_internal_subset": ("cobertura", COBERTURA_DOCTYPE[:-1] + " [<!ELEMENT a ANY>]><coverage/>", "utf-8",
+                                                "doctype_or_entity"),
+    "allowed_doctype_with_an_undeclared_entity": ("cobertura", COBERTURA_DOCTYPE + '<coverage version="&x;"/>', "utf-8",
+                                                  "doctype_or_entity"),
+    "allowed_doctype_in_utf16": ("cobertura", '<?xml version="1.0" encoding="UTF-16"?>' + COBERTURA_DOCTYPE + "<coverage/>", "utf-16",
+                                 "unsupported_encoding"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(XML_REFUSALS))
+def test_xml_refusals_name_their_reason(name):
+    """FND-056 (A5-8): each class is refused by its own rule. A document refused for another reason would leave the rule that
+    should have stopped it untested."""
+    fmt, text, encoding, detail = XML_REFUSALS[name]
+    with pytest.raises(ingest.ReportInvalid) as e:
+        ingest.parse_bytes(fmt, text.encode(encoding))
+    assert e.value.details["detail"] == detail
+
+
+@pytest.mark.parametrize("fmt,doc", [
+    ("ctrf", {"results": {"tests": [{"name": "a", "status": "passed"}]}}),
+    ("k6", {"metrics": {}, "state": {"testRunDurationMs": 1}}),
+    ("sarif", {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "t"}}, "results": []}]}),
+], ids=["ctrf", "k6", "sarif"])
+def test_long_numeric_literal_within_the_size_cap(fmt, doc):
+    """FND-056 (A5-12). Input class: a JSON report far under the size cap that holds one very long integer. The bound is the
+    interpreter's own (``sys.get_int_max_str_digits``), so the literal is refused as unreadable JSON, never a crash, and never
+    read at a cost that grows with the square of its length."""
+    if not hasattr(sys, "get_int_max_str_digits"):      # added in 3.9.14 and 3.10.7; both pinned images have it, switched on
+        pytest.skip("this interpreter has no limit of its own on the digits of an integer (README, Known limits)")
+    limit = sys.get_int_max_str_digits()
+    assert 0 < limit <= 10000
+    template = json.dumps(dict(doc, extra="@"))
+    assert ingest.parse_bytes(fmt, template.replace('"@"', "9" * limit).encode()).format == fmt
+    for digits in (limit + 1, 10**6):
+        with pytest.raises(ingest.ReportInvalid) as e:
+            ingest.parse_bytes(fmt, template.replace('"@"', "9" * digits).encode())
+        assert e.value.details["detail"] == "invalid_json"
 
 
 def test_junit_malformed_xml_is_report_invalid(tmp_path):
@@ -272,3 +324,18 @@ def test_a_fifo_report_is_unreadable_without_hanging(tmp_path):  # I9
     with pytest.raises(ingest.ReportInvalid) as e:
         finishes(lambda: ingest.parse_report("junit", tmp_path / "r.xml", 10**6))
     assert e.value.details["detail"] == "unreadable"
+
+
+# --------------------------------------------------------------------------- counts are not secrets (milestone 6b, Task 13)
+
+@pytest.mark.parametrize("passed", [999, 1000, 1200])
+def test_a_ctrf_summary_count_leaves_the_report_as_it_was(passed):
+    """Rule: the number of passed tests a CTRF summary states is not a secret, so neither it nor the same digits elsewhere in
+    the report (a test's name, a duration) are masked in the stored copy the run is read from."""
+    tests = [{"name": "sorts %d rows" % passed, "status": "passed", "duration": passed}]
+    data = json.dumps({"results": {"tool": {"name": "vitest"}, "summary": {"tests": passed, "passed": passed, "failed": 0},
+                                   "tests": tests}}).encode("utf-8")
+    stored, count = execution.redacted_report(redact.Redactor(b"k" * 32, redact.load_patterns(), {}), "ctrf", data)
+    assert (stored, count) == (data, 0)
+    case = ingest.parse_bytes("ctrf", stored).cases[0]
+    assert (case.name, case.duration_ms) == ("sorts %d rows" % passed, passed)

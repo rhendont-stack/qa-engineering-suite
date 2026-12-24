@@ -66,7 +66,11 @@ each through the ledger under its lock with the stage on its lines, its ``end`` 
 same with what the calls before it left of the stage. A stage that reaches its cap while grading stops with
 ``stage_cap_reached`` and exit 3; the judge refusing stops it with ``refused`` and exit 3; a judge line missing from
 ``DIR/costs.jsonl`` stops it with ``evidence_incomplete`` and exit 1; a grader that fails on one run records
-``grader_error`` for it and exits 1. Each judge call's id (with its run and rubric) is kept in ``DIR/runs.json``
+``grader_error`` for it and exits 1; a grade whose judge calls did not all finish ok and that holds a judge error is set
+aside as ``grades/<run_id>.json.judge-failed`` and the run recorded as ``judge_failed`` (exit 1), to be graded again by a later
+invocation (5a-L263; each such invocation pays the run's judge calls again, bounded by the stage cap). When grading raises after a
+paid judge call, the call's id is still kept in ``judge_calls`` from its end line in ``DIR/costs.jsonl`` (``keep_judge_ids``).
+Each judge call's id (with its run and rubric) is kept in ``DIR/runs.json``
 (``judge_calls``), so a later invocation counts it from the ledger even if ``DIR/costs.jsonl`` lost it.
 The grades and the runs' end lines are then aggregated (``metrics.aggregate``, its groups the runs ``DIR/runs.json`` records
 by arm, its hard metrics the scenario grader's, and its comparisons of each suite arm with the baseline) into
@@ -638,11 +642,30 @@ def _end_lines(out: Path, ledger: Any, run_ids: Sequence[str]) -> List[Dict[str,
     return [found[run_id] for run_id in run_ids if run_id in found]
 
 
+def keep_judge_ids(out: Path, doc: Dict[str, Any], run_id: str) -> None:
+    """Adds to ``judge_calls`` each judge call of ``run_id`` whose end line is in ``DIR/costs.jsonl`` and that it does not list
+    yet (5a-L263: grading that raised after a paid call returned no grade to read its ids from), and saves the record."""
+    listed = {str(entry.get("run_id")) for entry in doc["judge_calls"] if isinstance(entry, dict)}
+    added = []
+    for line in (line for line in _lines(out / "costs.jsonl") if isinstance(line, dict)):
+        subject = line.get("subject")
+        if line.get("event") != "end" or line.get("engine") != "judge" or not isinstance(subject, str):
+            continue
+        if subject.startswith(run_id + ".") and str(line.get("run_id")) not in listed:
+            listed.add(str(line.get("run_id")))
+            added.append({"run_id": line.get("run_id"), "subject": run_id, "rubric": subject[len(run_id) + 1:].split(".")[0]})
+    if added:
+        doc["judge_calls"].extend(added)
+        write_record(out, doc)
+
+
 def grade_stage(args: argparse.Namespace, doc: Dict[str, Any], invocation: Dict[str, Any], out: Path,
                 ledger: Any, grader: Optional[str] = None) -> Tuple[Optional[Stop], bool]:
     """Grades each run of the stage that has evidence and no grade yet, then writes ``DIR/metrics.json`` and
     ``DIR/metrics.md`` over the runs ``DIR/runs.json`` records (one with no end line or no grade holds no hard metric) and
-    the hard metrics of ``grader``: ``(the reason grading stopped, or None; whether a grader failed on a run)``."""
+    the hard metrics of ``grader``: ``(the reason grading stopped, or None; whether a grader failed on a run)``. A grade one of
+    whose judge calls did not finish ok, with a metric that is a judge error, is set aside as ``grades/<run_id>.json.judge-failed``
+    and the run left ungraded (``judge_failed``, 5a-L263), so a later invocation grades it again."""
     graders, metrics = _load("qa_bench_grade_run", GRADE_RUN), _load("qa_bench_metrics", METRICS)
     key = os.environ.get(KEY_VAR, "")
     doc.setdefault("judge_calls", [])
@@ -669,15 +692,19 @@ def grade_stage(args: argparse.Namespace, doc: Dict[str, Any], invocation: Dict[
                                   ledger=ledger.path, stage_remaining_usd=remaining, arm=run.get("arm"), stage=args.stage)
         except Stop as reached:
             stopped = reached
+            keep_judge_ids(out, doc, run_id)
             ungraded.append(dict(reached.detail, run_id=run_id, reason=reached.status))
         except graders.JudgeRefused as exc:
             stopped = Stop("refused", redact(str(exc), key)[-STDERR_TAIL:], 3)
+            keep_judge_ids(out, doc, run_id)
             ungraded.append({"run_id": run_id, "reason": "refused", "message": stopped.detail["message"]})
         except KeyboardInterrupt:
             stopped = Stop("interrupted", "interrupted while grading", 130)
+            keep_judge_ids(out, doc, run_id)
             ungraded.append({"run_id": run_id, "reason": "interrupted"})
         except Exception as exc:  # noqa: BLE001 - one run's grader failing is recorded, and the others are still graded
             failed = True
+            keep_judge_ids(out, doc, run_id)
             ungraded.append({"run_id": run_id, "reason": "grader_error", "error": redact("%s: %s" % (type(exc).__name__, exc),
                                                                                           key)[-STDERR_TAIL:]})
         else:
@@ -694,6 +721,16 @@ def grade_stage(args: argparse.Namespace, doc: Dict[str, Any], invocation: Dict[
                 if lost:
                     stopped = Stop("evidence_incomplete", "judge call %s for run %s is not in %s, so the stage's spend would "
                                    "be under-counted" % (", ".join(str(x) for x in lost), run_id, out / "costs.jsonl"), 1)
+            # 5a-L263: a grade whose judge calls did not all finish and whose metrics could not be computed for it is no grade.
+            # It is set aside (no reader takes ``*.json.judge-failed`` for a grade), so the run stays ungraded and a later
+            # invocation grades it again; its paid calls stay in ``judge_calls``.
+            unjudged = sorted(metric for metric, value in (grade.get("metrics") or {}).items()
+                              if isinstance(value, dict) and str(value.get("error", "")).startswith("judge_"))
+            if unjudged and any(info.get("status") != "ok" for _, info in made):
+                kept = out / "grades" / ("%s.json" % run_id)
+                os.replace(str(kept), str(kept.with_name(kept.name + ".judge-failed")))
+                failed = True
+                ungraded.append({"run_id": run_id, "reason": "judge_failed", "metrics": unjudged})
     if stopped is not None:
         print("%s: %s: %s" % ("refused" if stopped.code == 3 else "stopped", stopped.status, stopped), file=sys.stderr)
     invocation["ungraded"] = ungraded

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -23,8 +24,9 @@ if not sys.path or sys.path[0] != KERNEL:
 if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
     del sys.modules["qa"]  # the launcher module, not the package
 
-from qa import gitinfo  # noqa: E402
+from qa import gitinfo, workspace  # noqa: E402,F401
 
+PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)  # all that ast.parse raises on a source it cannot read
 LAUNCHER = os.path.join(HERE, "qa.py")
 if not os.path.isfile(LAUNCHER):
     LAUNCHER = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "shared", "launcher", "qa.py")
@@ -323,12 +325,10 @@ def python_module(path: str) -> Optional[str]:
 
 
 def test_function_ranges(text: str) -> List[Tuple[str, int, int]]:
-    """``(name, first line, last line)`` of every function whose name starts with ``test`` in Python source, methods included."""
+    """``(name, first line, last line)`` of every function whose name starts with ``test`` in Python source, methods included.
+    Raises one of ``PARSE_ERRORS`` when the source does not parse: the caller names that file, never reads it as test-free."""
     import ast
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return []
+    tree = ast.parse(text)
     found = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):

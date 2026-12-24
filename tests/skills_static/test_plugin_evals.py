@@ -210,6 +210,31 @@ def test_the_answer_checks_catch_what_they_look_for():
     assert hidden_answers("Load test the checkout with 50 users") == [] and names_a_skill("Map this repo") == []
 
 
+def test_held_out_tables_are_well_formed_and_hold_no_answer():
+    """A held-out table (``skills/<name>/evals/heldout-*.json``) has eight prompts, four in each language: six the skill owns
+    and two near-misses another skill owns. Its ids meet no id of the skill's own table, and its prompts name no skill, no
+    fixture, no answer and no file. A failure names the id and the kind of problem only, never what was matched."""
+    paths = sorted((REPO / "skills").glob("*/evals/heldout-*.json"))
+    assert paths
+    for path in paths:
+        skill, spec = path.parents[1].name, json.loads(path.read_text(encoding="utf-8"))
+        assert set(spec) == {"skill", "trigger", "near_miss"} and spec["skill"] == skill
+        assert (len(spec["trigger"]), len(spec["near_miss"])) == (6, 2), skill
+        entries = spec["trigger"] + spec["near_miss"]
+        assert Counter(entry["lang"] for entry in entries) == {"en": 4, "es": 4}, skill
+        assert {entry["lang"] for entry in spec["trigger"] if entry["prompt"] == entry["prompt"].lower()} == set(LANGS), skill
+        ids = [entry["id"] for entry in entries]
+        assert len(set(ids)) == len(ids) and all(re.fullmatch(r"h\d+[a-z]?-(en|es)-\d\d", ident) for ident in ids), skill
+        assert not set(ids) & {entry["id"] for _kind, entry in every_prompt(table(skill))}, skill
+        assert all(entry["target"] in SKILLS and entry["target"] != skill for entry in spec["near_miss"]), skill
+        found = []
+        for entry in entries:
+            found += ["%s names a skill" % entry["id"]] if names_a_skill(entry["prompt"]) else []
+            found += ["%s names a fixture, a seed or an answer" % entry["id"]] if hidden_answers(entry["prompt"]) else []
+            found += ["%s names a file" % entry["id"]] if re.search(r"\w[/\\]\w|\w\.[a-z]\w*", entry["prompt"]) else []
+        assert not found, "\n".join(found)
+
+
 def words(text):
     return set(re.findall(r"\w+", text.casefold()))
 
@@ -355,11 +380,12 @@ def test_no_case_grants_a_tool_that_can_reach_the_key():
 
 
 def test_existing_harness_cases_are_untouched(tmp_path):
-    """Every harness case still loads with the harness's own loader, and none of them sits among the plugin cases."""
+    """Every harness case still loads with the harness's own loader, and none of them sits among the plugin cases. The
+    held-out prompt tables beside them (``heldout-*.json``) are not harness cases."""
     spec = importlib.util.spec_from_file_location("run_skill_eval_for_plugin_eval_tests", str(REPO / "tools" / "run_skill_eval.py"))
     harness = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(harness)
-    paths = sorted((REPO / "skills").glob("*/evals/*.json"))
+    paths = [p for p in sorted((REPO / "skills").glob("*/evals/*.json")) if not p.name.startswith("heldout-")]
     assert {p.parts[-3] for p in paths} == set(SKILLS)
     failed = []
     for path in paths:
@@ -443,6 +469,18 @@ def test_render_cases_gives_the_documented_layout():
     case = files["near-es-01/case.yaml"]
     assert case.startswith('schema_version: "1.1"\nname: near-es-01\ndescription: "') and "qa-api-testing" in case
     assert mapping(files["near-en-01/case.yaml"])["expected_outcome"]
+
+
+def test_a_held_out_table_has_no_boundary_and_renders_only_its_own_cases():
+    tool = load_tool()
+    held = {key: value for key, value in DEMO.items() if key != "boundary"}
+    assert tool.table_problems(held, "qa-performance", SKILLS, held_out=True) == []
+    assert tool.table_problems(held, "qa-performance", SKILLS) != []                    # a skill's own table needs one
+    assert tool.table_problems(DEMO, "qa-performance", SKILLS, held_out=True) == ["key 'boundary' is unexpected"]
+    every = tool.render_cases(DEMO)
+    assert tool.render_cases(held) == {k: v for k, v in every.items() if not k.startswith("boundary-")}
+    for path in sorted((REPO / "skills").glob("*/evals/heldout-*.json")):
+        assert tool.table_problems(json.loads(path.read_text(encoding="utf-8")), path.parents[1].name, SKILLS, held_out=True) == []
 
 
 # Which trigger entries observe other skills: the orchestrator's co-loading of the release skill, and the two Spanish

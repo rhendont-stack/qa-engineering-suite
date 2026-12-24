@@ -24,7 +24,15 @@ activity shows up as a grant.
 | `allow` | no decision | the host's own permission flow applies |
 
 A call of the suite's launcher (`python3 <skill-dir>/scripts/qa.py ...`) with no shell metacharacter gets no decision:
-`qa run` applies the same guard to what it runs.
+`qa run` applies the same guard to what it runs. Only the launcher the suite ships passes: its bytes match
+`scripts/launcher.sha256`; its directory holds no importable file but the skills' helper scripts, byte for byte (listed
+in the same file); and the `_kernel/` beside it carries this plugin's kernel manifest, matches it, and holds only
+directories and regular files, with no compiled code. Any other call of that shape goes to the guard.
+
+So update this plugin and the suite's skills together. With different versions, or with a `__pycache__` folder left in a
+skill's `scripts/` directory, launcher calls go to the guard like any other command, and you may get extra permission
+questions that do not name this cause. It fails safe: no call is let through because of it. To end it, bring both to the same version,
+or reinstall the skill that holds the folder.
 
 ## Limits
 

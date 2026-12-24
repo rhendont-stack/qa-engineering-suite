@@ -2391,3 +2391,92 @@ def test_attachments_reach_no_rendered_report_and_a_bundle_says_it_carries_them(
         assert b"iVBORw0KGgo" not in text and b"\x89PNG" not in text, path.name  # a PNG's signature, raw or in base64
     out = bundle.create(ws, actor, tmp_path / "evidence.tar.gz")
     assert out["attachments_unredacted"] == 2
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+def test_host_run_report_patterns_stay_inside_the_project(trusted, actor, py, tmp_path):
+    """FND-058: on the host a report pattern names files inside the project, as a container run's names files under
+    {evidence}/ (input class: a pattern that is absolute outside the project, or that climbs out of it)."""
+    outside = tmp_path / "elsewhere"; outside.mkdir()
+    (outside / "junit.xml").write_text('<testsuite><testcase classname="c" name="t"/></testsuite>')
+    for pattern in (str(outside / "junit.xml"), "../elsewhere/junit.xml", "{evidence}/../../../../elsewhere/*.xml",
+                    os.path.relpath(str(outside / "junit.xml"), str(trusted.root))):
+        before = trusted.path("ledger").stat().st_mtime_ns, sorted(p.name for p in trusted.path("evidence").iterdir())
+        with pytest.raises(QaError) as caught:
+            execution.execute(trusted, actor, execution.RunRequest(command=py.argv("pass"), reports=(("junit", pattern),)))
+        assert caught.value.code == "report_outside_project", pattern
+        assert sorted(p.name for p in trusted.path("evidence").iterdir()) == before[1]  # refused before anything ran
+    # A directory inside the project that leads outside it is not followed to a report there.
+    (trusted.root / "out").symlink_to(outside, target_is_directory=True)
+    (outside / "junit.xml").unlink()
+    r = execution.execute(trusted, actor, execution.RunRequest(command=py.argv(WRITE_JUNIT, "out/junit.xml", "pass"),
+                                                               reports=(("junit", "out/junit.xml"),)))
+    assert (outside / "junit.xml").is_file()  # the run wrote it, through the link
+    assert (r["status"], r["reason"]) == ("inconclusive", "report_missing")
+    inside = execution.execute(trusted, actor, req(py, WRITE_JUNIT, "{evidence}/junit.xml", "pass"))
+    assert inside["status"] == "passed"
+
+
+def test_a_static_scanner_script_run_with_results_is_not_recorded_passed(ws, qa_cli):
+    """FND-038: a host `script run` of a scanner records the script's own category, and with the SARIF it writes declared
+    as its report, results make the run `failed`, as the container leg over the same files records it (input class: a
+    host scan that finds results; the scanners exit 0 either way)."""
+    import test_scripts
+    test_scripts.frontend_page(ws)
+    out_file = test_scripts.OUT
+    code, out = qa_cli(*test_scripts.FRONTEND, "script", "run", "--report", "sarif:" + out_file, test_scripts.SCAN, "--",
+                       "--root", "site", "--out", out_file)
+    assert (code, out["status"], out["reason"]) == (1, "failed", "assertion"), out
+    record = state.load(ws)["executions"][out["execution"]]
+    assert record["category"] == test_scripts.policy_entry("qa-frontend", test_scripts.SCAN)["category"] == "accessibility"
+    assert record["strength"] != "exit_code" and out["findings"]["opened"] == 1
+    clean = ws.root / "site" / "index.html"
+    clean.write_text('<html lang="en"><head><title>t</title></head><body><img src="a.png" alt="a"></body></html>\n')
+    code, out = qa_cli(*test_scripts.FRONTEND, "script", "run", "--report", "sarif:" + out_file, test_scripts.SCAN, "--",
+                       "--root", "site", "--out", out_file)
+    assert (code, out["status"]) == (0, "passed"), out
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8, fix round R26)
+
+def test_a_status_only_alert_report_decides_status_and_opens_no_finding(trusted, actor, py, ws, qa_cli):
+    """R26: a status-only alert report decides the run's status as a plain one does (results give failed by assertion,
+    whatever the tool's exit code), and the kernel ingests none of its alerts, so the agent's record-first finding stays the
+    record. The run says so in its limitations."""
+    from helpers import WRITE_SARIF
+    quiet = WRITE_SARIF.replace("sys.exit(1)", "sys.exit(0)")          # a scanner that exits 0 whatever it finds
+    request = execution.RunRequest(command=py.argv(quiet, "{evidence}/r.sarif"), reports=(("sarif", "{evidence}/r.sarif"),),
+                                   activity="static-analysis", category="security", status_only=True)
+    out = execution.execute(trusted, actor, request)
+    assert (out["status"], out["reason"], out["findings"]) == ("failed", "assertion", {"opened": 0, "updated": 0}), out
+    assert state.load(trusted)["findings"] == {}
+    assert any(text.startswith("alerts_not_ingested") for text in out["limitations"]), out["limitations"]
+    plain = execution.execute(trusted, actor, dataclasses_replace(request, status_only=False))
+    assert (plain["status"], plain["reason"], plain["findings"]["opened"]) == ("failed", "assertion", 1)
+
+    import test_scripts                                                 # the host leg of a skill's own scanner
+    test_scripts.frontend_page(ws)
+    code, out = qa_cli(*test_scripts.FRONTEND, "script", "run", "--status-only", "--report", "sarif:" + test_scripts.OUT,
+                       test_scripts.SCAN, "--", "--root", "site", "--out", test_scripts.OUT)
+    assert (code, out["status"], out["reason"], out["findings"]["opened"]) == (1, "failed", "assertion", 0), out
+    assert list(state.load(ws)["findings"]) == ["FND-001"]                # only the plain run's
+
+
+def dataclasses_replace(request, **changes):
+    import dataclasses
+    return dataclasses.replace(request, **changes)
+
+
+@pytest.mark.parametrize("reports", [(), (("junit", "{evidence}/junit.xml"),), (("lcov", "{evidence}/lcov.info"),)])
+def test_status_only_without_an_alert_report_is_refused(trusted, actor, py, qa_cli, reports):
+    """R26: status-only names what to do with an alert report; a request without one is malformed input, refused before
+    anything runs or is recorded, and the CLI exits 2."""
+    before = state.load(trusted)["executions"]
+    with pytest.raises(QaError) as caught:
+        execution.execute(trusted, actor, execution.RunRequest(command=py.argv("pass"), reports=reports, status_only=True))
+    assert caught.value.code == "status_only_without_alerts"
+    assert state.load(trusted)["executions"] == before
+    args = [a for fmt, pattern in reports for a in ("--report", "%s:%s" % (fmt, pattern))]
+    code, out = qa_cli("run", "--status-only", *args, "--", sys.executable, "-c", "pass", workspace=trusted.root)
+    assert (code, out["error"]["code"]) == (2, "status_only_without_alerts"), out

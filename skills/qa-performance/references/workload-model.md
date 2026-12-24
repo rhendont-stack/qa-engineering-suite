@@ -7,19 +7,24 @@ A workload says who sends what, how often, for how long, and what counts as hold
 | Field | Required | Meaning |
 |---|---|---|
 | `name` | yes | Lower-case letters, digits and hyphens; also the script's name |
-| `model` | yes | `closed` or `open` (below) |
-| `vus` | yes | Virtual users: the closed model's users, or the most the open model may use |
+| `model` | yes | `closed`, `open` or `stress` (below) |
+| `vus` | yes | Virtual users: the closed model's users, the most the open model may use, or the users a stress run starts from |
+| `peak_vus` | stress only | The users a stress run climbs to, above `vus` and within the grant's `max_vus` |
 | `duration_s` | yes | Seconds of load. The grant's `max_duration_s` must be at least `duration_s + 5` |
-| `think_time_s` | closed only | Seconds each user waits after a response, above 0 |
+| `think_time_s` | closed and stress | Seconds each user waits after a response, above 0 |
 | `rate_per_s` | open only | Requests started each second, whatever the responses do |
 | `request_timeout_s` | no | Seconds before a request counts as failed; default 10 |
 | `requests` | yes | One to twenty entries: `name`, `method`, `path` (starting with one `/`), `headers` (no `Host`), `expect` (the status that counts as a success), `weight` (how often, relative to the others; default 1), `body` (a string or a JSON value; none for GET) |
 | `thresholds` | yes | The objectives: `{metric: [expression, …]}`. Each becomes `{threshold, abortOnFail: true, delayAbortEval: '5s'}` |
 
-## Closed or open
+## Closed, open or stress
 
 - **Closed** (`constant-vus`): `vus` users each send a request, wait for the answer, wait `think_time_s`, and go again. The load follows the service: when it slows down, fewer requests are sent. Use it for "N users at once", which is what most requests mean by users. The most requests a second it can send is `vus / think_time_s`; that must not pass the grant's `max_rps`.
 - **Open** (`constant-arrival-rate`): `rate_per_s` requests start every second, from up to `vus` users, whatever the answers do. The load does not ease when the service slows down, so queues show. Use it for "R requests a second", an arrival rate from production traffic, or when the closed model would hide a slowdown. `rate_per_s` must not pass `max_rps`; when every user is busy, k6 drops iterations (`dropped_iterations`), which is itself a result.
+
+- **Stress** (`ramping-vus`): closed users that hold `vus` for a third of `duration_s`, climb to `peak_vus` in the next third and stay there for the rest (30 seconds at least). Set `vus` to the load objective's users and `peak_vus` to the most the grant allows, or that the user asked for. Every limit is checked against the peak: `peak_vus` within `max_vus`, and `peak_vus / think_time_s` within `max_rps`.
+
+A load run says whether the objectives hold at the load they name. A stress run goes past that load. When it passed, the figures of the whole run stayed within the objectives while the users climbed to the peak; that does not show that they hold at the peak, because the calm part counts too and can hide slow or failed requests at the end. To say that an objective holds at the peak, make a `closed` run at the peak's users. When an objective is crossed, `vus` (max) in the table says how many users were active when the run stopped, not `vus_max`, which is the peak k6 set up at the start; a crossing shows late, for the same reason, so that number is an upper indication of where the trouble began. Never quote one of its percentiles as the figure at the peak. It stops at the first crossed objective, so it says nothing about recovery.
 
 Users in a request ("20 users") are VUs of a closed model unless the user speaks of a rate. If they give neither think time nor rate, propose one (an assumption, `asm add`) and say which you used.
 

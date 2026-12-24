@@ -31,6 +31,7 @@ import os
 import shlex
 import subprocess
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -161,9 +162,11 @@ def _why_not(entry: Optional[Dict[str, Any]]) -> str:
 
 # --------------------------------------------------------------------------- the tests a fix changes
 
-def changed_tests(repo: "_change.Repo", base: str, fix: str, known: Set[str]) -> Set[str]:
+def changed_tests(repo: "_change.Repo", base: str, fix: str, known: Set[str],
+                  left_out: Optional[List[Dict[str, str]]] = None) -> Set[str]:
     """Recorded test ids whose test function the fix's diff touches (Python, by function); for another language, every
-    recorded test of a test file the diff touches."""
+    recorded test of a test file the diff touches. A Python test file that cannot be read or parsed is matched by file, like
+    another language, and named in ``left_out`` with why."""
     entries = [e for e in parse_diff(repo.diff(base, fix)) if is_test_file(e["path"]) and e["status"] != "D"]
     texts = repo.blobs(fix, [e["path"] for e in entries if e["path"].endswith(".py")])
     found: Set[str] = set()
@@ -172,9 +175,18 @@ def changed_tests(repo: "_change.Repo", base: str, fix: str, known: Set[str]) ->
         lines = {l["new"] for h in entry["hunks"] for l in h["lines"] if l["kind"] == "+" and l["new"] is not None}
         lines |= {l["new"] for h in entry["hunks"] for i, l in enumerate(h["lines"]) if l["kind"] == " " and
                   any(x["kind"] == "-" for x in h["lines"][max(0, i - 1):i + 2])}
-        if path.endswith(".py") and path in texts:
+        ranges = None
+        if path.endswith(".py"):
+            try:
+                ranges = test_function_ranges(texts[path]) if path in texts else None
+                why = "not read (binary, too large or absent)"
+            except _change.PARSE_ERRORS as exc:
+                why = "not parsed (%s)" % type(exc).__name__
+            if ranges is None and left_out is not None:
+                left_out.append({"path": path, "why": why})
+        if ranges is not None:
             module = python_module(path) or ""
-            names = {name for name, first, last in test_function_ranges(texts[path]) if any(first <= n <= last for n in lines)}
+            names = {name for name, first, last in ranges if any(first <= n <= last for n in lines)}
             for test in known:
                 head, _, func = test.rpartition("::")
                 if func in names and (head == module or head.startswith(module + ".")):
@@ -226,7 +238,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         warnings: List[str] = []
         try:
             repo = _change.Repo(os.getcwd())
-            changed = changed_tests(repo, repo.resolve(fix["base_commit"]), repo.resolve(fix["fix_commit"]), known)
+            left_out: List[Dict[str, str]] = []
+            changed = changed_tests(repo, repo.resolve(fix["base_commit"]), repo.resolve(fix["fix_commit"]), known, left_out)
+            if left_out:
+                warnings.append("changed test files matched by file, not by test, as they could not be read or parsed: %s"
+                                % ", ".join("%s (%s)" % (item["path"], item["why"]) for item in left_out))
         except ChangeError as error:
             warnings.append("the fix's diff could not be read (%s), so changed tests were not used" % error.code)
         out = select(st, args.fix, args.base_run, args.head_run, changed_tests=changed, launcher=shown_launcher())

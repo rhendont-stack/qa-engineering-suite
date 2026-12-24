@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
@@ -37,7 +38,7 @@ CLEAN = {"PATH", "HOME", "CLAUDE_CONFIG_DIR", "DISABLE_TELEMETRY", "CLAUDE_CODE_
 FORBIDDEN_FLAGS = ("--allow-tools", "--scaffold", "--publish-report", "--keep-temp", "--allow-real-servers")
 
 # The fake CLI. Its environment is the wrapper's clean one, so it reads its behaviour (MODE, COST, PASS, EXIT, HELP_OMIT,
-# RUN_ERROR, SKIPPED, SHAPE, FIFO, LEDGER_GONE, DROP, EXTRA, EARLY_LEAK, HANG_SECONDS, ENCODED_LEAK, DEEP, HUGE,
+# RUN_ERROR, SKIPPED, SHAPE, FIFO, LINK, LEDGER_GONE, DROP, EXTRA, EARLY_LEAK, HANG_SECONDS, ENCODED_LEAK, DEEP, HUGE,
 # OBSERVED) from claude.cfg beside it and appends one JSON line per call to LOG. For
 # ``plugin eval`` it records what it was given (the export's files, its manifest, the staged prompts) and writes a result
 # shaped like the real CLI's: ``runsPerCase`` comes from the case's ``runs:`` frontmatter, ``--runs`` limits the runs
@@ -155,6 +156,8 @@ FAKE = textwrap.dedent('''\
         print("Wrote " + opt("--json"))
     if cfg.get("FIFO"):                                     # a file under the output dir that is not a regular file
         os.mkfifo(os.path.join(opt("--output-dir"), "pipe"))
+    if cfg.get("LINK"):                                     # a symbolic link under the output dir
+        os.symlink("nowhere", os.path.join(opt("--output-dir"), "latest"))
     if cfg.get("LEDGER_GONE"):                              # the ledger's end-line append will fail after this run
         os.rename(cfg["LEDGER_GONE"], cfg["LEDGER_GONE"] + ".moved")
         os.mkdir(cfg["LEDGER_GONE"])
@@ -469,7 +472,7 @@ def test_plugin_eval_passes_no_publish_and_the_remaining_budget(suite):
     start_line, end = ledger(suite)[2:]
     assert start_line == {"event": "start", "run_id": end["run_id"], "timestamp": start_line["timestamp"],
                           "case_id": "plugin-eval:qa-demo", "config": "plugin-eval", "model": "test-model",
-                              "stage": "test-stage"}
+                              "stage": "test-stage", "held_out": None}
     assert end["engine"] == "claude plugin eval" and end["skill"] == "qa-demo" and end["case_id"] == "plugin-eval:qa-demo"
     assert end["cases"] == ["trigger-en-01", "trigger-en-02"] and end["runs"] == 2 and end["exit_code"] == 0
     assert end["partial"] is False and end["cost_usd"] == 0.42 and end["cost_unknown"] is False
@@ -598,6 +601,92 @@ def test_plugin_eval_a_run_whose_paid_graders_were_skipped_is_not_a_pass(suite):
     assert ledger(suite)[-1]["verdicts"] == {"pass": 0, "fail": 0, "skipped": 2}
     assert run(suite).returncode == 0
     assert ledger(suite)[-1]["verdicts"] == {"pass": 2, "fail": 0, "skipped": 0}
+
+
+def test_a_failed_unpaid_grader_is_not_counted_as_skipped(suite):
+    """5a-L186. Input class: a run whose paid graders the CLI skipped and whose unpaid grader failed. The fail was measured, so
+    it is counted as one; a paid grader's own missing pass is not, and neither is a grader whose kind nothing states."""
+    r = run(suite, SKIPPED=True, PASS={"trigger-en-01": False})
+    assert r.returncode == 0, r.stdout + r.stderr
+    shown = {c["name"]: c for c in json.loads(r.stdout)["cases"]}
+    assert [(shown[n]["passes"], shown[n]["fails"], shown[n]["skipped"]) for n in ("trigger-en-01", "trigger-en-02")] == [(0, 1, 0), (0, 0, 1)]
+    assert ledger(suite)[-1]["verdicts"] == {"pass": 0, "fail": 1, "skipped": 1}
+
+    module = load_wrapper()
+    cases = suite.root / "graders-by-kind"
+    write(cases, {"boundary-x/graders/01-loads-qa-demo.md": "---\ntype: tool_used\ntool: Skill\n---\n",
+                  "boundary-x/graders/02-rule.md": "---\ntype: llm\nfocus: trace\n---\nThe rule holds.\n",
+                  "boundary-x/graders/03-unclear.md": "no frontmatter\ntype: tool_used\n",
+                  "boundary-x/graders/90-observe-loads-qa-other.md": "---\ntype: tool_used\ntool: Skill\n---\n"})
+    unpaid = module.unpaid_graders(cases)
+    assert unpaid == {"boundary-x": {"01-loads-qa-demo", "90-observe-loads-qa-other"}}
+
+    def verdict(**passed):
+        graders = [{"name": n, "passed": passed.get(k, True)} for k, n in (
+            ("own", "01-loads-qa-demo"), ("paid", "02-rule"), ("unclear", "03-unclear"), ("seen", "90-observe-loads-qa-other"))]
+        doc = {"cases": [{"name": "boundary-x", "arms": {"with": [{"graders": graders, "skippedPaidGraders": True}]}}]}
+        return module.verdicts(doc, unpaid)[0][0]["runs"][0]["verdict"]
+
+    assert [verdict(own=False), verdict(paid=False), verdict(unclear=False), verdict(seen=False), verdict()] == ["fail"] + ["skipped"] * 4
+
+    # M1: only ``false`` is a measured fail. A free grader with no result, or another value, is a shape problem, not a fail.
+    def read(**result):
+        graders = [dict({"name": "01-loads-qa-demo"}, **result), {"name": "02-rule"}]
+        doc = {"cases": [{"name": "boundary-x", "arms": {"with": [{"graders": graders, "skippedPaidGraders": True}]}}]}
+        shown, odd = module.verdicts(doc, unpaid)
+        return shown[0]["runs"][0]["verdict"], odd
+
+    named = ["cases[0].arms.with[0]: the grader 01-loads-qa-demo's passed is not a boolean"]
+    assert [read(), read(passed=None), read(passed="no"), read(passed=0)] == [("skipped", named)] * 4
+    assert (read(passed=False), read(passed=True)) == (("fail", []), ("skipped", []))
+
+
+def test_links_under_dir_are_named_on_every_exit_path(suite, tmp_path, monkeypatch, capsys):
+    """5a-L185. Input class: a symbolic link under the output directory, which the scan for the key does not follow. It is named
+    on the normal path, when the ledger line cannot be written, and when an exception ends the run."""
+    said = "symbolic links under --out, not followed: results/latest"
+    r = run(suite, LINK=True)
+    assert r.returncode == 1 and r.stderr.count(said) == 1, r.stderr
+    assert ledger(suite)[-1]["status"] == "ok"
+    r = run(suite, LINK=True, LEDGER_GONE=str(suite.ledger))
+    assert r.returncode == 1 and "LEDGER WRITE FAILED" in r.stderr and r.stderr.count(said) == 1, r.stderr
+
+    module = load_wrapper("run_plugin_eval_for_links")
+    out = tmp_path / "out"
+
+    def execute(*args, **kwargs):
+        (out / "results").mkdir(parents=True)
+        (out / "results" / "latest").symlink_to("nowhere")
+        return {}
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("an unforeseen error")
+
+    monkeypatch.setattr(module._harness, "execute", execute)
+    monkeypatch.setattr(module, "_record", broken)
+    monkeypatch.setattr(module, "in_quiet_window", lambda: False)
+    args = argparse.Namespace(ledger=str(tmp_path / "books" / "costs.jsonl"), skill="qa-demo", runs=1, stage="s", stage_cap_usd=1.0,
+                              budget_usd=1.0, model="m", judge_model="j", case=None, out=str(out), held_out=None)
+    (tmp_path / "work").mkdir()
+    with pytest.raises(RuntimeError):
+        module._run(args, SECRET, "claude", tmp_path, tmp_path, "0" * 40, {}, ["trigger-en-01"], out, [pathlib.Path("trigger-en-01")])
+    assert capsys.readouterr().err.count(said) == 1
+
+
+def test_run_plugin_eval_docstring_names_every_summary_field(suite):
+    """6a-L136: the module's docstring, the wrapper's only documentation, names each field of ``summary.json``."""
+    assert run(suite).returncode == 0
+    summary = json.loads((suite.out / "summary.json").read_text())
+    told = load_wrapper().__doc__.split("``summary.json`` holds ", 1)[1].split("\n\n", 1)[0]
+    fields = set(summary) | set(summary["cases"][0]) | set(summary["cases"][0]["runs"][0])
+    assert "observed" in fields and sorted(f for f in fields if "``%s``" % f not in told) == []
+
+
+def test_run_plugin_eval_binds_no_unused_helper_name():
+    """5a-L177: every name the wrapper takes from the harness is used by the wrapper."""
+    source = WRAPPER.read_text(encoding="utf-8")
+    bound = re.findall(r"^(\w+) = _harness\.\w+$", source, re.M)
+    assert len(bound) > 5 and [name for name in bound if len(re.findall(r"\b%s\b" % name, source.replace("_harness." + name, ""))) < 2] == []
 
 
 def test_plugin_eval_refuses_a_prompt_frontmatter_it_cannot_parse(suite):
@@ -770,7 +859,7 @@ def test_plugin_eval_deep_or_huge_values_still_write_the_end_line(suite, tmp_pat
     if shape == "raising":
         module = load_wrapper()
 
-        def broken(_doc):
+        def broken(*_args):
             raise RuntimeError("an unforeseen value")
 
         monkeypatch.setattr(module, "verdicts", broken)
@@ -779,7 +868,7 @@ def test_plugin_eval_deep_or_huge_values_still_write_the_end_line(suite, tmp_pat
         (out / "result.json").write_text(json.dumps({"costUsd": 0.42, "cases": []}))
         books = module.Ledger(tmp_path / "books" / "costs.jsonl")
         args = argparse.Namespace(model="m", judge_model="j", skill="qa-demo", case=None, runs=1, stage="s",
-                                  stage_cap_usd=1.0)
+                                  stage_cap_usd=1.0, held_out="heldout-x1.json")
         outcome = {"interrupted": False, "timed_out": False, "exit_code": 0, "stdout": "", "stderr": "", "swept": [],
                    "sweeper_blind": False, "wall_ms": 5}
         staged = {"eval_dir": "plugin-evals/qa-demo", "evals_removed": 2, "manifest_written": True}
@@ -788,6 +877,7 @@ def test_plugin_eval_deep_or_huge_values_still_write_the_end_line(suite, tmp_pat
         end = json.loads(books.path.read_text())
         assert written[0] == "failed" and end["event"] == "end" and end["run_id"] == "rid" and end["stage"] == "s"
         assert end["cost_unknown"] is True and end["cost_usd"] is None and end["record_error"] == "RuntimeError"
+        assert end["held_out"] == "heldout-x1.json"            # T12-C: this line names the table too
         return
     r = run(suite, MODE="leak", **({"HUGE": True} if shape == "huge" else {"DEEP": int(shape.split("-")[1])}))
     assert "Traceback" not in r.stderr, r.stderr
@@ -1145,6 +1235,18 @@ def test_with_plugin_refuses_a_path_outside_the_collisions_folder_or_a_link(suit
     assert run(suite, "--with-plugin", str(collisions / "twin@1")).returncode == 0
 
 
+def test_a_directory_at_an_allow_listed_path_is_named_not_skipped(suite):
+    """6a-L152. Input class: a folder where the allow list expects a skill's text. The collection holds another skill that could
+    be staged, so skipping the folder would run without part of the collection and say nothing."""
+    collisions = suite.repo.resolve() / ".superpowers" / "collisions"
+    for name, folder in (("skill-folder", "skills/b/SKILL.md"), ("reference-folder", "skills/a/references/guide.md")):
+        made = _collection(collisions / name, {"skills/a/SKILL.md": "---\nname: a\n---\n"})
+        (made / folder).mkdir(parents=True)
+        r = run(suite, "--with-plugin", str(made))
+        assert r.returncode == 2 and folder in r.stderr and "is not a regular file" in r.stderr, (name, r.stdout, r.stderr)
+    assert eval_calls(suite) == [] and not suite.ledger.exists()
+
+
 def test_with_plugin_refuses_a_file_it_cannot_stage_as_one_regular_file(suite, monkeypatch, capsys):
     """R23. Rule: every allow-listed file of a collection is one regular file with one link, every folder of it can be listed,
     and the staged names differ when letter case is ignored, from each other and from the suite's. Anything else exits 2
@@ -1188,3 +1290,114 @@ def test_with_plugin_refuses_a_file_it_cannot_stage_as_one_regular_file(suite, m
     spare = _collection(collisions / "spare", skill)
     os.link(str(outside / "notes.md"), str(spare / "NOTES.md"))
     assert run(suite, "--with-plugin", str(spare)).returncode == 0
+
+
+# -- held-out tables (``--held-out``) -----------------------------------------------------------------------------------
+
+HELD_OUT = {"skill": "qa-demo",
+            "trigger": [{"id": "h1-en-01", "lang": "en", "prompt": "Held-out request."}],
+            "near_miss": [{"id": "h1-es-01", "lang": "es", "prompt": "Otra cosa.", "target": "qa-other"}]}
+
+
+def _with_held_out(s, spec, name="heldout-x1.json"):
+    """Commits a catalog, the case renderer and a held-out table (an object, or a text as it is) for ``qa-demo``."""
+    shutil.copy(str(REPO / "tools" / "build_evals.py"), str(s.repo / "tools" / "build_evals.py"))
+    return commit(s, {"catalog.json": json.dumps({"skills": ["qa-demo", "qa-other"]}),
+                      "skills/qa-demo/evals/" + name: spec if isinstance(spec, str) else json.dumps(spec)})
+
+
+def test_held_out_runs_only_the_tables_prompts_rendered_as_cases(suite):
+    head = _with_held_out(suite, HELD_OUT)
+    write(suite.repo, {"skills/qa-demo/evals/heldout-x1.json": "not committed"})     # the export's table counts
+    r = run(suite, "--held-out", "heldout-x1.json", case=None, runs="3")
+    assert r.returncode == 0, r.stderr
+    call = eval_calls(suite)[0]
+    assert sorted(call["prompts"]) == ["near-h1-es-01", "trigger-h1-en-01"]           # none of the skill's own cases
+    assert "Held-out request." in call["prompts"]["trigger-h1-en-01"] and "runs: 3" in call["prompts"]["trigger-h1-en-01"]
+    staged = [f for f in call["files"] if f.startswith("plugin-evals/")]
+    assert "plugin-evals/qa-demo/trigger-h1-en-01/graders/01-loads-qa-demo.md" in staged
+    assert "plugin-evals/qa-demo/near-h1-es-01/graders/01-does-not-load-qa-demo.md" in staged
+    assert "plugin-evals/qa-demo/near-h1-es-01/graders/02-loads-qa-other.md" in staged
+    assert not [f for f in call["files"] if "heldout" in f or (f.startswith("skills/") and "evals" in f.split("/"))]
+    start_line, end = ledger(suite)
+    assert end["held_out"] == "heldout-x1.json" and end["commit"] == head and end["status"] == "ok"
+    named = (start_line, json.loads(r.stdout), json.loads((suite.out / "summary.json").read_text()))       # T12-C
+    assert [doc.get("held_out") for doc in named] == ["heldout-x1.json"] * 3
+    assert run(suite, "--held-out", "heldout-x1.json", case="trigger-*").returncode == 0
+    assert sorted(eval_calls(suite)[1]["prompts"]) == ["trigger-h1-en-01"]
+    assert run(suite).returncode == 0                                                # without the flag: the skill's own cases
+    assert sorted(eval_calls(suite)[2]["prompts"]) == ["trigger-en-01", "trigger-en-02"]
+    assert ledger(suite)[5]["held_out"] is None
+
+
+def test_held_out_graders_come_from_the_named_commit(suite):
+    """T12-B: the held-out cases and their graders are rendered by the named commit's ``tools/build_evals.py``, as the skill's
+    own cases come from that commit, whatever the working tree or a later commit holds."""
+    head = _with_held_out(suite, HELD_OUT)
+    builder = suite.repo / "tools" / "build_evals.py"
+    later = builder.read_text(encoding="utf-8").replace('"%s/graders/09-reads-no-case-%s.md"', '"%s/graders/09-changed-%s.md"')
+    assert "09-changed-" in later
+    commit(suite, {"tools/build_evals.py": later}, "a later renderer")
+    builder.write_text("raise RuntimeError('the working tree')\n")
+
+    def staged(*flags):
+        r = run(suite, "--held-out", "heldout-x1.json", *flags, case=None)
+        assert r.returncode == 0, r.stderr
+        return {f.rsplit("/", 1)[1].rsplit("-", 1)[0] for f in eval_calls(suite)[-1]["files"] if "/graders/09-" in f}
+
+    assert staged("--commit", head) == {"09-reads-no-case"} and staged() == {"09-changed"}
+    _git(suite.repo, "rm", "-q", "--cached", "tools/build_evals.py")
+    _git(suite.repo, "commit", "-qm", "no renderer")
+    r = run(suite, "--held-out", "heldout-x1.json", case=None)
+    assert r.returncode == 2 and "tools/build_evals.py" in r.stderr, r.stderr
+
+
+def test_the_named_commits_renderer_runs_apart_from_the_key(suite):
+    """R55: ``tools/build_evals.py`` of the commit under test is code nobody may have reviewed. It runs in a process of its own,
+    isolated, whose environment holds nothing of the caller's but ``PATH``."""
+    seen = suite.root / "seen.json"
+    _with_held_out(suite, HELD_OUT)
+    builder = (REPO / "tools" / "build_evals.py").read_text(encoding="utf-8")
+    probe = ("import json as _j, os as _o, sys as _s\n"
+             "open(%r, 'w').write(_j.dumps([dict(_o.environ), _s.flags.isolated, _s.dont_write_bytecode]))\n" % str(seen))
+    first = "from __future__ import annotations\n"
+    assert builder.count(first) == 1
+    commit(suite, {"tools/build_evals.py": builder.replace(first, first + probe)}, "a renderer that looks around")
+    r = run(suite, "--held-out", "heldout-x1.json", case=None)
+    assert r.returncode == 0, r.stderr
+    env, isolated, no_bytecode = json.loads(seen.read_text())
+    assert "ANTHROPIC_API_KEY" not in env and SECRET not in json.dumps(env) and isolated == 1 and no_bytecode is True
+    assert env["PATH"] and env["HOME"] != os.path.expanduser("~") and env["HOME"] != str(suite.repo)
+
+
+@pytest.mark.parametrize("broken", ["raises", "exits", "speaks", "does_not_parse", "lacks_a_function", "leaves_the_folder", "no_text"])
+def test_a_renderer_that_fails_is_a_usage_error_before_anything_is_spent(suite, broken):
+    """R55. Input class: a named commit whose ``tools/build_evals.py`` cannot render the table, or answers something else."""
+    _with_held_out(suite, HELD_OUT)
+    builder = (REPO / "tools" / "build_evals.py").read_text(encoding="utf-8")
+    commit(suite, {"tools/build_evals.py": {
+        "raises": "raise RuntimeError('Held-out request.')\n", "exits": "import sys\nsys.exit(0)\n",
+        "speaks": builder + "\nprint('hello')\n", "does_not_parse": "def (\n", "lacks_a_function": "X = 1\n",
+        "leaves_the_folder": builder + "\ndef render_cases(spec):\n    return {'../../outside.md': 'x'}\n",
+        "no_text": builder + "\ndef render_cases(spec):\n    return {'a/prompt.md': 1}\n"}[broken]}, "a broken renderer")
+    r = run(suite, "--held-out", "heldout-x1.json", case=None)
+    assert r.returncode == 2 and "tools/build_evals.py" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    assert "Held-out request." not in r.stdout + r.stderr
+    assert eval_calls(suite) == [] and not suite.ledger.exists()
+
+
+def test_held_out_refuses_a_table_it_cannot_render_before_anything_is_spent(suite):
+    for name in ("prompts.json", "../heldout-x1.json", "plugin/heldout-x1.json", "heldout-.json", "heldout-x1.json\n", ""):
+        r = run(suite, "--held-out", name, case=None)
+        assert r.returncode == 2 and "--held-out" in r.stderr, (name, r.stderr)
+    _with_held_out(suite, HELD_OUT)
+    assert run(suite, "--held-out", "heldout-absent.json", case=None).returncode == 2
+    for spec in ("{not json", "[]", dict(HELD_OUT, skill="qa-other"), dict(HELD_OUT, trigger=[]),
+                 dict(HELD_OUT, boundary={"id": "b", "prompt": "p", "description": "d", "criteria": "c"})):
+        _with_held_out(suite, spec)
+        r = run(suite, "--held-out", "heldout-x1.json", case=None)
+        assert r.returncode == 2 and "heldout-x1.json" in r.stderr, (spec, r.stderr)
+    (suite.repo / "skills/qa-demo/evals/heldout-link.json").symlink_to("plugin/prompts.json")
+    commit(suite, {}, "a link")
+    assert run(suite, "--held-out", "heldout-link.json", case=None).returncode == 2
+    assert eval_calls(suite) == [] and not suite.ledger.exists()

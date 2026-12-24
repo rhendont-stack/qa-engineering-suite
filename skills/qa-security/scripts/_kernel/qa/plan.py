@@ -9,7 +9,8 @@ A step's status, first match:
 
 1. ``not_run``: the user descoped it. Evidence arriving later does not undo that decision.
 2. ``done``: every expected output is met. Evidence overrules a hold of ``blocked``.
-3. ``blocked``: a recorded hold, or its skill is not installed (§15.3), with a ``remedy`` naming ``/plugin install``.
+3. ``blocked``: a recorded hold, or its skill is not installed (§15.3), with a ``remedy`` naming ``/plugin install``
+   and the generic form for another host.
 4. ``pending``.
 
 A step is ``ready`` when it is ``pending`` and every ancestor (each step it depends on, directly or through another step)
@@ -60,7 +61,8 @@ _STATUSES = ("pending", "done", "blocked", "not_run")
 _SETTLED = ("done", "blocked", "not_run")  # for ordering: a dependency in one of these no longer holds its dependents
 _MAX_ARTIFACT_BYTES = 1 << 20
 _REMEDY = ("install it with /plugin install qa-engineering-suite@<marketplace>, the marketplace you added with "
-           "/plugin marketplace add; the plugin holds %s")
+           "/plugin marketplace add; the plugin holds %s; on another host, copy the skill's folder, skills/%s in the suite's "
+           "repository, into that host's skills directory")
 
 
 def _invalid(message: str, **details: object) -> QaError:
@@ -307,7 +309,7 @@ def _step_status(step: dict, outputs: List[dict], installed: Optional[set]) -> d
         state_ = "done"
     else:
         if installed is not None and step["skill"] not in installed:
-            remedy = _REMEDY % step["skill"]
+            remedy = _REMEDY % (step["skill"], step["skill"])
         if hold is not None:
             state_, reason = "blocked", hold["reason"]
         elif remedy is not None:

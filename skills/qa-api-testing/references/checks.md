@@ -48,7 +48,7 @@ Run it, then mark the inventory from the result:
 - `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-api-testing run --report junit:{evidence}/junit.xml -- python3 -B -m pytest -p no:cacheprovider .qa/work/api/test_contract.py --junitxml={evidence}/junit.xml`
 - `python3 <skill-dir>/scripts/endpoint_inventory.py mark --operation "POST /items" --operation "GET /items/{id}" --status verified --execution EXE-…`
 
-`verified` means a recorded execution checked the operation, whatever the outcome: a failing check is a verified operation with a finding. An operation no check reached stays `not_run` with the reason; one whose only check could not run is `blocked` with the reason.
+`verified` means a recorded execution checked the operation, whatever the outcome: a failing check is a verified operation with a finding. `mark` asks the kernel: an execution it has not recorded is refused, and for `verified` it takes only a run recorded as `passed` or `failed` whose activity exercises the API (`test-execution-local`, `dast-passive`, `dast-active`, `load-test`). A `blocked` or `not_run` one checked nothing, an `inconclusive` one (it timed out, or its report is missing) could not be judged, and a contract lint (`static-analysis`) sends no request. An operation no check reached stays `not_run` with the reason; one whose only check could not run is `blocked` with the reason.
 
 The assertion is what the contract says, not what the code does. A test that fails is the result: do not change the expected status to make it pass.
 
@@ -111,8 +111,8 @@ Write each finding with the Write tool under `.qa/work/api/`, then `python3 <ski
   "reproduction_steps": ["<the qa run command>", "<the test id in the JUnit report>"],
   "impact": "<what a client relying on the contract gets wrong>",
   "probable_cause": "<path>:<line> <one sentence>",
-  "recommendation": "<fix the code or the contract; nothing was changed here>",
-  "refs": {"rule": "<status-mismatch | undocumented-endpoint | unimplemented-endpoint | schema-mismatch | missing-authorization | bola | stack-trace-exposure | method-mismatch>", "location": "<path, no line number>"},
+  "recommendation": "<fix the code or the contract>",
+  "refs": {"rule": "<status-mismatch | undocumented-endpoint | unimplemented-endpoint | schema-mismatch | missing-authorization | bola | stack-trace-exposure | method-mismatch>", "location": "<path, or path::symbol for a finding in code; no line number>"},
   "key_attributes": {"rule": "<the same rule>", "operation": "<METHOD /path>"}
 }
 ```

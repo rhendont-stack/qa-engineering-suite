@@ -554,3 +554,30 @@ def test_cli_writes_the_table_and_a_compact_summary(tmp_path):
     r = subprocess.run([sys.executable, "-I", str(D17), "--bench", str(tmp_path / "missing"), "--targets", str(TARGETS_PATH),
                         "--out", str(out)], capture_output=True, text=True, timeout=120)
     assert r.returncode == 2 and "missing" in r.stderr
+
+
+# -- 6b, Task 7 ---------------------------------------------------------------------------------------------------------------
+
+def test_unknown_grader_name_is_an_input_error(tmp_path, monkeypatch, capsys):
+    """6a-P2. Rule: each grade's hard metrics are looked up by its grader's name. Location: ``d17.table`` (``HARD_METRICS``).
+    Input class: a scenario that names a grader ``HARD_METRICS`` does not know. That is an input error: exit 2 with a JSON error
+    that names the grader on stdout, and no traceback."""
+    d17 = d17_module()
+    scenarios = tmp_path / "scenarios"
+    scenarios.mkdir()
+    for path in sorted((REPO / "benchmark" / "scenarios").glob("*.json")):
+        (scenarios / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    odd = json.loads((scenarios / "f2-audit.json").read_text(encoding="utf-8"))
+    (scenarios / "f2-audit.json").write_text(json.dumps(dict(odd, grader="mystery-grader")), encoding="utf-8")
+    monkeypatch.setattr(d17, "SCENARIOS", scenarios)
+    graded = dict(a_grade(), grader="mystery-grader")
+    bench = bench_with(tmp_path, graded)
+    with pytest.raises(d17.InputError) as refused:
+        d17.table([bench], [], TARGETS)
+    assert "mystery-grader" in str(refused.value)
+    code = d17.main(["--bench", str(bench), "--targets", str(TARGETS_PATH), "--out", str(tmp_path / "d17.json")])
+    shown = capsys.readouterr()
+    assert code == 2 and "Traceback" not in shown.out + shown.err
+    error = json.loads(shown.out.strip().splitlines()[-1])
+    assert error["error"] == "input_refused" and "mystery-grader" in error["detail"]
+    assert not (tmp_path / "d17.json").exists()

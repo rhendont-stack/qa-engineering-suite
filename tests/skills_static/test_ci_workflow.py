@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,10 @@ REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 SKILLS = sorted(p.name for p in (REPO / "skills").iterdir() if p.is_dir() and not p.name.startswith("."))
 VALIDATOR_STEP = "Skills pass the reference validator"
+SELF_SCAN_STEP = "Skills and agents hold no hidden text"
+# The oldest Python the reference validator runs on: ``requires-python = ">=3.11"`` in skills-ref/pyproject.toml of
+# agentskills/agentskills, at the commit the l0 job installs it from. Read it again when that pin moves.
+VALIDATOR_PYTHON_FLOOR = (3, 11)
 
 
 def _job(name: str) -> str:
@@ -28,6 +33,22 @@ def _run_block(step: str) -> str:
     return "".join(line[10:] if line.strip() else "\n" for line in match.group(1).splitlines(True))
 
 
+def _validator_loop():
+    """The words of the validator step's ``for skill in ... do`` loop, whatever they are."""
+    loops = re.findall(r"^for skill in (.*?)\ndo$", _run_block(VALIDATOR_STEP), re.M | re.S)
+    assert len(loops) == 1
+    return loops[0].replace("\\\n", " ").split()
+
+
+def _l0_python():
+    """The l0 job's one ``python-version``, as numbers."""
+    found = re.findall(r"^ +python-version: (.*)$", _job("l0"), re.M)
+    assert len(found) == 1, found
+    version = re.fullmatch(r'"(\d+)\.(\d+)(?:\.\d+)?"', found[0])      # quoted: YAML reads a bare 3.10 as the number 3.1
+    assert version, found[0]
+    return int(version.group(1)), int(version.group(2))
+
+
 def test_ci_l0_validates_packaging_with_pinned_tools():
     assert re.findall(r"^  ([a-z0-9]+):$", WORKFLOW.split("\njobs:\n", 1)[1], re.M) == ["l0", "l1"]
     l0 = _job("l0")
@@ -40,6 +61,7 @@ def test_ci_l0_validates_packaging_with_pinned_tools():
         "Every responsibility has exactly one owner",
         "Packaging follows the bundle rules",
         "Eval cases match their prompt tables",
+        SELF_SCAN_STEP,
         "Install the pinned reference validator",
         "Skills pass the reference validator",
     ]
@@ -50,16 +72,31 @@ def test_ci_l0_validates_packaging_with_pinned_tools():
     assert "        run: python -I tools/check_packaging.py\n" + build in l0
     install = re.search(r'python -m pip install "skills-ref @ git\+https://github\.com/agentskills/agentskills@([0-9a-f]+)#subdirectory=skills-ref"', l0)
     assert install and re.fullmatch(r"[0-9a-f]{40}", install.group(1))
-    assert len(SKILLS) == 16
-    # One loop names every skill once, in order, and validates each as skills/<name>.
-    block = _run_block(VALIDATOR_STEP)
-    assert re.findall(r"^\s+(qa-[a-z-]+)(?: \\)?$", block, re.M) == SKILLS
-    assert re.findall(r'skills-ref validate ("[^"\n]*")', block) == ['"skills/$skill"']
-    # The step that installs the validator runs on a Python the package supports (>= 3.11).
-    assert 'python-version: "3.15"' in l0
     # The CLI's install script is needed to get a working binary, so CI does not install it.
     assert "claude plugin validate runs on the Mac" in l0
     assert "npm install" not in l0 and "claude plugin validate --strict" not in l0
+
+
+def test_ci_validator_covers_every_skill_directory_without_a_fixed_count():
+    """The loop names exactly the directories under ``skills/``, once each and in order, and validates each as skills/<name>."""
+    assert SKILLS
+    assert _validator_loop() == SKILLS
+    assert re.findall(r'skills-ref validate ("[^"\n]*")', _run_block(VALIDATOR_STEP)) == ['"skills/$skill"']
+
+
+def test_validator_python_version_meets_the_declared_floor():
+    """The job that installs the validator runs on a Python the package supports; any supported version will do."""
+    assert _l0_python() >= VALIDATOR_PYTHON_FLOOR
+
+
+def test_ci_workflow_scans_the_suite_skills_for_hidden_text():
+    """One l0 step runs the repository's own scan of ``skills/`` and ``agents/``, which finds nothing in them as they are.
+    What it finds, and its allow-list, are held by ``test_scan_skills.py``."""
+    assert WORKFLOW.count("tools/scan_skills.py") == 1
+    assert "      - name: %s\n        run: python -I tools/scan_skills.py\n" % SELF_SCAN_STEP in _job("l0")
+    done = subprocess.run([sys.executable, "-I", str(REPO / "tools" / "scan_skills.py"), str(REPO)], capture_output=True, text=True,
+                          timeout=300)
+    assert (done.returncode, done.stdout.splitlines()[-1:]) == (0, ["0 problem(s)"]), done.stdout[-2000:] + done.stderr[-2000:]
 
 
 def test_ci_has_no_floating_references():

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "The suite's own static scripts (shared/policies/static-scripts.json)",
-  "description": "What qa script run may run, written by tools/vendor_kernel.py from its STATIC_SCRIPTS list and the shipped files. Each entry names a skill and one of its scripts; files pins the sha256 of every file that script runs (the script itself and any file beside it that it loads); path_options are the options whose value is a path the script reads, and out_options those whose value is a file it writes, as the script's own argument parser names them.",
+  "description": "What qa script run may run, written by tools/vendor_kernel.py from its STATIC_SCRIPTS list and the shipped files. Each entry names a skill and one of its scripts; files pins the sha256 of every file that script runs (the script itself and any file beside it that it loads); path_options are the options whose value is a path the script reads, and out_options those whose value is a file it writes, as the script's own argument parser names them; category is the one its runs are recorded in, the one its container leg declares.",
   "type": "object",
   "properties": {
     "version": {"const": 1},
@@ -19,9 +19,10 @@
             "minProperties": 1
           },
           "path_options": {"type": "array", "items": {"$ref": "#/$defs/option"}, "uniqueItems": true},
-          "out_options": {"type": "array", "items": {"$ref": "#/$defs/option"}, "uniqueItems": true}
+          "out_options": {"type": "array", "items": {"$ref": "#/$defs/option"}, "uniqueItems": true},
+          "category": {"$ref": "defs.schema.json#/$defs/category"}
         },
-        "required": ["skill", "name", "files", "path_options", "out_options"],
+        "required": ["skill", "name", "files", "path_options", "out_options", "category"],
         "additionalProperties": false
       }
     }

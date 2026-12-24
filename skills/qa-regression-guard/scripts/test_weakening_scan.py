@@ -2,7 +2,7 @@
 
 Usage (from the project root):
     python3 test_weakening_scan.py --base <commit> --head <commit>
-    python3 test_weakening_scan.py --diff <file holding a unified diff>
+    python3 test_weakening_scan.py --diff <file holding a unified diff>      (a regular file of at most 4 MiB)
 
 Prints one JSON object: ``{"ok": true, "base", "head", "hits": [...], "counts": {rule: n}}``. Each hit is
 ``{rule, language, path, line, side, removed, added, hunk, detail}``: the rule, the file, the line (``side`` says on which
@@ -35,6 +35,8 @@ import argparse
 import os
 import re
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -43,6 +45,7 @@ from _change import ChangeError, kind_of, language_of, parse_diff  # noqa: E402,
 
 NUM = r"[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?"
 COMMENT = re.compile(r"^\s*(?:#|//|/\*|\*|--\s)")
+MAX_DIFF_BYTES = 4 << 20  # as git_read.py prints of one diff
 
 # --------------------------------------------------------------------------- assertions
 
@@ -479,8 +482,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.diff:
             if args.base or args.head:
                 raise ChangeError("bad_arguments", "--diff is used alone")
-            with open(args.diff, "r", encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
+            text = _change.workspace.read_limited(Path(args.diff), MAX_DIFF_BYTES, follow=True).decode("utf-8", "replace")
+            text = text.replace("\r\n", "\n").replace("\r", "\n")   # as a text-mode read: a name that keeps its CR matches no language
             base = head = None
         else:
             if not args.base:
@@ -490,6 +493,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             text = repo.diff(base, head)
     except ChangeError as error:
         return _change.refuse(error)
+    except _change.workspace.FileTooLarge:
+        return _change.refuse(ChangeError("diff_too_large", "the diff file is over 4 MiB: scan the change in parts, or with --base"))
+    except _change.workspace.FileRefused:
+        return _change.refuse(ChangeError("unreadable_diff", "the diff file is not a regular file"))
     except OSError as exc:
         return _change.refuse(ChangeError("unreadable_diff", "the diff file could not be read: %s" % exc.strerror))
     hits = scan_diff(text)

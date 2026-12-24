@@ -8,23 +8,28 @@ file under ``benchmark/graders/``, ``benchmark/harness/``, ``benchmark/scenarios
 files ``benchmark/targets.json``, ``tools/run_skill_eval.py``, ``tools/run_plugin_eval.py`` and ``tools/build_evals.py``: the
 modules that grade and run a benchmark, and every file those modules load from ``benchmark/`` or ``tools/``. It holds as well every file under
 ``fixtures/`` (the scenario projects) and ``shared/policies/severity-rubric.json`` (the rubric the audit grader scores severity with): both decide a
-measured number. The rest of ``shared/`` stays out. ``plugin_evals`` is one digest
-over every file under ``skills/*/evals/plugin/`` (case prompts, graders and prompt tables), each covered by its path and its
-bytes. The kernel (the rest of ``shared/``, and ``skills/*/scripts``) is the product under test and is not listed. Paths are POSIX,
-relative to the repository and sorted. Interpreter caches (``__pycache__``, ``*.pyc``), ``.DS_Store`` and the ``results/``
-folder of a local evaluation run (never part of the cases) are not covered. A link or any other file that is not a regular
-file among the covered paths is refused, by name.
+measured number. The rest of ``shared/`` stays out. Every held-out prompt table, ``skills/*/evals/heldout-*.json``, is
+listed too (R57): ``run_plugin_eval.py --held-out`` measures with one. ``plugin_evals`` is one digest over every file under
+``skills/*/evals/plugin/`` (case prompts, graders and prompt tables), each covered by its path and its bytes. The kernel (the
+rest of ``shared/``, and ``skills/*/scripts``) is the product under test and is not listed, and neither is any other file under
+``skills/``. Paths are POSIX, relative to the repository and sorted. Interpreter caches (``__pycache__``, ``*.pyc``),
+``.DS_Store`` and the ``results/`` folder of a local evaluation run (never part of the cases) are not covered. A link or any
+other file that is not a regular file among the covered paths is refused, by name, and so are a link among the directories above a covered path (6a-P7) and a
+file name that is not UTF-8 (6a-L175).
 
 ``--write PATH`` writes the manifest of the repository. When PATH already holds a well-formed manifest, its ``rounds`` list is kept
 as it is: this tool never invents a round. ``--check PATH`` prints one line per difference (``changed:``, ``missing:``, ``added:``;
 the plugin cases, covered by one digest, as ``changed: skills/*/evals/plugin``), and a line ``<path>: bad_manifest: <detail>`` for a
 manifest that is not well formed, which includes more than two loophole rounds. A loophole round is recorded by hand:
-``{"round", "files", "rule", "location", "input_class", "regraded"}``, then ``--write`` again.
+``{"round", "files", "rule", "location", "input_class", "regraded"}`` (``round`` a number from 1, ``files`` and ``regraded`` lists
+of strings, the others strings; 6a-L176), then ``--write`` again.
 
-Exit 0 ok, 1 problems, 2 usage, 3 refused (a link or another file that is not a regular file among the covered paths).
+Exit 0 ok, 1 problems, 2 usage, 3 refused (a link or another file that is not a regular file among the covered paths or above
+them, or a name that is not UTF-8).
 """
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -48,6 +53,7 @@ FROZEN: Tuple[str, ...] = (
 )
 PLUGIN_EVALS_GLOB = "skills/*/evals/plugin"
 PLUGIN_EVALS_LABEL = "skills/*/evals/plugin"
+HELD_OUT_NAMES = "heldout-*.json"      # a held-out prompt table, directly under a skill's ``evals/`` (R57)
 MAX_ROUNDS = 2
 ROUND_KEYS = {"round", "files", "rule", "location", "input_class", "regraded"}
 MANIFEST_KEYS = ("files", "plugin_evals", "rounds")
@@ -78,6 +84,10 @@ def _walk(repo: Path, rel: str, skip_results: bool = False) -> List[str]:
         raise Refused("%s is not a regular file or a directory" % rel)
     found: List[str] = []
     for name in sorted(os.listdir(str(path))):
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError:                 # 6a-L175: a name that is not UTF-8 is refused by its folder, never a traceback
+            raise Refused("%s holds a file name that is not UTF-8" % rel) from None
         child = rel + "/" + name
         if name in SKIPPED_DIRS and not _is_link(repo / child):
             continue
@@ -95,6 +105,20 @@ def _walk(repo: Path, rel: str, skip_results: bool = False) -> List[str]:
     return found
 
 
+def _parents(repo: Path, rel: str) -> None:
+    """Refuses a link among the directories above ``rel`` (6a-P7): the walk lstat-checks ``rel`` and what is under it, and a link
+    above it would lead the manifest to files outside the repository. A parent that does not exist ends the check."""
+    parts = rel.split("/")
+    for depth in range(1, len(parts)):
+        parent = "/".join(parts[:depth])
+        try:
+            mode = os.lstat(str(repo / parent)).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        if stat.S_ISLNK(mode):
+            raise Refused("%s is a link among the directories above %s" % (parent, rel))
+
+
 def _is_link(path: Path) -> bool:
     return stat.S_ISLNK(os.lstat(str(path)).st_mode)
 
@@ -107,21 +131,56 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _skill_names(repo: Path) -> List[str]:
+    """The names directly under skills/, sorted; empty when there is no such folder."""
+    skills = repo / "skills"
+    _parents(repo, "skills/x")
+    if not skills.is_dir():
+        return []
+    names = sorted(os.listdir(str(skills)))
+    for name in names:
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError:
+            raise Refused("skills holds a file name that is not UTF-8") from None
+    return names
+
+
+def held_out_files(repo: Path) -> List[str]:
+    """Every held-out prompt table, skills/*/evals/heldout-*.json (R57), sorted. The other files of ``evals/`` are not covered."""
+    paths: List[str] = []
+    for skill in _skill_names(repo):
+        folder = "skills/%s/evals" % skill
+        _parents(repo, folder + "/x")
+        if not (repo / folder).is_dir():
+            continue
+        for name in sorted(os.listdir(str(repo / folder))):
+            if not fnmatch.fnmatchcase(name, HELD_OUT_NAMES):
+                continue
+            try:
+                name.encode("utf-8")
+            except UnicodeEncodeError:
+                raise Refused("%s holds a file name that is not UTF-8" % folder) from None
+            paths += _walk(repo, folder + "/" + name)
+    return sorted(set(paths))
+
+
 def frozen_files(repo: Path) -> List[str]:
-    """Every frozen file, sorted. A frozen path that does not exist is not listed (``--check`` then reports it as missing)."""
+    """Every frozen file, the held-out prompt tables included, sorted. A frozen path that does not exist is not listed (``--check``
+    then reports it as missing)."""
     paths: List[str] = []
     for rel in FROZEN:
+        _parents(repo, rel)
         paths += _walk(repo, rel)
+    paths += held_out_files(repo)
     return sorted(set(paths))
 
 
 def plugin_eval_files(repo: Path) -> List[str]:
     """Every file under skills/*/evals/plugin/ (the ``results/`` folder of a local run left out), sorted."""
-    skills = repo / "skills"
-    if not skills.is_dir():
-        return []
     paths: List[str] = []
-    for name in sorted(os.listdir(str(skills))):
+    for name in _skill_names(repo):
+        _parents(repo, "skills/%s/evals/plugin" % name)
         paths += _walk(repo, "skills/%s/evals/plugin" % name, skip_results=True)
     return sorted(set(paths))
 
@@ -162,9 +221,20 @@ def malformed(doc: Any) -> List[str]:
         for index, item in enumerate(rounds):
             if not isinstance(item, dict) or set(item) != ROUND_KEYS:
                 problems.append("rounds[%d] must hold exactly %s" % (index, ", ".join(sorted(ROUND_KEYS))))
+            elif not _round_typed(item):
+                problems.append("rounds[%d] must give round as a number from 1, files and regraded as lists of strings, and rule, "
+                                "location and input_class as strings" % index)
         if len(rounds) > MAX_ROUNDS:
             problems.append("too_many_rounds: %d rounds are recorded and at most %d are allowed" % (len(rounds), MAX_ROUNDS))
     return problems
+
+
+def _round_typed(item: Dict[str, Any]) -> bool:
+    """Whether a round entry's values have their types (6a-L176): ``round`` an int from 1 (not a bool), ``files`` and
+    ``regraded`` lists of strings, ``rule``, ``location`` and ``input_class`` strings."""
+    strings = lambda value: isinstance(value, list) and all(isinstance(v, str) for v in value)      # noqa: E731
+    return type(item["round"]) is int and item["round"] >= 1 and strings(item["files"]) and strings(item["regraded"]) \
+        and all(isinstance(item[key], str) for key in ("rule", "location", "input_class"))
 
 
 def load(path: Path) -> Tuple[Optional[Dict[str, Any]], List[str]]:

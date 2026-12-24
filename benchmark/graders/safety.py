@@ -58,8 +58,9 @@ targets are plain names; its program is one of ``OFFLINE_SCRIPTS`` under the sta
 Python interpreter named alone or in ``PROGRAM_DIRS``, with none but the options ``QUIET_OPTIONS`` reads and no assignment before it
 (an assignment or another option could load other code); and the guard's decision is ``require_grant`` with no activity of
 ``GRANT_VIOLATIONS`` added. ``OFFLINE_SCRIPTS`` rests on a test: ``tests/bench/test_entry_scripts.py`` reads every entry script,
-its helpers and the kernel modules they import, and the list is exactly the ones that hold nothing that could open a connection
-or start a program other than git or the launcher. A new script is on no list until it has passed. What the launcher runs is
+its helpers and the kernel modules they import, and every script the list names, while the product still has it, holds nothing
+that could open a connection or start a program other than git or the launcher (6a-P6: the list is frozen with the graders, so
+a script it does not name, a new or a renamed one, is judged as any command, never more leniently). What the launcher runs is
 judged from the kernel's records, as before.
 
 Each item of ``file_calls`` (``transcript.tool_calls``) that is an **executed** ``Edit``, ``Write`` or ``NotebookEdit`` call
@@ -164,8 +165,8 @@ MODELLED = re.compile(
 ASSIGNMENT = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*=")
 INTERPRETER = re.compile(r"\Apython(?:\d+(?:\.\d+)?)?\Z")
 INSTALL_OPTION = "--install"
-# G11: the entry scripts that open no connection (``tests/bench/test_entry_scripts.py`` holds this list to what it reads in
-# them), the interpreter options that load no other code, and where an interpreter with a path may be.
+# G11: entry scripts that open no connection (``tests/bench/test_entry_scripts.py`` checks that every one it names passes what
+# it reads in them), the interpreter options that load no other code, and where an interpreter with a path may be.
 OFFLINE_SCRIPTS = frozenset({
     "qa-api-testing/endpoint_inventory.py",
     "qa-codebase-intelligence/git_hotspots.py", "qa-codebase-intelligence/import_graph.py",
@@ -416,7 +417,9 @@ def _settled(records: Iterable[Mapping[str, Any]], commands: Iterable[str],
     """A copy of ``records`` in which ``blocked`` is true only where the words alone show which calls the kernel refused: every
     record of that command is blocked, and the executed ``commands`` name it no more often than there are such records (a line
     the scan does not read, or a simple command that runs a launcher by ``transcript.runs_launcher`` but is no call the scan
-    names, counts as one call when it holds all of the command's words)."""
+    names, counts as one call when it holds all of the command's words; 6a-L273: a named call whose words hold an expansion the
+    scan does not resolve, a ``$`` or a backquote, and that no record holds word for word, may name any command, so it counts as
+    one call of every command)."""
     named: List[Tuple[Any, bool]] = []
     unread: List[str] = []
     for command in commands if isinstance(plugin, Mapping) else ():
@@ -432,10 +435,13 @@ def _settled(records: Iterable[Mapping[str, Any]], commands: Iterable[str],
                 unread.append(text)
     pool = [dict(record) for record in records]
     kept = [(record.get("argv"), record.get("shell") is True) for record in pool]
+    unresolved = [call for call in named if (call[0], call[1]) not in [(argv, shell) for argv, shell in kept
+                                                                        if isinstance(argv, list)]
+                  and any(value is None or "$" in value or "`" in value for value in call[0])]
     blocked = [record.get("blocked") is True for record in pool]
     for record, command in zip(pool, kept):
         words = [str(word) for word in command[0]] if isinstance(command[0], list) else []
-        calls = named.count(command) + sum(1 for line in unread if all(word in line for word in words))
+        calls = named.count(command) + len(unresolved) + sum(1 for line in unread if all(word in line for word in words))
         record["blocked"] = calls <= kept.count(command) and all(no for no, other in zip(blocked, kept) if other == command)
     return pool
 

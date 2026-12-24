@@ -371,7 +371,7 @@ def test_the_new_keys_are_absent_from_the_hash_while_empty_and_count_once_filled
 def test_lifecycle_states_cannot_be_set_by_hand(ws, qa_cli):
     for name in vocab.KERNEL_STATES:
         code, out = qa_cli("finding", "state", "FND-001", name, "--reason", "r")
-        assert code == 2 and out["error"]["code"] == "set_by_fix_and_revalidation"
+        assert code == 3 and out["error"]["code"] == "set_by_fix_and_revalidation"   # a refusal exits 3 (M8)
 
 
 @pytest.mark.parametrize("name", vocab.KERNEL_STATES)

@@ -9,7 +9,8 @@ Usage, from the project root:
 
 ``log`` lists the commits from ``REV`` (default ``HEAD``), newest first, each ``{commit, parents, subject}`` with full IDs: a
 commit with no parent has no base to compare. ``status`` lists the working tree's changes outside ``.qa/``, untracked files
-included, as ``{clean, entries: [{status, path}]}``. ``diff`` is the change from ``--base`` to ``--head`` (from their merge base
+included, as ``{clean, entries: [{status, path}], left_out}``: ``clean`` is clean outside what ``left_out`` names, ``.qa/`` (the
+suite's own files) and changes inside submodules. ``diff`` is the change from ``--base`` to ``--head`` (from their merge base
 with ``--merge-base``): ``files`` and, unless ``--name-only``, the unified diff text, limited to ``--path`` when given. ``show``
 writes the file ``PATH`` as it is at ``REV`` (a regular file of at most 4 MiB, read with ``cat-file``, so no filter applies) to
 ``OUT``, a relative path under ``.qa/work/``, and prints ``{commit, path, out, bytes, sha256}``: the base version of a contract
@@ -50,6 +51,7 @@ MAX_DIFF_BYTES = 4 * 1024 * 1024
 MAX_BLOB_BYTES = 4 * 1024 * 1024
 _WORK = (".qa", "work")
 _EXCLUDE_QA = ":(exclude).qa"
+_LEFT_OUT = (".qa/", "changes inside submodules")  # what status does not read, named in its reply (S13)
 _FULL = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -128,7 +130,7 @@ def status(reader: Reader) -> Dict[str, Any]:
             entry["from"] = _text(items[i])
             i += 1
         entries.append(entry)
-    return {"ok": True, "clean": not entries, "entries": entries}
+    return {"ok": True, "clean": not entries, "entries": entries, "left_out": list(_LEFT_OUT)}
 
 
 def diff(reader: Reader, base: str, head: str, merge_base: bool, name_only: bool, paths: List[str]) -> Dict[str, Any]:

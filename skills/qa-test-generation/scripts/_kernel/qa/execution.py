@@ -19,6 +19,11 @@ are stored, in name order, as ``attachments/A<nnn>.png`` under names the kernel 
 record lists them with the container's name as data. Everything else is counted in a limitation and never stored.
 Attachments are binary and stored as they came: they are not redacted (deviation 112).
 
+An alert report (SARIF, axe) decides the status and its alerts open provisional findings. With ``status_only`` it
+still decides the status, as a plain one does, but nothing is ingested: the run notes ``alerts_not_ingested``, and the
+findings an agent recorded from the same scan stay the records (R26). A ``status_only`` request with no alert report is
+refused as malformed (``status_only_without_alerts``). Coverage and other measurements are unchanged by it.
+
 A request with ``suite_script`` (``qa script run``, deviation 110) runs one of the suite's own pinned static scripts on
 the host as ``static-analysis``. Before any stage, it must be exactly what a fresh ``scripts.resolve`` composes: the
 policy entry, every file's pinned hash, every path argument inside the workspace and every output under ``.qa/work/``.
@@ -63,6 +68,8 @@ _INPUT_ROOT = [".qa", "work"]
 _MAX_INPUTS = 64
 _MAX_INPUT_BYTES = 16 * 2 ** 20
 _SCOPES = ("targeted", "full")
+_NOT_INGESTED = ("alerts_not_ingested: the alert report was declared status-only, so its results decide the status and open no "
+                 "finding; the findings recorded from the same scan are the records")
 _ATTEMPT_ACTIVITY = "test-execution-local"
 _DB_EPHEMERAL = "db-ephemeral"  # recorded with its basis when the run's own service gave it (authz.suite_created)
 _DEFAULT_ACTIVITY = "static-analysis"  # allowed without authority (§12.2)
@@ -133,6 +140,7 @@ class RunRequest:
     inputs: Tuple[str, ...] = ()     # files under .qa/work/, relative to the workspace root; they land at /work/.qa-input/
     suite_script: Optional[scripts.SuiteScript] = None  # set by `qa script run`: command is exactly its argv
     attach: Optional[str] = None     # with container: a directory relative to the working directory whose PNG files are kept
+    status_only: bool = False        # the alert report decides the status; its alerts are not ingested as findings (R26)
 
 
 class _Input(NamedTuple):
@@ -251,6 +259,8 @@ def _check_request(req: RunRequest) -> None:
     # A measurement report (coverage) goes beside either kind; test reports and alert reports do not go together.
     if len({ingest.FORMAT_KINDS[fmt] for fmt, _pattern in req.reports if not ingest.is_measurement(fmt)}) > 1:
         raise QaError("kind_mismatch", "one request cannot mix test reports and alert reports")
+    if req.status_only and not any(ingest.FORMAT_KINDS[fmt] == "alerts" for fmt, _pattern in req.reports):
+        raise QaError("status_only_without_alerts", "status-only applies to an alert report, and the request declares none")
     argv = [command] if isinstance(command, str) else command
     if not all(map(_encodable, argv + [pattern for _fmt, pattern in req.reports] + [req.attempt_of or ""])):
         raise QaError("invalid_command", "a command that cannot be recorded must not run: it holds text UTF-8 cannot encode")
@@ -370,11 +380,33 @@ def _resolve_cwd(ws: Workspace, cwd: Optional[Path]) -> Tuple[str, str]:
     return where, _recordable(Path(os.path.relpath(where, root)).as_posix())  # a symlink can lead to any name
 
 
+def _inside(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:  # one relative, one absolute, or on another drive
+        return False
+
+
+def _check_host_reports(ws: Workspace, req: RunRequest, cwd: str) -> None:
+    """On this machine a report pattern names files inside the project, as in a container it names files under {evidence}/
+    (FND-058). The pattern is judged as written, from the run's directory; ``_produced`` then keeps only matched files whose
+    real path is inside the project, so a directory that leads out of it is not followed to a report."""
+    if req.container is not None:
+        return
+    root = os.path.realpath(str(ws.root))
+    evidence = os.path.join(os.path.realpath(str(ws.path("evidence"))), "EXE")
+    for _fmt, pattern in req.reports:
+        if not _inside(os.path.normpath(os.path.join(cwd, pattern.replace(EVIDENCE_TOKEN, evidence))), root):
+            raise QaError("report_outside_project", "on this machine a report must be a path inside the project",
+                          pattern=_recordable(pattern))
+
+
 def execute(ws: Workspace, actor: ledger.Actor, req: RunRequest, *, environ: Optional[Mapping[str, str]] = None,
             grace_s: float = 5.0) -> dict:
     """Decide about ``req``, run it if it may run, and record what happened."""
     _check_request(req)
     if req.suite_script is not None:
+        req = dataclasses.replace(req, category=req.suite_script.category)  # recorded in the policy's category (FND-038)
         scripts.check(ws, req.suite_script)  # refused before anything is recorded: the policy entry, the hashes, the paths
     inputs = _read_inputs(ws, req)
     cfg = config.load_config(ws)
@@ -382,6 +414,7 @@ def execute(ws: Workspace, actor: ledger.Actor, req: RunRequest, *, environ: Opt
     if environment is None:
         raise QaError("unknown_environment", "config.json declares no such environment", environment=req.environment)
     cwd, recorded_cwd = _resolve_cwd(ws, req.cwd)
+    _check_host_reports(ws, req, cwd)
     run_environ = dict(os.environ if environ is None else environ)
     argv = [req.command] if isinstance(req.command, str) else list(req.command)
     kernel = integrity.kernel_integrity()
@@ -395,9 +428,13 @@ def execute(ws: Workspace, actor: ledger.Actor, req: RunRequest, *, environ: Opt
     if kernel["status"] == "modified":
         run.note("kernel_modified")
     gate = _gate(run)
+    if req.status_only and not gate.blocked:
+        run.note(_NOT_INGESTED)
     recorded = _record_blocked(run, gate) if gate.blocked else _run_command(run, gate, grace_s)
     raised = {"opened": 0, "updated": 0}
-    if recorded.summary is not None and recorded.summary.kind == "alerts":  # a timed-out scan's partial alerts are real too
+    # A timed-out scan's partial alerts are real too. A status-only report decides the status and opens nothing: the
+    # findings an agent recorded from the same scan stay the records (R26).
+    if recorded.summary is not None and recorded.summary.kind == "alerts" and not req.status_only:
         raised = findings.ingest_alerts(ws, actor, _redacted(run.redactor, recorded.summary), execution_id=run.execution_id,
                                         category=req.category)
     return {
@@ -819,8 +856,9 @@ def _snapshot(reports: Tuple[Tuple[str, str], ...], directory: str, cwd: str) ->
 def _produced(run: _Run, directory: str, snapshot: _Snapshot) -> List[List[str]]:
     """For each declared report, the files this run wrote or changed."""
     produced = []
+    places = (os.path.realpath(str(run.ws.root)), os.path.realpath(directory))  # a report never comes from outside both
     for _fmt, pattern in run.req.reports:
-        matched = _matches(pattern, directory, run.cwd)
+        matched = [path for path in _matches(pattern, directory, run.cwd) if any(_inside(path, place) for place in places)]
         produced.append([path for path in matched if path not in snapshot or snapshot[path] != _fingerprint(path)])
     return produced
 
@@ -887,9 +925,10 @@ def _copy_reports(run: _Run, directory: Path, produced: List[List[str]]) -> Tupl
 def redacted_report(redactor: redact.Redactor, fmt: str, data: bytes) -> Tuple[bytes, int]:
     """A declared report's bytes as stored, and the number of redactions. A JSON report that parses is redacted value by
     value and serialised again, so a match cannot cut through one of its strings and leave a report that no longer parses
-    (the byte-level pass did that to mutant source text holding a secret-like assignment); anything else is redacted as bytes."""
+    (the byte-level pass did that to mutant source text holding a secret-like assignment); anything else is redacted as bytes.
+    The counts a format defines stay numbers in a document its parser accepts (``ingest.count_paths``)."""
     if _MEDIA_TYPES[fmt].endswith("json"):
-        done = redactor.json_document(data)
+        done = redactor.json_document(data, ingest.count_paths(fmt, data))
         if done is not None:
             return done
     return redactor.bytes_(data)
@@ -1058,6 +1097,21 @@ def _concrete_command(req: RunRequest, directory: str) -> Union[List[str], str]:
     if req.shell:
         return _expanded_for_the_shell(req.command, directory)
     return [argument.replace(EVIDENCE_TOKEN, directory) for argument in req.command]
+
+
+_CUT_TAIL = 4096  # the most a stream cut by the cap gives up after its last whitespace byte
+
+
+def _clean_cut(data: bytes, dropped: int) -> Tuple[bytes, int]:
+    """A stream the cap cut loses its unfinished last word, at most ``_CUT_TAIL`` bytes, which join the dropped count.
+
+    A secret that straddles the cut keeps only a prefix, too short for its redaction pattern to know it, so the part of
+    it inside the cap is not stored either (FND-057). A stream that was not cut is kept whole."""
+    if not dropped or not data:
+        return data, dropped
+    tail = data[-_CUT_TAIL:]
+    keep = len(data) - len(tail) + len(re.sub(rb"\S+\Z", b"", tail))
+    return data[:keep], dropped + len(data) - keep
 
 
 def _with_marker(data: bytes, dropped: int) -> bytes:
@@ -1418,6 +1472,9 @@ def _run_command(run: _Run, gate: _Gate, grace_s: float) -> _Recorded:
     snapshot = _snapshot(req.reports, str(directory), run.cwd)
     ran = _on_host(run, directory, timeout_s, grace_s) if req.container is None else _in_container(run, gate, directory, timeout_s)
     outcome = ran.outcome
+    out, out_dropped = _clean_cut(outcome.stdout, outcome.stdout_dropped)
+    err, err_dropped = _clean_cut(outcome.stderr, outcome.stderr_dropped)
+    outcome = dataclasses.replace(outcome, stdout=out, stdout_dropped=out_dropped, stderr=err, stderr_dropped=err_dropped)
     stdout, stdout_redactions = run.redactor.bytes_(outcome.stdout)
     stderr, stderr_redactions = run.redactor.bytes_(outcome.stderr)
     reports = _no_reports(req) if ran.dependency_unavailable else _store_reports(run, directory, snapshot)
@@ -1439,8 +1496,9 @@ def _run_command(run: _Run, gate: _Gate, grace_s: float) -> _Recorded:
     streams = {"stdout.log": (_with_marker(stdout, outcome.stdout_dropped), stdout_redactions),
                "stderr.log": (_with_marker(stderr, outcome.stderr_dropped), stderr_redactions)}
     if ran.service_log is not None:
-        service_log, service_redactions = run.redactor.bytes_(ran.service_log[0])
-        streams["service.log"] = (_with_marker(service_log, ran.service_log[1]), service_redactions)
+        service_log, service_dropped = _clean_cut(*ran.service_log)
+        service_log, service_redactions = run.redactor.bytes_(service_log)
+        streams["service.log"] = (_with_marker(service_log, service_dropped), service_redactions)
     attachments, attached = _store_attachments(run, directory, ran.attachments)
     evidence_manifest, redactions = _write_evidence(run, directory, streams, timeout_s, dict(reports.manifest, **attached))
     record = _execution_data(run, gate, verdict, dict({

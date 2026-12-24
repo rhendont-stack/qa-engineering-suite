@@ -69,8 +69,9 @@ from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 TOOL = "qa-security-unicode-scan"
 VERSION = "1"
-DEFAULT_OUT = ".qa/work/security/unicode.sarif"
-COPY_NAME = ".qa/work/security/unicode_scan.py"
+WORK_DIR = ".qa/work/security"
+DEFAULT_OUT = WORK_DIR + "/unicode.sarif"
+COPY_NAME = WORK_DIR + "/unicode_scan.py"
 MAX_BYTES = 2 << 20
 SKIP_DIRS = {".git", ".qa", ".qa-input", ".claude", "node_modules", "__pycache__", ".tox", ".mypy_cache", ".pytest_cache"}
 CWE_PROMPT = "CWE-1427"
@@ -132,46 +133,30 @@ def _no_link_on_the_way(root: Path, parts: Sequence[str]) -> None:
         try:
             mode = os.lstat(str(here)).st_mode
         except FileNotFoundError:
-            os.mkdir(str(here))
-            continue
+            os.mkdir(str(here), 0o755)
+            mode = os.lstat(str(here)).st_mode
         if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
-            raise Refused("%s is a link or not a directory" % here)
-
-
-def work_path(root: Path, text: str) -> Tuple[Path, List[str]]:
-    """``(root, parts)`` of a path under ``.qa/work/security/``; Refused otherwise."""
-    pure = PurePosixPath(text)
-    parts = list(pure.parts)
-    if pure.is_absolute() or ".." in parts or "." in parts or parts[:3] != [".qa", "work", "security"] or len(parts) < 4:
-        raise Refused("the output must be a path under .qa/work/security/")
-    return root, parts
-
-
-def evidence_file(text: str) -> Path:
-    """A new file directly in the evidence folder (``/qa-evidence/<name>``), with no link on the way; Refused otherwise."""
-    pure = PurePosixPath(text)
-    if str(pure.parent) != EVIDENCE_DIR or pure.name in ("", ".", "..") or text != str(pure):
-        raise Refused("an absolute output must be a new file directly in %s/ (a container run's evidence)" % EVIDENCE_DIR)
-    try:
-        mode = os.lstat(EVIDENCE_DIR).st_mode
-    except OSError:
-        raise Refused("%s does not exist here: an absolute output is only for a container run" % EVIDENCE_DIR) from None
-    if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
-        raise Refused("%s is a link or not a directory" % EVIDENCE_DIR)
-    return Path(EVIDENCE_DIR) / pure.name
+            raise Refused("%s is a link or not a directory" % "/".join(parts))
 
 
 def write_new(text: str, data: bytes, root: Optional[Path] = None) -> str:
-    """Write ``data`` to ``text``: under ``.qa/work/security/`` through no link (a fresh temporary file, then a rename that
-    replaces the name itself), or as a new file directly in ``/qa-evidence/`` (a container run)."""
+    """Write ``data`` to ``text``: a new file directly in ``/qa-evidence/`` (a container run), or under the skill's
+    ``WORK_DIR`` through no link (a fresh temporary file by exclusive create, then a rename onto the name)."""
     root = (root or Path.cwd()).resolve()
     if os.path.isabs(text):
-        target = evidence_file(text)
-        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        pure = PurePosixPath(text)
+        if str(pure.parent) != EVIDENCE_DIR or pure.name in ("", ".", ".."):
+            raise Refused("an absolute --out must name a file directly in %s/" % EVIDENCE_DIR)
+        mode = os.lstat(EVIDENCE_DIR).st_mode if os.path.lexists(EVIDENCE_DIR) else None
+        if mode is None or stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+            raise Refused("%s is missing, a link or not a directory" % EVIDENCE_DIR)
+        fd = os.open(text, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
-        return str(target)
-    root, parts = work_path(root, text)
+        return text
+    parts = PurePosixPath(text).parts
+    if parts[:3] != PurePosixPath(WORK_DIR).parts or len(parts) < 4 or any(p in ("..", ".") for p in parts):
+        raise Refused("--out must name a file under %s/ or %s/" % (WORK_DIR, EVIDENCE_DIR))
     _no_link_on_the_way(root, parts[:-1])
     folder = root.joinpath(*parts[:-1])
     temporary = folder / (".%s.%s.tmp" % (parts[-1], secrets.token_hex(8)))
@@ -179,7 +164,10 @@ def write_new(text: str, data: bytes, root: Optional[Path] = None) -> str:
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
-        os.replace(str(temporary), str(folder / parts[-1]))
+        target = folder / parts[-1]
+        if os.path.islink(str(target)):
+            raise Refused("%s is a link" % text)
+        os.replace(str(temporary), str(target))
     except BaseException:
         if os.path.lexists(str(temporary)):
             os.unlink(str(temporary))

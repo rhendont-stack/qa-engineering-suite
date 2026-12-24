@@ -8,7 +8,7 @@ import math
 import os
 import re
 from collections import Counter, namedtuple
-from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 from . import resource_dir, schema, vocab
 from .canonical import loads
@@ -32,6 +32,9 @@ _COMPILED: Dict[str, "re.Pattern[str]"] = {}
 
 # A text is a list of (chunk, is_marker). Markers are never scanned again.
 _Parts = List[Tuple[str, bool]]
+# Where a report format writes its own counts: given the parsed document, the path of each (keys and list indexes).
+CountPaths = Callable[[Any], Iterable[Tuple]]
+_COUNT_KIND = "password_assignment"  # the one rule that the names of these counts can meet ("passes", "passed")
 
 
 def shannon_entropy(s: str) -> float:
@@ -40,6 +43,29 @@ def shannon_entropy(s: str) -> float:
         return 0.0
     n = len(s)
     return -sum(c / n * math.log2(c / n) for c in Counter(s).values())
+
+
+_WIDE_MARKS = ((b"\xff\xfe\x00\x00", "utf-32-le"), (b"\x00\x00\xfe\xff", "utf-32-be"), (b"\xff\xfe", "utf-16-le"),
+               (b"\xfe\xff", "utf-16-be"))
+
+
+def _zero_pattern(b: bytes) -> Optional[str]:
+    """The wide codec whose first ASCII character puts its zero bytes where ``b``'s first four bytes have them, as the XML
+    and JSON readers detect an encoding with no byte-order mark."""
+    zeros = tuple(byte == 0 for byte in b[:4]) if len(b) >= 4 else ()
+    return {(True, True, True, False): "utf-32-be", (False, True, True, True): "utf-32-le",
+            (True, False, True, False): "utf-16-be", (False, True, False, True): "utf-16-le"}.get(zeros)
+
+
+def _wide_codec(b: bytes) -> Optional[str]:
+    """The UTF-16 or UTF-32 codec ``b`` is written in, or None. A byte-order mark counts only when the text after it has
+    the zero bytes of that encoding (bytes that merely start like a mark stay UTF-8, kept as they were)."""
+    for mark, codec in _WIDE_MARKS:
+        if b.startswith(mark):
+            body = b[len(mark):]
+            sample = body[:256]
+            return codec if _zero_pattern(body) == codec or (sample and sample.count(0) * 8 >= len(sample)) else None
+    return _zero_pattern(b)
 
 
 def marker(kind: str, secret: str, key: bytes) -> str:
@@ -101,17 +127,19 @@ class Redactor:
         out, count, _found = self._scan(s)
         return out, count
 
-    def _scan(self, s: str, literals: List[Tuple[str, str]] = ()) -> Tuple[str, int, List[Tuple[str, str]]]:
+    def _scan(self, s: str, literals: List[Tuple[str, str]] = (),
+              skip: List[Tuple[int, int]] = ()) -> Tuple[str, int, List[Tuple[str, str]]]:
         """``s`` redacted, the number of replacements, and each ``(kind, secret)`` replaced, in order.
 
-        ``literals`` are further ``(kind, value)`` pairs replaced wherever they are still in the clear, after the patterns."""
+        ``literals`` are further ``(kind, value)`` pairs replaced wherever they are still in the clear, after the patterns.
+        ``skip`` are spans of ``s`` outside any marker that are kept as they are and never scanned."""
         parts: _Parts = []
         last = 0
-        for m in _MARKER_RE.finditer(s):
-            if m.start() > last:
-                parts.append((s[last:m.start()], False))
-            parts.append((m.group(0), True))
-            last = m.end()
+        for start, end in sorted([m.span() for m in _MARKER_RE.finditer(s)] + list(skip)):
+            if start > last:
+                parts.append((s[last:start], False))
+            parts.append((s[start:end], True))
+            last = end
         if last < len(s):
             parts.append((s[last:], False))
         count = 0
@@ -128,6 +156,26 @@ class Redactor:
         return "".join(chunk for chunk, _ in parts), count, found
 
     def bytes_(self, b: bytes) -> Tuple[bytes, int]:
+        """``b`` redacted in its own encoding: UTF-8 (bytes it cannot decode kept as they were), or, when its first bytes
+        say so, one of the wide encodings the report parsers also accept (FND-051), kept in that encoding. The UTF-8 pass
+        runs in both cases, after the wide one, so a wide opening never takes away the masking of single-byte text that
+        follows it (fix round 1, I3)."""
+        codec = _wide_codec(b)
+        if codec is None:
+            return self._narrow(b)
+        unit = 4 if codec.startswith("utf-32") else 2
+        body, rest = b[:len(b) - len(b) % unit], b[len(b) - len(b) % unit:]  # a stray last byte, as a cut may leave
+        try:
+            text, exact = body.decode(codec, "surrogatepass"), True
+        except UnicodeDecodeError:  # not text in that encoding after all: its readable parts are still redacted
+            text, exact = body.decode(codec, "replace"), False
+        out, n = self.text(text)
+        if not exact and n == 0:  # nothing to mask in the wide view, which cannot be written back as it was
+            return self._narrow(b)
+        narrow, m = self._narrow(out.encode(codec, "surrogatepass") + rest)
+        return narrow, n + m
+
+    def _narrow(self, b: bytes) -> Tuple[bytes, int]:
         out, n = self.text(b.decode("utf-8", "surrogateescape"))
         return out.encode("utf-8", "surrogateescape"), n
 
@@ -190,7 +238,7 @@ class Redactor:
         return out, count
 
 
-    def json_document(self, data: bytes) -> Optional[Tuple[bytes, int]]:
+    def json_document(self, data: bytes, counts: Optional[CountPaths] = None) -> Optional[Tuple[bytes, int]]:
         """A JSON document redacted value by value and serialised again, with the number of replacements; ``None`` when
         ``data`` is not one JSON document, or when the result could not be shown to hold back all the byte-level pass
         holds back (the caller then redacts the bytes as before).
@@ -199,18 +247,24 @@ class Redactor:
         that no longer parses. Here every key and string is redacted as text, with the same patterns, and every value the
         byte-level pass finds in the serialised text is also replaced wherever it occurs: in a key, in a string, or as the
         text of a number, ``true``, ``false`` or ``null`` (which becomes the marker string). A document with nothing to
-        redact is returned byte for byte."""
+        redact is returned byte for byte.
+
+        ``counts`` names the integers the report's own format defines as counts. The shared rule can take one for a password,
+        because of its name; such a match alone is dropped (``_without_counts``), and every other one stands."""
         try:
-            return self._json_document(data)
+            return self._json_document(data, counts)
         except RecursionError:  # nested past the interpreter's budget: the caller takes the byte-level route
             return None
 
-    def _json_document(self, data: bytes) -> Optional[Tuple[bytes, int]]:
+    def _json_document(self, data: bytes, counts: Optional[CountPaths]) -> Optional[Tuple[bytes, int]]:
         try:
             doc = loads(data)
         except QaError:
             return None
-        _out, byte_count, byte_found = self._scan(data.decode("utf-8"))
+        source = data.decode("utf-8")
+        byte_found = self._scan(source)[2]
+        if byte_found and counts is not None:
+            byte_found = self._without_counts(source, doc, byte_found, counts)
         literals = _literal_forms(byte_found)
         if not _all_located(doc, byte_found, literals):
             return None
@@ -218,13 +272,33 @@ class Redactor:
         redacted = self._tree(doc, literals, state)
         if redacted is _COLLISION:
             return None
-        if state["count"] == 0 and byte_count == 0:
+        if state["count"] == 0 and not byte_found:
             return data, 0
         try:
             text = json.dumps(redacted, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except UnicodeEncodeError:  # a lone surrogate the source escaped stays escaped
             text = json.dumps(redacted, ensure_ascii=True, allow_nan=False).encode("utf-8")
         return text, state["count"]
+
+    def _without_counts(self, source: str, doc: Any, found: List[Tuple[str, str]], counts: CountPaths) -> List[Tuple[str, str]]:
+        """``found`` without the matches whose value is one of the format's own counts, read where that count stands.
+
+        The text is scanned again with those numbers left out. The two scans may differ only by matches of the password rule on
+        such a number (with the closing brackets a match takes along); any other difference keeps ``found`` whole, so a value
+        that an environment value, another rule or another place makes a secret is masked as if there were no counts."""
+        numbers = {path: _scalar_text(_at(doc, path)) for path in counts(doc)}
+
+        def of_a_count(kind: str, secret: str) -> bool:
+            return kind == _COUNT_KIND and secret.rstrip(_JSON_CLOSERS) in shown
+
+        shown = set(numbers.values())
+        if not any(of_a_count(kind, secret) for kind, secret in found):
+            return found
+        rest = self._scan(source, skip=_value_spans(source, numbers))[2]
+        before, after = Counter(found), Counter(rest)
+        if after - before or not all(of_a_count(kind, secret) for kind, secret in before - after):
+            return found
+        return rest
 
     def _tree(self, node: Any, literals: List[Tuple[str, str]], state: dict) -> Any:
         if isinstance(node, str):
@@ -254,10 +328,58 @@ class Redactor:
 
 _COLLISION = object()
 _JSON_EDGES = "{}[],:"
+_JSON_CLOSERS = "]}"
+_JSON_TOKEN = re.compile(r'"|[\[\]{},:]|[^\s\[\]{},:"]+')   # of a string, its opening quote only (``_string_end``)
 
 
 def _scalar_text(node: Any) -> str:
     return json.dumps(node, allow_nan=False)
+
+
+def _at(doc: Any, path: Tuple) -> Any:
+    for step in path:
+        doc = doc[step]
+    return doc
+
+
+def _string_end(source: str, start: int) -> int:
+    """The end of the JSON string whose opening quote is at ``start``: after the first quote that no backslash escapes. Not a
+    pattern, because the regex engine keeps state for each repetition of a group, and the project decides how long a string is."""
+    end = start
+    while True:
+        end = source.index('"', end + 1)
+        first = end
+        while source[first - 1] == "\\":
+            first -= 1
+        if (end - first) % 2 == 0:
+            return end + 1
+
+
+def _value_spans(source: str, paths: Iterable[Tuple]) -> List[Tuple[int, int]]:
+    """Where ``source``, one valid JSON document, writes the scalar value at each of ``paths``."""
+    wanted = set(paths)
+    depths = {len(path) for path in wanted}
+    spans: List[Tuple[int, int]] = []
+    place: List[Any] = []  # the path of what is read next: an index in a list; a key, or None before one, in an object
+    token = _JSON_TOKEN.search(source)
+    while token is not None:
+        start, end, shown = token.start(), token.end(), token.group()
+        if shown == '"':
+            end = _string_end(source, start)
+        token = _JSON_TOKEN.search(source, end)
+        if shown in "{[":
+            place.append(None if shown == "{" else 0)
+        elif shown in "}]":
+            place.pop()
+        elif shown == ",":
+            place[-1] = place[-1] + 1 if isinstance(place[-1], int) else None
+        elif shown == ":":
+            continue
+        elif place and place[-1] is None:
+            place[-1] = json.loads(source[start:end])
+        elif len(place) in depths and tuple(place) in wanted:
+            spans.append((start, end))
+    return spans
 
 
 def _literal_forms(found: List[Tuple[str, str]]) -> List[Tuple[str, str]]:

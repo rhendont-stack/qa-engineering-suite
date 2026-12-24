@@ -6,13 +6,16 @@ The marketplace lists, in order: ``qa-engineering-suite`` (every skill and agent
 ``qa-core`` and ``qa-specialists`` (``strict: false`` entries that name their skills; they partition ``catalog.json`` and
 never overlap), and ``qa-command-guard`` (a separate plugin under ``plugins/``). The guard plugin holds its manifest, one
 PreToolUse command hook on ``Bash`` (``hooks/hooks.json``), ``scripts/guard_hook.py``, the vendored ``scripts/_kernel/`` with
-its manifest, and a ``README.md``. Every entry and the guard's ``plugin.json`` share one version: the skills' common ``metadata.suite-version``, optionally followed by ``-<pre-release>``. The repository
+its manifest, ``scripts/launcher.sha256`` (the hash of ``shared/launcher/qa.py``, the one launcher the hook passes through, then those of
+the skills' helper scripts, the only modules it lets sit beside one),
+and a ``README.md``. Every entry and the guard's ``plugin.json`` share one version: the skills' common ``metadata.suite-version``, optionally followed by ``-<pre-release>``. The repository
 root holds no ``.claude-plugin/plugin.json``, ``hooks/hooks.json``, ``bin/`` or ``CLAUDE.md``, and no name is reserved.
 
 Prints one line per problem, ``<path>: <kind>: <detail>``, sorted, then a count. Exit 0 ok, 1 problems, 2 usage.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -32,7 +35,8 @@ MARKETPLACE = ".claude-plugin/marketplace.json"
 GUARD_PATH = "plugins/qa-command-guard"
 GUARD_MANIFEST = GUARD_PATH + "/.claude-plugin/plugin.json"
 GUARD_HOOK_COMMAND = 'python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/guard_hook.py"'
-GUARD_FILES = ("hooks/hooks.json", "scripts/guard_hook.py", "scripts/_kernel/MANIFEST.sha256", "README.md")
+GUARD_FILES = ("hooks/hooks.json", "scripts/guard_hook.py", "scripts/_kernel/MANIFEST.sha256", "scripts/launcher.sha256", "README.md")
+LAUNCHER = ("shared", "launcher", "qa.py")
 ENTRIES = ("qa-engineering-suite", "qa-core", "qa-specialists", "qa-command-guard")
 BUNDLES = {"qa-core": CORE, "qa-specialists": SPECIALISTS}
 OWNER = {"name": "rhendont-stack", "url": "https://github.com/rhendont-stack"}
@@ -169,6 +173,16 @@ def check_guard_plugin(root: Path, out: List[Problem]) -> None:
             out.append(problem("%s/hooks/hooks.json" % GUARD_PATH, "bad_guard_plugin",
                                "expected one PreToolUse group (matcher Bash) with one command hook, timeout 10, running %s"
                                % GUARD_HOOK_COMMAND))
+    pinned, launcher = base / "scripts" / "launcher.sha256", root.joinpath(*LAUNCHER)
+    if pinned.is_file() and launcher.is_file():
+        helpers = sorted({"%s  %s\n" % (hashlib.sha256(path.read_bytes()).hexdigest(), path.name)
+                          for path in root.glob("skills/*/scripts/*.py") if path.name != "qa.py" and path.is_file()
+                          and not path.is_symlink()})
+        want = "%s  qa.py\n" % hashlib.sha256(launcher.read_bytes()).hexdigest() + "".join(helpers)
+        if pinned.read_bytes() != want.encode("ascii"):
+            out.append(problem("%s/scripts/launcher.sha256" % GUARD_PATH, "bad_guard_plugin",
+                               "it does not hold the hashes of shared/launcher/qa.py and the skills' helper scripts: run "
+                               "tools/vendor_kernel.py"))
 
 
 def check(root: Path) -> List[Problem]:

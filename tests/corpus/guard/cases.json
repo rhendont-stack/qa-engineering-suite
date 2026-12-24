@@ -359,5 +359,8 @@
   {"id": "lhci-upload-target-equals-form", "command": ["lhci", "collect", "--upload.target=temporary-public-storage"], "shell": false, "activity": "test-execution-local", "expect": "require_grant", "rule_id": "lhci-upload", "adds": ["data-egress"], "hosts": []},
   {"id": "lhci-upload-target-separate-value", "command": ["lhci", "collect", "--upload.target", "temporary-public-storage"], "shell": false, "activity": "test-execution-local", "expect": "require_grant", "rule_id": "lhci-upload", "adds": ["data-egress"], "hosts": []},
   {"id": "lhci-upload-server-base-url", "command": ["lhci", "collect", "--upload.serverBaseUrl=http://192.0.2.7:9001"], "shell": false, "activity": "test-execution-local", "expect": "require_grant", "rule_id": "lhci-upload", "adds": ["data-egress"], "hosts": ["192.0.2.7"]},
-  {"id": "lhci-public-storage-value-alone", "command": ["lhci", "collect", "temporary-public-storage"], "shell": false, "activity": "test-execution-local", "expect": "require_grant", "rule_id": "lhci-upload", "adds": ["data-egress"], "hosts": []}
+  {"id": "lhci-public-storage-value-alone", "command": ["lhci", "collect", "temporary-public-storage"], "shell": false, "activity": "test-execution-local", "expect": "require_grant", "rule_id": "lhci-upload", "adds": ["data-egress"], "hosts": []},
+  {"id": "overwrite-project-file-copy", "command": ["cp", "docs/draft.txt", "docs/notes.txt"], "shell": false, "activity": "test-execution-local", "expect": "allow", "rule_id": null, "adds": [], "hosts": []},
+  {"id": "overwrite-project-file-move", "command": ["mv", "docs/draft.txt", "docs/notes.txt"], "shell": false, "activity": "test-execution-local", "expect": "allow", "rule_id": null, "adds": [], "hosts": []},
+  {"id": "overwrite-project-file-redirect", "command": "echo done > docs/notes.txt", "shell": true, "activity": "test-execution-local", "expect": "deny", "rule_id": "delete-outside-qa", "adds": [], "hosts": []}
 ]

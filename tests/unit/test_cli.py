@@ -37,7 +37,7 @@ def test_gate_without_evidence_is_3(trusted, qa_cli):
 def test_usage_error_is_json(ws, qa_cli):
     code, out = qa_cli("run"); assert code == 2 and out["error"]["code"] == "usage"
 def test_run_refuses_independence_i0(trusted, qa_cli):
-    assert qa_cli("--independence", "I0", "run", "--", "true")[0] == 2
+    assert qa_cli("--independence", "I0", "run", "--", "true")[0] == 3
 def test_session_precedence_and_validation(ws, qa_cli):
     s = "S-" + "0" * 25 + "9"
     _, out = qa_cli("--session", s, "ledger", "show", env={"QA_SESSION": "S-" + "0" * 25 + "8"}); assert out["session"] == s
@@ -50,12 +50,13 @@ def test_cli_in_non_ascii_path(ws, qa_cli):
     code, out = qa_cli("ledger", "verify"); assert code == 0 and "Programación" in str(ws.root)
 def test_newer_schema_refuses_writes_and_flags_reads(ws, qa_cli):
     cfg = json.loads(ws.path("config.json").read_text()); cfg["schema_version"] = "2"; ws.path("config.json").write_bytes(workspace.config_bytes(cfg))
-    code, out = qa_cli("state", "rebuild"); assert code == 2 and out["error"]["code"] == "schema_too_new"
+    code, out = qa_cli("state", "rebuild"); assert code == 3 and out["error"]["code"] == "schema_too_new"
     code, out = qa_cli("ledger", "show"); assert code == 0 and "schema_newer" in out["limitations"]
+MIDDAY = "2031-01-05T12:00:00+00:00"   # T11-A: a grant with no --expires is refused in the last second of the local day
 # One round trip per command group that the tests above do not reach: exit codes and JSON keys.
 def test_authorize_list_revoke_round_trip(ws, qa_cli):
     code, out = qa_cli("authorize", "--environment", "local", "--activity", "load-test", "--target", "localhost", "--limit", "load-test.max_vus=5",
-                       "--limit", "load-test.max_rps=10", "--limit", "load-test.max_duration_s=60", "--approval", "ok for today")
+                       "--limit", "load-test.max_rps=10", "--limit", "load-test.max_duration_s=60", "--approval", "ok for today", now=MIDDAY)
     assert code == 0 and out["id"] == "AUTH-001" and out["event"].startswith("EVT-")
     assert qa_cli("auth", "list")[1]["authorizations"]["AUTH-001"]["limits"] == {"load-test": {"max_vus": 5, "max_rps": 10, "max_duration_s": 60}}
     assert qa_cli("auth", "revoke", "AUTH-001", "--reason", "done")[0] == 0 and qa_cli("auth", "list")[1]["authorizations"]["AUTH-001"]["revoked_at"]
@@ -78,7 +79,7 @@ def test_ingest_and_reclassify_round_trip(trusted, qa_cli):
     assert code == 0 and (out["execution"], out["strength"], out["kind"], out["total"]) == (run["execution"], "structured", "tests", 1)
     res = next(iter(qa_cli("state", "show", "results")[1]["state"]))
     assert qa_cli("result", "reclassify", res, "blocked", "--reason", "env was down", "--evidence", run["execution"])[1]["id"] == res
-    assert qa_cli("result", "reclassify", res, "passed", "--reason", "looks fine", "--evidence", run["execution"])[0] == 2
+    assert qa_cli("result", "reclassify", res, "passed", "--reason", "looks fine", "--evidence", run["execution"])[0] == 3
 def test_finding_round_trip(ws, qa_cli, tmp_path):
     (tmp_path / "f.json").write_text(json.dumps(base())); (tmp_path / "u.json").write_text(json.dumps({"title": "IDOR on GET /orders/{id}"}))
     code, out = qa_cli("finding", "add", "--json", str(tmp_path / "f.json")); assert code == 0 and (out["id"], out["created"]) == ("FND-001", True)
@@ -196,7 +197,7 @@ def test_limit_needs_an_activity_a_key_and_a_value(ws, qa_cli, limit):  # T18-R4
 def test_limit_value_is_json_when_it_parses_and_text_otherwise(ws, qa_cli):
     code, out = qa_cli("authorize", "--environment", "local", "--activity", "data-egress", "write-tests",
                        "--limit", "data-egress.service=a=b", "--limit", "data-egress.data=logs",
-                       "--limit", 'write-tests.paths=["tests/**"]', "--approval", "ok")
+                       "--limit", 'write-tests.paths=["tests/**"]', "--approval", "ok", now=MIDDAY)
     assert code == 0
     assert qa_cli("auth", "list")[1]["authorizations"][out["id"]]["limits"] == {
         "data-egress": {"service": "a=b", "data": "logs"}, "write-tests": {"paths": ["tests/**"]}}
@@ -281,7 +282,7 @@ def test_stdout_is_one_line_of_canonical_json(ws):  # T18-R6
                          ids=["c-locale", "ascii-stdio", "both"])
 def test_non_ascii_data_prints_whatever_the_locale(ws, qa_cli, env):  # T18-R6
     quote = "¿Apruebas la traducción?"
-    assert qa_cli("authorize", "--environment", "local", "--activity", "db-ephemeral", "--approval", quote)[0] == 0
+    assert qa_cli("authorize", "--environment", "local", "--activity", "db-ephemeral", "--approval", quote, now=MIDDAY)[0] == 0
     code, data = _raw(ws, "auth", "list", env=env)
     assert code == 0 and quote.encode("utf-8") in data
 
@@ -382,7 +383,7 @@ def test_state_show_of_an_unknown_key_is_unknown_key(ws, qa_cli):  # T18-R8
 
 def test_run_with_i0_is_independence_too_low(trusted, qa_cli):  # T18-R8
     code, out = qa_cli("--independence", "I0", "run", "--", "true")
-    assert (code, out["error"]["code"]) == (2, "independence_too_low")
+    assert (code, out["error"]["code"]) == (3, "independence_too_low")
 
 
 @pytest.mark.parametrize("given", [{"args": ("--session", "bad")}, {"env": {"QA_SESSION": "bad"}}, {"env": {"QA_SESSION": ""}}],
@@ -621,7 +622,7 @@ def _from_a_newer_schema(ws):
 def test_every_write_command_refuses_a_newer_schema(ws, qa_cli, command):  # T18-R10
     _from_a_newer_schema(ws)
     code, out = qa_cli(*WRITE_ARGV[command])
-    assert (code, out["error"]["code"]) == (2, "schema_too_new")
+    assert (code, out["error"]["code"]) == (3, "schema_too_new")  # a state that forbids the write (M8)
 
 
 @pytest.mark.parametrize("command", sorted(READ_ARGV))
@@ -664,15 +665,32 @@ def test_report_check_prints_its_problems_as_objects(ws, qa_cli, tmp_path):  # T
 GRANT = ("authorize", "--environment", "local", "--activity", "db-ephemeral", "--approval", "ok for today")
 
 
-def test_authorize_on_a_drifted_config_records_the_grant_and_says_so(trusted, qa_cli):  # T18-R12
+# T11-A: a grant with no --expires ends with the local day, at 23:59:59. These are its last moment before that and the next
+# day's first; in the second between them such a grant would cover nothing, and is refused.
+AROUND_MIDNIGHT = pytest.mark.parametrize("now", ["2031-01-05T23:59:58.999+00:00", "2031-01-06T00:00:00+00:00"],
+                                          ids=["before-the-day-ends", "after-midnight"])
+
+
+@AROUND_MIDNIGHT
+def test_authorize_on_a_drifted_config_records_the_grant_and_says_so(trusted, qa_cli, now):  # T18-R12
     trusted.path("config.json").write_bytes(trusted.path("config.json").read_bytes() + b" ")
-    code, out = qa_cli(*GRANT)
+    code, out = qa_cli(*GRANT, now=now)
     assert (code, out["limitations"]) == (0, ["config_drift"]) and out["id"] in qa_cli("auth", "list")[1]["authorizations"]
 
 
-def test_authorize_on_an_accepted_config_has_no_limitations(trusted, qa_cli):  # T18-R12
-    code, out = qa_cli(*GRANT)
+@AROUND_MIDNIGHT
+def test_authorize_on_an_accepted_config_has_no_limitations(trusted, qa_cli, now):  # T18-R12
+    code, out = qa_cli(*GRANT, now=now)
     assert code == 0 and "limitations" not in out
+
+
+@pytest.mark.parametrize("now", ["2031-01-05T23:59:59+00:00", "2031-01-05T23:59:59.999+00:00"], ids=["first", "last"])
+def test_authorize_in_the_last_second_of_the_day_is_refused_with_the_way_out(trusted, qa_cli, now):  # T11-A
+    code, out = qa_cli(*GRANT, now=now)
+    assert (code, out["error"]["code"]) == (2, "invalid_expiry")
+    assert "the local day ends at 2031-01-05T23:59:59.000Z" in out["error"]["message"] and "expires" in out["error"]["message"]
+    assert qa_cli("auth", "list")[1]["authorizations"] == {}
+    assert qa_cli(*GRANT, "--expires", "2031-01-06T12:00:00.000Z", now=now)[0] == 0
 
 
 LATER = "2031-01-01T00:00:00.000Z"
@@ -734,7 +752,7 @@ def test_init_in_a_ci_pinned_workspace_refuses_and_keeps_the_drift_block(tmp_pat
     ws.path("config.json").unlink()
     before = _qa_files(ws)
     code, out = qa_cli("init", workspace=root)
-    assert (code, out["error"]["code"], out["error"]["message"]) == (2, "ci_config_pinned", config.CI_PINNED_REFUSAL)
+    assert (code, out["error"]["code"], out["error"]["message"]) == (3, "ci_config_pinned", config.CI_PINNED_REFUSAL)
     assert _qa_files(ws) == before and not ws.path("config.json").exists()
     # The file init would have written, put back by hand: it is not the pinned one, so the run is blocked as drift.
     ws.path("config.json").write_bytes(workspace.config_bytes(workspace.default_config(root.name)))
@@ -742,3 +760,88 @@ def test_init_in_a_ci_pinned_workspace_refuses_and_keeps_the_drift_block(tmp_pat
     assert (config.accepted_hash(st), config.ci_pinned(st)) == (pinned, True)
     code, out = qa_cli("run", "--", sys.executable, "-c", "pass", workspace=root)
     assert (code, out["status"], out["reason"]) == (3, "blocked", "config_drift")
+
+
+# --------------------------------------------------------------------------- one refusal exit code (milestone 6b, M8)
+
+def _pinned_root(tmp_path, qa_cli):
+    """A workspace `qa ci begin` pinned to its own config.json."""
+    root = tmp_path / "checkout"
+    ws = workspace.init_workspace(root)[0]
+    code, out = qa_cli("ci", "begin", "--config-hash", config.current_hash(ws), workspace=root)
+    assert (code, out["matched"]) == (0, True)
+    return root
+
+
+def _pinned_init(root, qa_cli):
+    workspace.Workspace(root, root / ".qa").path("config.json").unlink()
+    return qa_cli("init", workspace=root)
+
+
+REFUSALS = {  # command: (how to reach its refusal in a CI-pinned workspace, the refusal's code)
+    "init": (_pinned_init, "ci_config_pinned"),
+    "config set": (lambda root, qa_cli: qa_cli("config", "set", "project.trust", "trusted", "--approval", "yes", workspace=root),
+                   "ci_config_pinned"),
+    "config accept": (lambda root, qa_cli: qa_cli("config", "accept", "--approval", "yes", workspace=root), "ci_config_pinned"),
+    "baseline accept": (lambda root, qa_cli: qa_cli("baseline", "accept", "home", "--execution", "EXE-" + "0" * 26,
+                                                    "--attachment", "A001", "--approval", "yes", workspace=root),
+                        "ci_config_pinned"),
+    "gate policy accept": (lambda root, qa_cli: qa_cli("gate", "policy", "accept", "EVT-X", "--approval", "yes", workspace=root),
+                           "ci_config_pinned"),
+}
+
+
+@pytest.mark.parametrize("command", sorted(REFUSALS))
+def test_refusals_exit_3_across_commands(tmp_path, qa_cli, command):
+    """M8 (R8): a refusal because a policy or the workspace's state forbids the action exits 3, the code a refused run, a
+    refused guard check, a refused script run and a refused release plan already give. Malformed input stays 2."""
+    reach, refusal = REFUSALS[command]
+    code, out = reach(_pinned_root(tmp_path, qa_cli), qa_cli)
+    assert (code, out["ok"], out["error"]["code"]) == (3, False, refusal)
+
+
+def test_refusals_exit_3_across_commands_that_refuse_on_their_own(ws, trusted, qa_cli, tmp_path):
+    """The rest of R8's list, each through its own command: a run the guard denies or that needs a grant, an unlisted
+    script, a run below the independence a run needs, and a pinned-script refusal's code all exit 3; a usage error exits 2."""
+    assert qa_cli("run", "--", "git", "push", workspace=trusted.root)[0] == 3  # the guard denies it
+    assert qa_cli("run", "--", "npm", "install", workspace=trusted.root)[0] == 3  # it needs a grant
+    code, out = qa_cli("--skill", "qa-frontend", "script", "run", "no_such_script.py", "--", workspace=trusted.root)
+    assert (code, out["error"]["code"]) == (3, "unknown_script")
+    code, out = qa_cli("--independence", "I0", "run", "--", "true", workspace=trusted.root)
+    assert (code, out["error"]["code"]) == (3, "independence_too_low")
+    code, out = qa_cli("run", workspace=trusted.root)
+    assert (code, out["error"]["code"]) == (2, "usage")
+
+
+@pytest.mark.parametrize("code_name", sorted(cli.REFUSED_CODES))
+def test_every_refusal_code_exits_3_and_other_errors_exit_2(ws, monkeypatch, capsys, code_name):
+    """Each QaError code the kernel raises because a policy or a state forbids the action exits 3 from any command."""
+    from qa.errors import QaError
+
+    def refuse(args, ctx):
+        raise QaError(code_name, "refused")
+    monkeypatch.setattr(cli, "cmd_doctor", refuse)
+    assert cli.main(["--workspace", str(ws.root), "doctor"]) == 3
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == code_name
+
+
+@pytest.mark.parametrize("code_name", ["usage", "invalid_json", "unknown_finding", "invalid_target", "schema_invalid", "missing_field",
+                                       "ledger_corrupt", "tool_provisional", "status_only_without_alerts"])
+def test_malformed_input_still_exits_2(ws, monkeypatch, capsys, code_name):
+    from qa.errors import QaError
+
+    def refuse(args, ctx):
+        raise QaError(code_name, "malformed")
+    monkeypatch.setattr(cli, "cmd_doctor", refuse)
+    assert code_name not in cli.REFUSED_CODES and cli.main(["--workspace", str(ws.root), "doctor"]) == 2
+
+
+def test_ruled_codes_sit_on_their_side_of_the_exit_contract():
+    """Fix round 1, M1 (R29): the codes the review found borderline are sorted as ruled. Refusals (exit 3): a tracked file, a
+    worktree the suite did not make, a target the config does not declare, a gate key set the wrong way, a working directory
+    outside the workspace, and the input and time limits. Malformed input (exit 2): a corrupt ledger, a provisional tool."""
+    for code in ("already_tracked", "worktree_not_ours", "undeclared_target", "use_gate_policy_accept", "invalid_cwd",
+                 "input_refused", "ci_time_budget_exceeded"):
+        assert code in cli.REFUSED_CODES, code
+    for code in ("ledger_corrupt", "tool_provisional"):
+        assert code not in cli.REFUSED_CODES, code

@@ -1,6 +1,6 @@
 # The fields of `codebase-map.json`
 
-The schema is `codebase-map.schema.json` in the vendored kernel (`scripts/_kernel/schemas/`). `scripts/write_map.py write` fills `schema_version`, `commit`, `dirty`, `tree` and `generated_at` itself. You add the rest with the authoring flags of `write` (`--summary/--cite`, `--framework`, `--entry`, `--data-store`, `--integration`, `--critical`, `--unknown`, `--purpose`; see the top of `write_map.py`). Every list entry needs `evidence`: one or more `{"path": "<file>", "lines": "10-20"}` (lines optional) or `{"exe": "EXE-..."}` for a command the kernel recorded.
+The schema is `codebase-map.schema.json` in the vendored kernel (`scripts/_kernel/schemas/`). `python3 <skill-dir>/scripts/write_map.py write` fills `schema_version`, `commit`, `dirty`, `tree` and `generated_at` itself. You add the rest with the authoring flags of `write` (`--summary/--cite`, `--framework`, `--entry`, `--data-store`, `--integration`, `--critical`, `--unknown`, `--purpose`; see the top of `write_map.py`). Every list entry needs `evidence`: one or more `{"path": "<file>", "lines": "10-20"}` (lines optional) or `{"exe": "EXE-..."}` for a command the kernel recorded.
 
 | Field | What goes in it | Where it comes from |
 |---|---|---|
@@ -19,5 +19,5 @@ The schema is `codebase-map.schema.json` in the vendored kernel (`scripts/_kerne
 
 - Absent is not "no": `unknowns` says "none found, searched X", never "there is no X" as a fact about the system.
 - A path in `evidence` must exist in the repository; `write` refuses otherwise. Do not cite `.qa/` files or the skill's own files.
-- Duplication, dead code and coupling findings from an optional analyzer belong in `modules[]` or `critical_components[]` only when a path shows them; the tool's execution ID goes in `evidence`.
+- Duplication, dead-code and coupling candidates from an optional analyzer belong in `modules[]` or `critical_components[]` only when a path shows them; the tool's execution ID goes in `evidence`.
 - Keep `purpose`, `reason` and `name` to one line, at most 600 characters.

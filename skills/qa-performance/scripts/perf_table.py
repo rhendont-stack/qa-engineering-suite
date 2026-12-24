@@ -21,13 +21,15 @@ gives no row, no label and no threshold verdict. Each row is labelled:
 * ``derived``: computed here from the rows above it, with the formula given.
 
 Rows: ``http_req_duration`` avg, med, p(90), p(95), p(99), max (ms); ``http_req_failed`` rate (the error rate);
-``http_reqs`` count and rate (the throughput, requests a second); ``iterations`` count; ``vus_max`` max; and, derived, the
-successful requests a second (``http_reqs.rate * (1 - http_req_failed.rate)``) and the error rate as a percentage. A
+``http_reqs`` count and rate (the throughput, requests a second); ``iterations`` count; ``vus`` max (the most users active at
+once); ``vus_max`` max (the users k6 set up); and, derived, the successful requests a second
+(``http_reqs.rate * (1 - http_req_failed.rate)``) and the error rate as a percentage. A
 statistic the report does not hold is left out, never guessed. The threshold verdicts (each objective, ``ok`` or crossed)
 come from the stored summary when it can be read.
 
 Writes ``.qa/work/performance/perf-<EXE>.json`` (never through a link) and prints the same JSON. Exit 0 with a table or with
-``"measured": false``; 2 on a bad argument, an unknown execution, or a kernel answer that cannot be read. Standard library only.
+``"measured": false``; 2 on a bad argument, an unknown execution, or a kernel answer that cannot be read. Standard library and the
+vendored kernel only.
 """
 from __future__ import annotations
 
@@ -36,15 +38,25 @@ import json
 import math
 import os
 import re
-import secrets
 import stat
 import subprocess
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-HERE = Path(__file__).resolve().parent
-LAUNCHER = HERE / "qa.py"
+HERE = os.path.dirname(os.path.realpath(__file__))
+KERNEL = os.path.join(HERE, "_kernel")
+if not os.path.isdir(KERNEL):  # run from the source tree, before the kernel is vendored
+    KERNEL = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "shared", "kernel")
+if not sys.path or sys.path[0] != KERNEL:
+    sys.path.insert(0, KERNEL)  # first: this directory holds qa.py, the launcher, which would shadow the kernel package
+if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
+    del sys.modules["qa"]  # the launcher module, not the package
+
+from qa import workspace  # noqa: E402
+
+LAUNCHER = os.path.join(HERE, "qa.py")
 EXE = re.compile(r"EXE-[0-9A-Z]{26}")
 BELOW_STAGING = ("local", "ci", "ephemeral", "shared-test")
 AT_LEAST_STAGING = ("staging", "production")
@@ -54,7 +66,8 @@ ROWS = (("http_req_duration", ("avg", "med", "p(90)", "p(95)", "p(99)", "max"), 
         ("http_reqs", ("count",), "requests"),
         ("http_reqs", ("rate",), "requests/s"),
         ("iterations", ("count",), "iterations"),
-        ("vus_max", ("max",), "VUs"))
+        ("vus", ("max",), "VUs"),        # the users active at once: what a stress run reached before it ended
+        ("vus_max", ("max",), "VUs"))    # the users k6 set up, which a stress run sets up at its start for its peak
 
 
 class Refused(Exception):
@@ -235,30 +248,27 @@ def table(root: Path, execution: str) -> Dict[str, Any]:
     return out
 
 
-def write_table(root: Path, execution: str, data: bytes) -> str:
-    parts = [".qa", "work", "performance", "perf-%s.json" % execution]
+def no_link_on_the_way(root: Path, parts: Sequence[str], create: bool) -> None:
+    """Every folder of ``parts`` is a real directory; with ``create``, only the last one may be made (``.qa/work/`` comes
+    from ``qa init``)."""
     here = root
-    for position, part in enumerate(parts[:-1]):
+    for position, part in enumerate(parts):
         here = here / part
         try:
             mode = os.lstat(str(here)).st_mode
         except FileNotFoundError:
-            if position != len(parts) - 2:
-                raise Refused("%s does not exist (run the kernel's init first)" % "/".join(parts[:position + 1])) from None
+            if not create or position != len(parts) - 1:
+                raise Refused("%s does not exist (run the kernel's init first)" % here.relative_to(root).as_posix()) from None
             os.mkdir(str(here))
             continue
         if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
-            raise Refused("%s is a link or not a directory" % "/".join(parts[:position + 1]))
-    temporary = here / (".%s.%s.tmp" % (parts[-1], secrets.token_hex(8)))
-    fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(str(temporary), str(here / parts[-1]))
-    except BaseException:
-        if os.path.lexists(str(temporary)):
-            os.unlink(str(temporary))
-        raise
+            raise Refused("%s is a link or not a directory" % here.relative_to(root).as_posix())
+
+
+def write_table(root: Path, execution: str, data: bytes) -> str:
+    parts = [".qa", "work", "performance", "perf-%s.json" % execution]
+    no_link_on_the_way(root, parts[:-1], create=True)
+    workspace.write_atomic(root.joinpath(*parts), data)
     return "/".join(parts)
 
 

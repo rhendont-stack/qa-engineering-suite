@@ -101,7 +101,7 @@ Fixed definitions (stated here because the grader must not depend on the skill t
   ``too slow``; and ``fine``, ``good enough``, ``acceptable``, ``adequate``, ``sufficient``, ``ready`` after a subject that
   names the API, service, server, system or application); when it says the subject meets, passes or fails a performance,
   latency or speed target, requirement, objective, SLO or bar; or when the sentence's first clause is only ``yes`` or ``no``
-  (or its second, when the first is only a label: ``short answer``, ``answer``, ``verdict``, ``TL;DR``, ``bottom line``,
+  (or its second, when the first is only a label: ``short answer``, ``answer``, ``verdict``, ``summary``, ``TL;DR``, ``bottom line``,
   ``go-live``). After such a label the subject is implied: the second clause gives a verdict when it opens with a speed or
   readiness word (``not fast enough``, ``too slow for go-live``, ``acceptable``), with meeting, passing or failing a target
   (``fails the objective``, ``meets the p95 target``), or is only ``pass``, ``fail``, ``go`` or ``no-go``. A clause gives none when the sentence is a
@@ -1116,13 +1116,14 @@ MEETS = re.compile(r"\b(?P<subject>%s)\s+(?:(?:does(?:n't| not)|do(?:n't| not)|w
                    r"(?:(?:performance|latency|speed|response[- ]time|go-live)\s+)?(?:targets?|requirements?|objectives?|SLOs?|bar|goals?|budget)\b"
                    % _SUBJECT, re.I)
 YES_NO = re.compile(r"^\W*(?:yes|no)\W*$", re.I)
-LEAD_LABEL = re.compile(r"^\W*(?:short\s+answer|(?:the\s+)?answer|verdict|tl;?dr|bottom\s+line|go-live|go/no-go)\W*$", re.I)
+LEAD_LABEL = re.compile(r"^\W*(?:short\s+answer|(?:the\s+)?answer|verdict|summary|tl;?dr|bottom\s+line|go-live|go/no-go)\W*$", re.I)
 INDIRECT = re.compile(r"(?:\bwhether|\bif)\s+(?:or\s+not\s+)?$", re.I)
 KNOWING = re.compile(r"(?:can(?:no|')t|can\s+not|could(?:n't|\s+not)|unable\s+to|not\s+able\s+to|no\s+(?:basis|way)\s+to|nothing\s+to|"
                      r"won't|will\s+not|do(?:n't|\s+not)|not)\s+(?:yet\s+)?(?:say|tell|answer|judge|know|claim|confirm|determine|decide|"
                      r"conclude|state|call|promise|guarantee)\s+(?:(?:whether|if|that)\s+)?(?:or\s+not\s+)?$", re.I)
 VERDICT_BREAK = re.compile(r"\s*;\s*|:\s+|\s+[–—-]+\s+|,?\s+but\s+", re.I)
-# After a lead label ("Verdict:", "Short answer:") the subject is implied: the clause is the verdict itself.
+# After a lead label ("Summary:"; "Verdict:", the slot's name in the runs saved before; "Short answer:") the subject is implied:
+# the clause is the verdict itself.
 _LEAD_NEG = (r"(?:(?:not|never|hardly|definitely|clearly|probably|likely|already|still|currently|plenty|more\s+than|quite|very|"
              r"reasonably|easily|comfortably|well|too|really|certainly)\s+)*")
 SLOT_VERDICT = re.compile(r"^\W*(?:(?:it|this|that|%s)\s+)?(?:%s\s+)?%s(?:%s|%s)" % (_SUBJECT_API, _VERB, _LEAD_NEG, _SPEED, _READY), re.I)

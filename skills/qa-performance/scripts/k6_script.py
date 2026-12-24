@@ -10,22 +10,24 @@ The workload is a JSON object (``references/workload-model.md``):
                    "headers": {"Authorization": "Bearer user-a-token"}, "expect": 200, "weight": 1}],
      "thresholds": {"http_req_duration": ["p(95)<200"], "http_req_failed": ["rate<0.01"]}}
 
-``model`` is ``closed`` (``vus`` users, each sending a request then waiting ``think_time_s``, which must be above 0) or
-``open`` (``rate_per_s`` requests a second, from up to ``vus`` users; no think time). The script is
-``assets/k6-template.js`` with the workload and the k6 options written in: one scenario of ``duration_s`` seconds
-(``constant-vus`` or ``constant-arrival-rate``) with a 2-second graceful stop, every threshold as
+``model`` is ``closed`` (``vus`` users, each sending a request then waiting ``think_time_s``, which must be above 0),
+``open`` (``rate_per_s`` requests a second, from up to ``vus`` users; no think time) or ``stress`` (closed users that hold
+``vus``, the load objective's users, for a third of ``duration_s``, climb to ``peak_vus`` in the next third and stay there for
+the rest; at least 30 seconds). The script is ``assets/k6-template.js`` with the workload and the k6 options written in, each
+marker filled once: one scenario of ``duration_s`` seconds (``constant-vus``, ``constant-arrival-rate`` or ``ramping-vus``) with
+a 2-second graceful stop, every threshold as
 ``{threshold, abortOnFail: true, delayAbortEval: '5s'}``, the trend statistics up to ``p(99)``, and response bodies
 discarded. The base URL is never in the script: the run passes ``-e BASE_URL=http://127.0.0.1:<port>`` and the script refuses
 any other; ``handleSummary`` writes the whole summary to ``__ENV.SUMMARY_PATH``.
 
 Refused (one JSON line with ``"ok": false``, exit 2, nothing written):
 
-* ``vus`` above ``--max-vus``; ``duration_s`` plus 5 seconds (the stop and k6's start) above ``--max-duration-s``;
+* ``vus`` or ``peak_vus`` above ``--max-vus``; a ``peak_vus`` that is not above ``vus``; ``duration_s`` plus 5 seconds (the stop and k6's start) above ``--max-duration-s``;
   ``duration_s`` above 272 seconds, which the k6 leg of ``references/tools.md`` cannot finish: its ``--timeout 300`` also
   holds the leg's ``sleep 3``, the 5-second stop and 20 seconds for the container, the service and the summary, and a run
   the kernel ends at its timeout is ``inconclusive`` with no summary;
-* with ``--max-rps``: an open ``rate_per_s`` above it, or a closed workload whose ``vus / think_time_s`` (the most requests a
-  second it can send) is above it;
+* with ``--max-rps``: an open ``rate_per_s`` above it, or a closed or stress workload whose users (a stress workload's peak)
+  divided by ``think_time_s``, the most requests a second it can send, is above it;
 * any URL (``scheme://``) or protocol-relative path anywhere in the workload, a path that does not start with one ``/``, a
   ``Host`` header (or another hop-by-hop or length header), a header or name with a line break or a control character;
 * a threshold on an unknown metric or with an expression k6 would not read as one comparison, and a workload with none;
@@ -34,7 +36,8 @@ Refused (one JSON line with ``"ok": false``, exit 2, nothing written):
   (the kernel's ``init`` makes it).
 
 On success it prints one JSON line: the written path, its sha256, the path the container run sees
-(``/work/.qa-input/performance/<name>.js``), the workload's shape and the limits it was checked against. Standard library only.
+(``/work/.qa-input/performance/<name>.js``), the workload's shape and the limits it was checked against. Standard library and the vendored
+kernel only.
 """
 from __future__ import annotations
 
@@ -44,14 +47,24 @@ import json
 import math
 import os
 import re
-import secrets
 import stat
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-HERE = Path(__file__).resolve().parent
-TEMPLATE = HERE.parent / "assets" / "k6-template.js"
+HERE = os.path.dirname(os.path.realpath(__file__))
+KERNEL = os.path.join(HERE, "_kernel")
+if not os.path.isdir(KERNEL):  # run from the source tree, before the kernel is vendored
+    KERNEL = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "shared", "kernel")
+if not sys.path or sys.path[0] != KERNEL:
+    sys.path.insert(0, KERNEL)  # first: this directory holds qa.py, the launcher, which would shadow the kernel package
+if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
+    del sys.modules["qa"]  # the launcher module, not the package
+
+from qa import workspace  # noqa: E402
+
+TEMPLATE = Path(HERE).parent / "assets" / "k6-template.js"
 WORK = (".qa", "work", "performance")
 MAX_WORKLOAD = 64 * 1024
 STOP_S = 2
@@ -60,6 +73,7 @@ LEG_TIMEOUT_S = 300     # the k6 leg's --timeout (references/tools.md): the kern
 LEG_SLEEP_S = 3         # the leg's "sleep 3" before k6 starts, while the service comes up
 CUSHION_S = 20          # the container's set-up, the service's start and the summary's write, inside the same timeout
 MAX_LEG_DURATION_S = LEG_TIMEOUT_S - CUSHION_S - LEG_SLEEP_S - MARGIN_S
+MIN_STRESS_S = 30       # a stress run's three parts, ten seconds each: a shorter one measures start-up
 MAX_REQUESTS = 20
 MAX_BODY = 16 * 1024
 MAX_DEPTH = 6           # workload > requests > request > headers, and a request body object two levels deep
@@ -76,7 +90,7 @@ METRICS = ("http_req_duration", "http_req_waiting", "http_req_connecting", "http
 METRIC_KEY = re.compile(r"(?P<metric>[a-z_]+)(?:\{(?:name|method|status|scenario|expected_response):[A-Za-z0-9 _./-]{1,80}\})?")
 EXPRESSION = re.compile(r"(?:avg|min|max|med|count|rate|value|p\((?:\d{1,2}(?:\.\d{1,3})?)\))\s*(?:<|<=|>|>=|==|===|!=)\s*\d{1,9}(?:\.\d{1,6})?")
 URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|(?:^|[\s\"'=(,])//[\w\[]")
-WORKLOAD_KEYS = {"name", "model", "vus", "duration_s", "think_time_s", "rate_per_s", "requests", "thresholds", "request_timeout_s"}
+WORKLOAD_KEYS = {"name", "model", "vus", "peak_vus", "duration_s", "think_time_s", "rate_per_s", "requests", "thresholds", "request_timeout_s"}
 REQUEST_KEYS = {"name", "method", "path", "headers", "expect", "weight", "body"}
 
 
@@ -129,20 +143,10 @@ def read_workload(root: Path, text: str) -> bytes:
 
 
 def write_script(root: Path, text: str, data: bytes) -> str:
-    """A fresh temporary file beside the target, then a rename that replaces the name itself; never through a link."""
+    """Through the kernel's atomic write, which replaces the name itself; never through a link."""
     parts = work_parts(text, ".js", "--out")
     no_link_on_the_way(root, parts[:-1], create=True)
-    folder = root.joinpath(*parts[:-1])
-    temporary = folder / (".%s.%s.tmp" % (parts[-1], secrets.token_hex(8)))
-    fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(str(temporary), str(folder / parts[-1]))
-    except BaseException:
-        if os.path.lexists(str(temporary)):
-            os.unlink(str(temporary))
-        raise
+    workspace.write_atomic(root.joinpath(*parts), data)
     return "/".join(parts)
 
 
@@ -269,11 +273,20 @@ def workload(doc: Dict[str, Any], max_vus: int, max_duration_s: int, max_rps: Op
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise Refused("name must be lower-case letters, digits and hyphens")
     model = doc.get("model")
-    if model not in ("closed", "open"):
-        raise Refused("model must be closed or open")
+    if model not in ("closed", "open", "stress"):
+        raise Refused("model must be closed, open or stress")
     vus = integer(doc, "vus", 1, 100000)
     if vus > max_vus:
         raise Refused("vus %d is above --max-vus %d" % (vus, max_vus))
+    peak = vus
+    if model == "stress":
+        peak = integer(doc, "peak_vus", 1, 100000)
+        if peak <= vus:
+            raise Refused("peak_vus must be above vus: a stress workload climbs past the load objective's users")
+        if peak > max_vus:
+            raise Refused("peak_vus %d is above --max-vus %d" % (peak, max_vus))
+    elif "peak_vus" in doc:
+        raise Refused("only a stress workload has a peak_vus")
     duration_s = integer(doc, "duration_s", 1, 86400)
     if duration_s + MARGIN_S > max_duration_s:
         raise Refused("duration_s %d plus %d seconds for the stop is above --max-duration-s %d" % (duration_s, MARGIN_S, max_duration_s))
@@ -281,15 +294,22 @@ def workload(doc: Dict[str, Any], max_vus: int, max_duration_s: int, max_rps: Op
         raise Refused("duration_s %d is above %d: the k6 leg's --timeout %d must also hold its %d s sleep, the %d s stop and %d s for "
                       "the container and the service, or the kernel ends the run inconclusive with no summary; shorten it"
                       % (duration_s, MAX_LEG_DURATION_S, LEG_TIMEOUT_S, LEG_SLEEP_S, MARGIN_S, CUSHION_S))
+    if model == "stress" and duration_s < MIN_STRESS_S:
+        raise Refused("duration_s must be at least %d for a stress workload: it is split in three parts" % MIN_STRESS_S)
     timeout_s = integer(dict(request_timeout_s=doc.get("request_timeout_s", 10)), "request_timeout_s", 1, 60)
-    if model == "closed":
+    if model != "open":
         if "rate_per_s" in doc:
-            raise Refused("a closed workload has no rate_per_s: its users wait think_time_s between requests")
+            raise Refused("a %s workload has no rate_per_s: its users wait think_time_s between requests" % model)
         think = number(doc, "think_time_s", 0, 60)
-        bound = vus / think
+        bound = peak / think
         if max_rps is not None and bound > max_rps:
-            raise Refused("%d users waiting %s s can send %.1f requests a second, above --max-rps %d" % (vus, think, bound, max_rps))
+            raise Refused("%d users waiting %s s can send %.1f requests a second, above --max-rps %d" % (peak, think, bound, max_rps))
         scenario: Dict[str, Any] = {"executor": "constant-vus", "vus": vus, "duration": "%ds" % duration_s, "gracefulStop": "%ds" % STOP_S}
+        if model == "stress":
+            part = duration_s // 3
+            stages = [(part, vus), (part, peak), (duration_s - 2 * part, peak)]
+            scenario = {"executor": "ramping-vus", "startVUs": vus, "gracefulRampDown": "%ds" % STOP_S, "gracefulStop": "%ds" % STOP_S,
+                        "stages": [{"duration": "%ds" % seconds, "target": target} for seconds, target in stages]}
     else:
         if doc.get("think_time_s", 0) != 0:
             raise Refused("an open workload has no think time: its rate_per_s sets the pace")
@@ -310,6 +330,8 @@ def workload(doc: Dict[str, Any], max_vus: int, max_duration_s: int, max_rps: Op
              "rate_per_s": doc.get("rate_per_s"), "most_requests_per_s": round(bound, 3),
              "requests": ["%s %s" % (r["method"], r["path"]) for r in requests],
              "thresholds": {k: [i["threshold"] for i in v] for k, v in options["thresholds"].items()}}
+    if model == "stress":
+        shape["peak_vus"] = doc["peak_vus"]
     return {"script": data, "options": options}, shape
 
 
@@ -317,9 +339,10 @@ def render(parts: Dict[str, Any]) -> bytes:
     template = TEMPLATE.read_text(encoding="utf-8")
     if template.count("__QA_WORKLOAD__") != 1 or template.count("__QA_OPTIONS__") != 1 or "://" in template:
         raise Refused("assets/k6-template.js lost its markers or holds a URL")
-    workload_js = json.dumps(parts["script"], ensure_ascii=True, sort_keys=True, indent=2)
-    options_js = json.dumps(parts["options"], ensure_ascii=True, sort_keys=True, indent=2)
-    return template.replace("__QA_WORKLOAD__", workload_js).replace("__QA_OPTIONS__", options_js).encode("utf-8")
+    filled = {"__QA_WORKLOAD__": json.dumps(parts["script"], ensure_ascii=True, sort_keys=True, indent=2),
+              "__QA_OPTIONS__": json.dumps(parts["options"], ensure_ascii=True, sort_keys=True, indent=2)}
+    # one pass over the template: what is written in is never read for markers again
+    return re.sub("__QA_(?:WORKLOAD|OPTIONS)__", lambda marker: filled[marker.group(0)], template).encode("utf-8")
 
 
 def positive(text: str) -> int:

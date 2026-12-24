@@ -5,35 +5,37 @@
       "skill": "qa-frontend",
       "name": "static_ui_scan.py",
       "files": {
-        "static_ui_scan.py": "sha256:890ce9a4cfe9a1fdb373e3a64b991804318ffec72ee89ab93f05663fd5e5c847"
+        "static_ui_scan.py": "sha256:1132da460bcaabf2641f362916716967bdf4a423d43f2b2ea0005ee05e1f4dd3"
       },
       "path_options": [
         "--root"
       ],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "accessibility"
     },
     {
       "skill": "qa-frontend",
       "name": "wcag_table.py",
       "files": {
-        "wcag_table.py": "sha256:872b0e451ce07ead0cdf7562393126402af76f3ff8c2fa3b45afb4a883102338",
-        "static_ui_scan.py": "sha256:890ce9a4cfe9a1fdb373e3a64b991804318ffec72ee89ab93f05663fd5e5c847"
+        "wcag_table.py": "sha256:c5e17a157693f1bd5dc9677988a02f2f80bbf9add26d607c866bf8f6fd3e2fc3",
+        "static_ui_scan.py": "sha256:1132da460bcaabf2641f362916716967bdf4a423d43f2b2ea0005ee05e1f4dd3"
       },
       "path_options": [
         "--axe-report"
       ],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "accessibility"
     },
     {
       "skill": "qa-release",
       "name": "workflow_scan.py",
       "files": {
-        "workflow_scan.py": "sha256:fe61c4814e4bee44d04a8d725187b8f24a3a0814a0673710c90d849107b390bd",
-        "_workflow_rules.py": "sha256:f68000acf8561bb9c712756f92d686b0e78f0f4ce52a2a6997c38a67c95663e7",
+        "workflow_scan.py": "sha256:7e574fcb1bcb443f59ac2dc87663f284d51b3d146a5282780780c22d6d84e86e",
+        "_workflow_rules.py": "sha256:0189c55cf4e979754004037628272e244b99d7750528a3010cd178b4e4e6c53c",
         "_workflow_yaml.py": "sha256:dc34bb4a3aef8e4569045e15676a240d06d994370db2b448ea5d31b4856f0dc9"
       },
       "path_options": [
@@ -41,44 +43,48 @@
       ],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "pipeline"
     },
     {
       "skill": "qa-release",
       "name": "release_check.py",
       "files": {
-        "release_check.py": "sha256:ce1e8061c0a18a950f7885211e0c5b4b5977d8836c52e386044b29771aecdb91"
+        "release_check.py": "sha256:dca84c5cb087479462297fb1f754b92ecf3d2004b4134d677635c309356e95f9"
       },
       "path_options": [
         "--root"
       ],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "pipeline"
     },
     {
       "skill": "qa-mobile",
       "name": "mobile_static.py",
       "files": {
-        "mobile_static.py": "sha256:7952e21d1ea07b8fe15575054a7121cadcc1088e1668214254c31fbf8482649b"
+        "mobile_static.py": "sha256:86aefa3bfb959a2c56045bd14e67fda121336c8ba5743331b54311fdbf07875e"
       },
       "path_options": [
         "--root"
       ],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "security"
     },
     {
       "skill": "qa-security",
       "name": "unicode_scan.py",
       "files": {
-        "unicode_scan.py": "sha256:e3c2677b2e224eee124fd30820eb9db42026439a9c9f92d8d0a3b4e43bde4e51"
+        "unicode_scan.py": "sha256:021d5013b5065945d3b5da4bdbae5b9646212cf9fe9b3ac2259c755ea1cde179"
       },
       "path_options": [],
       "out_options": [
         "--out"
-      ]
+      ],
+      "category": "security"
     }
   ]
 }

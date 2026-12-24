@@ -13,18 +13,18 @@ Nothing here is installed by this skill. A missing tool makes a run `blocked`; r
 | `run --container IMAGE@DIGEST -- <command>` | The same in a container with no network, from an archive of the project root; refused inside a worktree |
 | `compare BASE HEAD` | Test-by-test difference of two recorded runs: `new_failures`, `fixed`, `appeared`, `disappeared`, `flaky`. Read-only |
 | `finding add --json FILE`, `fix add --json FILE`, `revalidate FIX --f2p B:H --p2p B:H --defect-test ID` | The records of this skill |
-| `gate evaluate --profile change` | The change gate's verdict, recorded |
+| `gate evaluate --profile change` | The change gate's verdict, recorded. Only with no orchestrator plan: in a plan, `qa-reporting` runs the gate |
 | `state show [KEY]` | The state, read through the kernel |
 
 ## Report flags
 
-`{evidence}` in a path is replaced by the run's evidence directory; keep reports there so the worktree stays clean.
+`{evidence}` in a path is replaced by the run's evidence directory; keep reports there so the worktree stays clean. When the project's own command names another report path, change only that path; Maven and Gradle write in the build's own directory, inside the worktree. A row's command follows `run … --`; a row that starts with `--shell` holds its own `--`.
 
 | Framework | Command in `run … --` | `--report` |
 |---|---|---|
 | pytest | `python -B -m pytest -p no:cacheprovider '--junitxml={evidence}/junit.xml'` | `'junit:{evidence}/junit.xml'` |
 | unittest (no pytest) | not structured: the run rests on the exit code alone; say so | none |
-| Jest | `npx jest --reporters=default --reporters=jest-junit` (only if `jest-junit` is already installed; it writes `junit.xml` in the working directory) | `junit:junit.xml` |
+| Jest | `--shell -- 'JEST_JUNIT_OUTPUT_DIR={evidence} JEST_JUNIT_OUTPUT_NAME=junit.xml JEST_JUNIT_OUTPUT_FILE={evidence}/junit.xml npx jest --reporters=default --reporters=jest-junit'` (only if `jest-junit` is already installed) | `'junit:{evidence}/junit.xml'` |
 | Vitest | `npx vitest run --reporter=junit '--outputFile.junit={evidence}/junit.xml'` | `'junit:{evidence}/junit.xml'` |
 | Maven | `mvn -o test` | `'junit:target/surefire-reports/TEST-*.xml'` |
 | Gradle | `./gradlew cleanTest test` | `'junit:build/test-results/test/*.xml'` |

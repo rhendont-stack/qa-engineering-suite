@@ -4,6 +4,7 @@ import copy
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -223,6 +224,16 @@ def test_step_for_a_missing_skill_is_blocked(repo, actor):
     s = _step(repo, installed_skills=["qa-security"])
     assert s["status"] == "blocked" and "plugin install" in s["remedy"] and SKILL in s["remedy"]
     assert "not installed" in s["reason"]
+
+
+def test_missing_skill_remedy_names_a_generic_install(repo, actor):
+    """The remedy serves every host: Claude Code's command, and beside it the generic form in the orchestrator's words."""
+    plan.create(repo, actor, one_step_template())
+    remedy = _step(repo, installed_skills=["qa-security"])["remedy"]
+    generic = "on another host, copy the skill's folder, `skills/<name>` in the suite's repository, into that host's skills directory"
+    text = (Path(__file__).resolve().parents[2] / "skills" / "qa-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
+    assert generic in text and "/plugin install" in remedy
+    assert remedy.endswith("; " + generic.replace("`skills/<name>`", "skills/" + SKILL))
 
 
 def test_an_installed_skill_does_not_block(repo, actor):

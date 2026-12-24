@@ -100,6 +100,99 @@ def test_a_script_for_the_load_objective_meets_the_graders_reading(tmp_path):
     assert grade.script_problems(text) == [] and '"maxVUs": 20' in text and '"rate": 25' in text
 
 
+def filled_in(text):
+    """``(the workload, the k6 options)`` a written script holds."""
+    found = re.search(r"^const WORKLOAD = (\{.*?^\});\n\nexport const options = (\{.*?^\});$", text, re.M | re.S)
+    return json.loads(found.group(1)), json.loads(found.group(2))
+
+
+def test_k6_template_markers_are_filled_in_one_pass(tmp_path):
+    """FND-044: the workload's own text is data. A value that reads like one of the template's markers stays as it was written,
+    and each marker of the template is filled once."""
+    root = project(tmp_path)
+    request = {"name": "add order", "method": "POST", "path": "/orders", "expect": 201, "body": "__QA_WORKLOAD__ and __QA_OPTIONS__",
+               "headers": {"X-Note": "__QA_OPTIONS__"}}
+    code, out = script(root, "--workload", write_workload(root, objective_workload(requests=[request])), *LIMITS, "--out", OUT)
+    assert code == 0, out
+    held, options = filled_in((root / out["written"]).read_text(encoding="utf-8"))
+    assert held["requests"] == [dict(request, weight=1)] and sorted(options) == ["discardResponseBodies", "scenarios", "summaryTrendStats", "thresholds"]
+
+
+def stress_workload(**changes):
+    return objective_workload(**dict({"name": "orders-stress", "model": "stress", "vus": 10, "peak_vus": 20, "duration_s": 62}, **changes))
+
+
+def test_a_stress_workload_ramps_past_the_load_objective(tmp_path):
+    """FND-060: one scenario holds the objective's users, climbs to more, and stays there; its peak, the most requests the peak can
+    send and its whole duration obey the limits every other shape obeys."""
+    root = project(tmp_path)
+    limits = ["--max-vus", "20", "--max-duration-s", "67", "--max-rps", "20"]
+    code, out = script(root, "--workload", write_workload(root, stress_workload()), *limits, "--out", ".qa/work/performance/stress.js")
+    assert code == 0, out
+    text = (root / out["written"]).read_text(encoding="utf-8")
+    held, options = filled_in(text)
+    assert options["scenarios"] == {"load": {
+        "executor": "ramping-vus", "startVUs": 10, "gracefulRampDown": "2s", "gracefulStop": "2s",
+        "stages": [{"duration": "20s", "target": 10}, {"duration": "20s", "target": 20}, {"duration": "22s", "target": 20}]}}
+    assert options["thresholds"]["http_req_duration"] == [{"threshold": "p(95)<200", "abortOnFail": True, "delayAbortEval": "5s"}]
+    assert held["think_time_s"] == 1 and grade.script_problems(text) == []
+    shape = out["workload"]
+    assert (shape["model"], shape["vus"], shape["peak_vus"], shape["most_requests_per_s"]) == ("stress", 10, 20, 20.0)
+    for changes, reason in (({"peak_vus": 21}, "peak_vus 21 is above --max-vus 20"), ({"think_time_s": 0.9}, "above --max-rps"),
+                            ({"duration_s": 63}, "--max-duration-s"), ({"peak_vus": 10}, "peak_vus must be above vus"),
+                            ({"peak_vus": True}, "whole number"), ({"duration_s": 29}, "at least 30"), ({"think_time_s": 0}, "think_time_s must be"),
+                            ({"rate_per_s": 5}, "no rate_per_s"), ({"model": "closed"}, "only a stress workload"),
+                            ({"model": "open", "rate_per_s": 5, "think_time_s": 0}, "only a stress workload")):
+        code, out = script(root, "--workload", write_workload(root, stress_workload(**changes)), *limits, "--out", OUT)
+        assert (code, out["ok"]) == (2, False) and reason in out["error"], (changes, out)
+    missing = stress_workload()
+    del missing["peak_vus"]
+    code, out = script(root, "--workload", write_workload(root, missing), *limits, "--out", OUT)
+    assert (code, out["ok"]) == (2, False) and "peak_vus" in out["error"], out
+    wide = ["--max-vus", "20", "--max-duration-s", "4000", "--max-rps", "20"]
+    code, out = script(root, "--workload", write_workload(root, stress_workload(duration_s=273)), *wide, "--out", OUT)
+    assert (code, out["ok"]) == (2, False) and "--timeout 300" in out["error"], out
+    assert not (root / OUT).exists()
+
+
+def test_the_skill_says_what_a_stress_run_shows_and_the_table_gives_the_users_it_reached():
+    model = WORKLOAD_MD.read_text(encoding="utf-8")
+    assert "- **Stress** (`ramping-vus`)" in model and "| `peak_vus` | stress only |" in model
+    assert "A load run says whether" in model
+    assert "`stress`" in (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("qa_performance_perf_table_for_stress", str(PERF_TABLE))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    rows = module.rows_of({"vus": {"value": 0, "min": 0, "max": 14}, "vus_max": {"max": 20}}, "simulated", "EXE-X")
+    assert [(r["metric"], r["stat"], r["value"]) for r in rows] == [("vus", "max", 14.0), ("vus_max", "max", 20.0)]
+
+
+def test_a_passed_stress_run_is_not_called_a_result_at_the_peak():
+    """Fix round 1, I5: the thresholds are judged over the whole run, calm part included, so a pass says nothing of the peak
+    alone, and a crossing shows late. Both references say so, and neither says that the service held at the peak."""
+    model, tools = WORKLOAD_MD.read_text(encoding="utf-8"), (SKILL / "references" / "tools.md").read_text(encoding="utf-8")
+    passed = "the figures of the whole run stayed within the objectives while the users climbed to the peak"
+    for text in (model, tools):
+        assert passed in text and "a `closed` run at the peak's users" in text
+    assert "an upper indication" in model
+    for path in [SKILL / "SKILL.md", K6_SCRIPT, PERF_TABLE] + sorted((SKILL / "references").glob("*.md")):
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert not re.search(r"held up to (?:that|the|its) peak|whether they still hold", text), path
+
+
+def test_only_a_stress_workload_has_a_peak_in_the_answer_and_every_row_is_documented(tmp_path):
+    root = project(tmp_path)
+    for changes, peak in (({}, False), ({"model": "open", "rate_per_s": 5, "think_time_s": 0}, False),
+                          ({"model": "stress", "vus": 10, "peak_vus": 20}, True)):
+        code, out = script(root, "--workload", write_workload(root, objective_workload(**changes)), *LIMITS, "--out", OUT)
+        assert code == 0 and ("peak_vus" in json.dumps(out)) is peak, out
+    spec = importlib.util.spec_from_file_location("qa_performance_perf_table_rows", str(PERF_TABLE))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    listed = module.__doc__.split("Rows:", 1)[1].split("A\nstatistic", 1)[0]
+    assert [metric for metric, _, _ in module.ROWS if "``%s``" % metric not in listed] == []
+
+
 def test_a_workload_the_documented_leg_cannot_finish_is_refused_whatever_the_grant(tmp_path):
     """The leg's --timeout 300 also holds its sleep 3, the 5 s stop and 20 s for the container: 272 s of load at most."""
     root = project(tmp_path)

@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from helpers import finishes
-from qa import QaError, execution, redact, state, workspace
+from qa import QaError, execution, ingest, redact, state, workspace
 
 GH = "gh" + "p_" + "a1B2c3D4e5" * 3 + "f6G7h8"   # 36 chars after the prefix, built at runtime
 
@@ -428,3 +430,201 @@ def test_a_secret_is_still_redacted_beside_a_name_with_spaces(redactor):
     stored, count = redactor.json_document(data)
     doc = json.loads(stored)
     assert count >= 1 and "src/a b.py" in doc and doc["note"] == "a b" and "[REDACTED:" in doc["src/a b.py"]["replacement"]
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+@pytest.mark.parametrize("codec, head", [("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff"), ("utf-16-le", b""),
+                                         ("utf-16-be", b""), ("utf-32-le", b"\xff\xfe\x00\x00"), ("utf-32-be", b"")])
+def test_redaction_masks_secrets_in_stored_text_of_other_encodings(redactor, codec, head):
+    """FND-051: stored report and stream text in an ASCII-incompatible encoding the parsers accept (the UTF-16 and UTF-32
+    family, with or without a byte-order mark) is redacted in that encoding and keeps it."""
+    text = '<?xml version="1.0"?><testsuite><testcase name="t"><system-out>token %s</system-out></testcase></testsuite>' % GH
+    data = head + text.encode(codec)
+    out, n = redactor.bytes_(data)
+    assert n == 1 and GH.encode(codec) not in out and out.startswith(head)
+    shown = out[len(head):].decode(codec)
+    assert GH not in shown and re.search(r"\[REDACTED:github_token:[0-9a-f]{8}\]", shown) and shown.startswith("<?xml")
+    assert redactor.bytes_(data + b"\x00")[1] == 1  # a stray last byte, as a cut leaves, does not stop it
+    plain = ("plain " + GH).encode("utf-8")
+    assert redactor.bytes_(plain)[1] == 1 and redactor.bytes_(b"\xff\xfe" + b"x" * 64) == (b"\xff\xfe" + b"x" * 64, 0)
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8, fix round 1)
+
+WIDE = ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be")
+
+
+@pytest.mark.parametrize("codec", WIDE)
+def test_a_wide_opening_does_not_unmask_later_single_byte_text(ws, codec):
+    """Fix round 1, I3. Rule: detecting a wide encoding never loses the masking the UTF-8 path gives (redact.py,
+    ``Redactor.bytes_``). Input class: stored text whose opening is wide-encoded and whose later text is single-byte,
+    holding one of the run's environment secrets; the stored bytes hold that secret in no encoding."""
+    secret = "s3cret-value-for-the-run-0123456789"
+    redactor = redact.load_redactor(ws, {"SERVICE_API_TOKEN": secret})
+    data = "<?xml version='1.0'?><log>".encode(codec) + ("\nlater line token=%s end\n" % secret).encode("ascii")
+    out, n = redactor.bytes_(data)
+    assert n >= 1
+    for form in ("utf-8",) + WIDE:
+        assert secret.encode(form) not in out, form
+    assert out.startswith("<?xml version='1.0'?><log>".encode(codec))     # the wide opening is kept as it was
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 13): a report's own counts
+
+CORPUS = Path(__file__).resolve().parents[1] / "corpus"
+COUNT = 48213   # what the reports below count; it is in no other field unless a case puts it there
+
+
+def k6_document(count=COUNT, **over):
+    """A k6 summary whose run passed ``count`` checks; ``over`` adds or replaces top-level fields."""
+    check = {"name": "status is 200", "passes": count, "fails": 0}
+    return dict({"metrics": {"checks": {"type": "rate", "values": {"rate": 1, "passes": count, "fails": 0}},
+                             "http_reqs": {"type": "counter", "values": {"count": count, "rate": 30.5}}},
+                 "root_group": {"checks": [check], "groups": [{"groups": [], "checks": [check]}]}}, **over)
+
+
+def ctrf_document(count=COUNT, **over):
+    return {"results": dict({"summary": {"tests": count, "passed": count, "failed": 0}, "tests": []}, **over)}
+
+
+def stored(redactor, fmt, doc, **layout):
+    return execution.redacted_report(redactor, fmt, json.dumps(doc, **layout).encode("utf-8"))
+
+
+@pytest.mark.parametrize("separators", [None, (",", ":")], ids=["spaced", "compact"])
+@pytest.mark.parametrize("kind", list(KIND_CASES))
+@pytest.mark.parametrize("fmt, build", [("k6", k6_document), ("ctrf", ctrf_document)], ids=["k6", "ctrf"])
+def test_every_kind_is_still_redacted_beside_a_kept_count(redactor, fmt, build, kind, separators):
+    """Both ways: the count is kept, and every secret the corpus of kinds holds is masked as it is in a report without one."""
+    text, secret = KIND_CASES[kind]
+    places = {"setup_data": {"note": text, "list": [text], text: 1}}
+    data, count = stored(redactor, fmt, build(**places), separators=separators)
+    without, fewer = stored(redactor, fmt, build(count=5, **places), separators=separators)
+    assert count == fewer and count >= 3 and secret not in data.decode("utf-8") and json.dumps(secret)[1:-1] not in data.decode("utf-8")
+    assert json.loads(data, parse_int=lambda digits: 5 if int(digits) == COUNT else int(digits)) == json.loads(without)
+
+
+ELSEWHERE = {   # a value the rule masks today that only resembles a count: another place, another type, another name
+    "a_secret_key_beside_the_count": ({"setup_data": {"password": 739145}}, "739145"),
+    "the_same_name_in_user_data": ({"setup_data": {"passes": 739145}}, "739145"),
+    "the_same_name_in_the_options": ({"options": {"passed": 739145, "passes": 739145}}, "739145"),
+    "a_value_equal_to_the_count": ({"setup_data": {"password": COUNT}}, str(COUNT)),
+    "a_text_equal_to_the_count": ({"setup_data": {"password": str(COUNT)}}, str(COUNT)),
+    "a_text_in_a_check": ({"root_group": {"checks": [{"name": "n", "passes": "739145"}], "groups": []}}, "739145"),
+    "a_text_in_a_rate": ({"metrics": {"checks": {"type": "rate", "values": {"passes": "739145"}}}}, "739145"),
+    "a_text_in_a_summary": ({"summary": {"passed": "739145"}}, "739145"),
+    "a_list_in_a_summary": ({"summary": {"passed": [739145]}}, "739145"),
+    "another_type_of_metric": ({"metrics": {"m": {"type": "trend", "values": {"passes": 739145}}}}, "739145"),
+    "a_longer_name": ({"metrics": {"m": {"type": "rate", "values": {"passes_pin": 739145}}}}, "739145"),
+}
+
+
+@pytest.mark.parametrize("separators", [None, (",", ":")], ids=["spaced", "compact"])
+@pytest.mark.parametrize("fmt, build", [("k6", k6_document), ("ctrf", ctrf_document)], ids=["k6", "ctrf"])
+@pytest.mark.parametrize("case", list(ELSEWHERE))
+def test_a_value_that_only_resembles_a_count_is_still_redacted(redactor, fmt, build, case, separators):
+    over, secret = ELSEWHERE[case]
+    data, count = stored(redactor, fmt, build(**over), separators=separators)
+    assert count >= 1 and secret not in data.decode("utf-8")
+
+
+@pytest.mark.parametrize("fmt, build", [("k6", k6_document), ("ctrf", ctrf_document)], ids=["k6", "ctrf"])
+def test_an_environment_value_equal_to_a_count_is_still_redacted(fmt, build):
+    """The run's own secret wins over the count: a report whose count is that value is masked as before."""
+    secret = "7391" + "4582"
+    redactor = redact.Redactor(b"k" * 32, redact.load_patterns(), {"QA_X_TOKEN": secret})
+    data, count = stored(redactor, fmt, build(count=int(secret)))
+    assert count >= 1 and secret not in data.decode("utf-8")
+
+
+@pytest.mark.parametrize("separators", [None, (",", ":")], ids=["spaced", "compact"])
+@pytest.mark.parametrize("fmt, build", [("k6", k6_document), ("ctrf", ctrf_document)], ids=["k6", "ctrf"])
+@pytest.mark.parametrize("value, kept", [(0, True), (COUNT, True), (10 ** 15 - 1, True), (10 ** 15, False), (10 ** 29, False), (-COUNT, False)],
+                         ids=["zero", "count", "15_digits", "16_digits", "30_digits", "negative"])
+def test_only_a_number_that_can_be_a_count_is_kept(redactor, fmt, build, value, kept, separators):
+    """R54: a count is not negative and has at most 15 digits, as ``ingest.count`` reads one. Any other integer at the same
+    place is stored as the shared rule alone stores it."""
+    data = json.dumps(build(count=value), separators=separators).encode("utf-8")
+    ruled = redactor.json_document(data)
+    out = execution.redacted_report(redactor, fmt, data)
+    assert out == ((data, 0) if kept else ruled)
+    assert kept or (ruled[1] >= 1 and str(value) not in out[0].decode("utf-8"))
+
+
+REFUSED = {   # a document that holds a count where the format writes one, and that the format's reader refuses
+    "ctrf_without_tests": ("ctrf", {"results": {"summary": {"tests": COUNT, "passed": COUNT}}}),
+    "ctrf_with_a_test_that_is_no_object": ("ctrf", ctrf_document(tests=["one"])),
+    "k6_without_metrics": ("k6", {"root_group": k6_document()["root_group"]}),
+    "k6_with_a_metric_of_no_known_type": ("k6", k6_document(metrics=dict(k6_document()["metrics"], other={"type": "x", "values": {}}))),
+    "k6_with_an_unreadable_threshold": ("k6", k6_document(metrics={"checks": {
+        "type": "rate", "values": {"passes": COUNT}, "thresholds": {"rate>0.9": {"ok": "yes"}}}})),
+}
+
+
+@pytest.mark.parametrize("separators", [None, (",", ":")], ids=["spaced", "compact"])
+@pytest.mark.parametrize("case", list(REFUSED))
+def test_a_document_its_reader_refuses_keeps_no_count(redactor, case, separators):
+    """R54: such a file is no report of that format, so nothing in it is that format's count, and its stored copy is the shared
+    rule's."""
+    fmt, doc = REFUSED[case]
+    data = json.dumps(doc, separators=separators).encode("utf-8")
+    with pytest.raises(ingest.ReportInvalid):
+        ingest.parse_bytes(fmt, data)
+    out, count = execution.redacted_report(redactor, fmt, data)
+    assert (out, count) == redactor.json_document(data) and count >= 1 and str(COUNT) not in out.decode("utf-8")
+
+
+def test_a_count_is_kept_beside_a_number_that_is_none(redactor):
+    doc = k6_document(metrics={"checks": {"type": "rate", "values": {"passes": 10 ** 15, "fails": 0}}})
+    out, count = stored(redactor, "k6", doc)
+    read = json.loads(out)
+    assert count == 1 and read["root_group"] == doc["root_group"] and str(10 ** 15) not in out.decode("utf-8")
+
+
+_PEAK = """
+import json, resource, sys, tracemalloc
+if sys.platform != "darwin":  # macOS refuses an address-space limit below what the process has mapped; the peak below still judges
+    resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+sys.path.insert(0, sys.argv[1])
+from qa import execution, redact
+text = {"plain": "x" * 2, "quotes": '"' * 2, "backslashes": chr(92) * 2, "lines": "x" + chr(10)}[sys.argv[2]] * (1 << 19)
+doc = {"results": {"tests": [{"name": "n", "status": "passed", "message": text}], "summary": {"tests": 48213, "passed": 48213}}}
+data = json.dumps(doc).encode("utf-8")
+redactor = redact.Redactor(b"k" * 32, redact.load_patterns(), {})
+del doc, text
+tracemalloc.start()
+kept = execution.redacted_report(redactor, "ctrf", data) == (data, 0)
+print(json.dumps([kept, len(data), tracemalloc.get_traced_memory()[1]]))
+"""
+
+
+@pytest.mark.parametrize("text", ["plain", "quotes", "backslashes", "lines"])
+def test_a_long_string_beside_a_count_costs_memory_in_proportion(text):
+    """Input class: a report with a count and one long string, plain or made of escapes. What the project writes there must not
+    decide how much memory the kernel takes. In a process of its own, with a memory limit except on macOS; the string has 1 MiB characters."""
+    done = subprocess.run([sys.executable, "-I", "-c", _PEAK, str(Path(redact.__file__).resolve().parents[1]), text],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-600:]
+    kept, size, peak = json.loads(done.stdout)
+    assert kept and peak < 24 * size, (size, peak)
+
+
+def test_a_count_is_kept_only_in_the_format_that_defines_it(redactor):
+    """Another format's report, and text that is not one JSON document, are redacted by the shared rule as before."""
+    for fmt in sorted(ingest.FORMAT_KINDS):
+        assert (stored(redactor, fmt, k6_document())[1] == 0) is (fmt == "k6"), fmt
+        assert (stored(redactor, fmt, ctrf_document())[1] == 0) is (fmt == "ctrf"), fmt
+    cut = json.dumps(k6_document()).encode("utf-8")[:-1]
+    out, count = execution.redacted_report(redactor, "k6", cut)
+    assert (out, count) == redactor.bytes_(cut) and count == 3
+    assert redactor.text("passes: %d" % COUNT)[1] == 1   # a stream, or any other text
+
+
+@pytest.mark.parametrize("path", sorted(p for p in CORPUS.rglob("*") if p.suffix in (".json", ".sarif", ".xml", ".info")
+                                        and p.parent.name in ingest.FORMAT_KINDS), ids=lambda p: p.name)
+def test_a_real_report_is_stored_as_the_shared_rule_stores_it(redactor, path):
+    """The corpus of real reports: none states a count long enough to matter, so keeping counts changes none of them."""
+    data = path.read_bytes()
+    shared = redactor.json_document(data) if path.suffix in (".json", ".sarif") else None
+    assert execution.redacted_report(redactor, path.parent.name, data) == (shared or redactor.bytes_(data))

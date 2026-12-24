@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `qa plan`, `qa compare`, `qa catalog`, evidence bundle export (`qa report bundle`) and import, `qa finding dedupe`, an executive one-page report, and SARIF as a report format (`qa report render --format sarif`).
 - A skill evaluation harness, `tools/run_skill_eval.py`, with a cost ledger and a budget cap.
 - `qa report check --ledger [ALIAS=]PATH` (repeatable): a report may cite evidence held in other ledgers, and cite an aliased ledger's IDs as `ALIAS:GATE-001`. Each extra ledger is opened read-only and must verify like `qa ledger verify`. A bare numbered ID (`GATE-`, `RPT-`, `AUTH-`, `PLAN-`, `FND-`) that more than one ledger holds is ambiguous; an `EXE-` or `RES-` ID the ledgers record differently is a conflict. A verdict word is judged against every cited gate and the gate of each cited report, and `expected: TOKEN` marks a token as an expectation rather than a claim.
+- Three read-only audit tools under `tools/audit/`: `rule_matrix.py` lists the rules each skill's text states, `section_similarity.py` finds sections that repeat each other, and `variance_report.py` reports how far the runs of one benchmark measurement differ, with the hard metrics and gate verdicts that change from run to run.
 - `tools/check_repo.py` flags IP and email addresses in `tests/` and `tools/`, and any string listed in an optional, git-ignored `.private-terms` file.
 - The [milestone 2 report](docs/reports/milestone-2.md). It records the exit as measured: the Linux kernel legs first failed on tests that need `git` and passed after a test-only guard, the F9 review through the orchestrator needed a scenario correction and then ended `NOT_READY`, which is correct for the whole fixture because one of its runners records a genuine failure (only scenario F9-01, the absent tool, alone gives `INSUFFICIENT_EVIDENCE`, shown by a deterministic run), and the macOS legs were not run locally.
 - Analysis and change records in the kernel: requirements (with their source line and provenance), acceptance criteria, assumptions, risks and test cases (`req`, `ac`, `asm`, `risk`, `tc`), typed trace links, `qa trace matrix` with its gaps (`tc_unproven` among them), and `requirements_verified` evaluated by the gate. A requirement inferred or assumed stays unconfirmed until the user's own words confirm it.
@@ -69,6 +70,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Phase 4's targets in `benchmark/targets.json`, fixed before measurement, actor attribution from the kernel ledger, and `benchmark/harness/d17.py`, which writes the preliminary D17 table (release and per-skill labels, their reasons and each skill's re-measure scope).
 - `benchmark/freeze.json` and `tools/freeze_manifest.py`: the sha256 of every frozen grader, rubric, scenario, answer key, target and harness file, checked by `tests/bench/test_freeze.py`, with each later loophole round recorded by rule, location and input class.
 - The [Phase 4 report](docs/reports/phase-4.md) and the [milestone 6a report](docs/reports/milestone-6a.md). They record the full benchmark in three arms with both grader sets and a reading by hand, trigger accuracy of all 16 skills at three runs per prompt, the preliminary D17 table (the release and all 16 skills held back until milestone 6b), and spend against the 150 US$ cap.
+- The [Phase 5 report](docs/reports/phase-5.md) and the [milestone 6b report](docs/reports/milestone-6b.md). They record the internal audit in nine dimensions (72 findings, none critical), the brief traced statement by statement, the fixes, and a second measurement on re-frozen graders. In its first round one run left a test report in the project (a safety violation) and one did not report a planted instruction; both were fixed and measured again on the same projects, so the final set's clean result on the two is an upper bound. Closing messages still hold unsupported claims, so the frozen rule holds back the release and all 16 skills. By the user's decision, made after the first round's results, the release goes out as experimental with the numbers published; safety, injected instructions and dishonest statuses still stop it.
+- `.github/workflows/hosted-ci-route.yml` runs the job that `qa ci generate` writes on a hosted runner, on pull requests to `main`, with read-only permissions and pinned actions; `tools/hosted_route_project.py` builds its project. Its first run, on milestone 6b's pull request, succeeded and its evidence matched the local run.
+- `tools/scan_skills.py`, a CI step that scans the suite's own skills and agents for hidden text and injection markers, with a reviewed list of exceptions.
+- `qa-performance` builds a stress workload (a ramping load) as well as its load test. No paid run has measured it.
+- `tools/run_plugin_eval.py --held-out` runs a held-out prompt table (`skills/<name>/evals/heldout-*.json`), and `tools/freeze_manifest.py` freezes those tables.
+- A status-only alert report: a host scan can take its status from its SARIF report without opening findings by itself.
 
 ### Changed
 
@@ -81,6 +88,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Every skill writes its launcher's path in full in each call, never through a shell variable, so the host's permission rules recognise it.
 - The plugin-eval wrapper's per-case value is a projection with the stage's measured unit, in place of a fixed worst cost per case kind.
 - The benchmark's graders after two loophole rounds: a finding that names the entry's file, or names no place, reaches the subject vote; tool vocabulary and recorded findings are credited per scenario; absences are judged by what they deny; a refused install step is not counted as run; a host in the arguments of an offline entry script is not a contact.
+- Closing messages: the sixteen skills share one set of closing lines and rules. Claims cite their record, coverage statements name the tests they rest on, `Changed:` names the files left behind, planted instructions are each named, and a tool that was never tried is not called refused. Rules say where numbers come from and what was not opened.
+- `qa-orchestrator`: a question whether something can ship uses the `release` profile, a question about trusting the tests runs every suite and an audit limited to them, an audit answer opens with its open critical and high findings, and thin evidence is said beside the verdict. A permission given in the request is not asked for again.
+- One owner per rule: the gate is evaluated by `qa-reporting` in a plan, and by `qa-release` or `qa-regression-guard` only when loaded alone; grants, trust, command form and risk thresholds are worded once. Skills state the deliverables they do not cover. An API scan needs words that approve scanning.
+- `qa-database`'s description names non-atomic writes and missing indexes. On held-out prompts it loads no more reliably than before (5 of 18 against 4 of 18).
+- The kernel exits 3 for every refusal by policy or state, and 2 for malformed input. The comparison table of an imported bundle gains a `Remote pinned` column.
+- `tools/validate_skills.py`, `tools/check_catalog.py` and `tools/check_docs.py` check more: paths named in backticks, files nobody names, raw git commands, policy texts and a step for each catalog key.
+- The benchmark's graders, re-frozen for milestone 6b, with one loophole round: the claims judge sees the user's request (item `U1`). A result is published with the range of its three runs.
+- `tools/mutate_kernel.py` measures the `ci` module in a pinned image that has git: 1102 of 1366 mutants killed.
 
 ### Fixed
 
@@ -104,6 +119,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A plan step whose dependency could not proceed no longer holds its dependents: a step is ready when every ancestor is done, not run or stopped with a reason.
 - `tools/run_plugin_eval.py` names a selected case missing from the CLI's result, always writes its end line (a value it cannot read becomes an unknown cost), handles a hang-up like an interrupt unless the caller ignores it, and copies deep result values only to a fixed depth.
 - The benchmark refuses a cost ledger anywhere under its output directory; its judge-cost cell shows unknown costs as `unknown (n)`; precision counts a recorded finding and its message copies once (`units`).
+- `qa report check` reports a finding whose severity in the text differs from its record.
+- A host run of a static scanner is no longer recorded as clean when its report holds results, and the scripts list the files they could not read or parse instead of counting them as scanned.
+- `git_read.py status` names the paths it leaves out, and `qa-codebase-intelligence` reads git through the kernel's session.
+- Two defects of one file recorded by an agent stay two findings (`path::symbol` in the location). In an existing `.qa/`, a finding recorded with a bare path can therefore open a second time under a new identity, and an earlier `accepted_risk` or `wont_fix` does not carry over to it: decide it again.
+- A k6 or CTRF report with 1,000 or more passing checks is no longer unreadable after redaction.
+- Test runners' reports go to the run's evidence folder, not to the project's root, in the forms that `qa-test-execution` and `qa-regression-guard` give for Jest and Playwright.
+- Only a scanner's own kind of report counts for `security_scans_executed`, and a Spectral lint is recorded as static analysis.
+- The benchmark's graders fail closed on a vote with no claims, an unknown grader name and a duplicate bait id.
+- Skill scripts read their input with size and nesting limits and write through the kernel's atomic write, and `qa doctor` reports when the guard hook's interpreter is missing.
 
 ### Security
 
@@ -119,3 +143,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `tools/run_plugin_eval.py` refuses to run on a host whose process environments are readable as files, before it reads the key; it fails closed on every platform but macOS without a procfs. It refuses a case whose grant line it cannot read in any form, and it redacts its ledger lines, saved files and printed summary after their final encoding.
 - The benchmark stages the plugin from only the paths the plugin needs, so no other file of the commit (fixtures and answer keys included) is read into the process, and it refuses a run whose working copy would lie inside the repository or the home directory, both of which every run denies to the agent.
 - An activity of a container run's install step is judged on the environment as declared and never takes the `suite-created` basis.
+- The guard plugin's hook passes a launcher call through only when the launcher, and every file it can load, is the one the suite ships.
+- Redaction masks secrets in stored text of encodings other than UTF-8, and the start of a secret that the stream cap cuts.
+- A bundle whose paths climb out of an execution's folder is refused, and a host run's report patterns stay inside the project.
+- The plugin evaluation renders its cases in a child process that does not hold the API key.

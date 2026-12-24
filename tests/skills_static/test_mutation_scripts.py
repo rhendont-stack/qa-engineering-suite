@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -88,7 +89,7 @@ def pit_printed():
 
 
 def convert_mutmut(tmp_path):
-    out = tmp_path / "mutmut.json"
+    out = tmp_path / ".qa" / "work" / "mutmut.json"
     code, body, err = run("mutmut_to_report.py", "--root", MUTMUT, "--mutants", MUTMUT / "captured" / "mutants", "--out", out,
                           cwd=tmp_path)
     assert code == 0, (body, err)
@@ -96,9 +97,11 @@ def convert_mutmut(tmp_path):
 
 
 def convert_pit(tmp_path):
-    out = tmp_path / "pit.json"
+    out = tmp_path / ".qa" / "work" / "pit.json"
+    if not (tmp_path / "src").exists():
+        shutil.copytree(str(PIT / "src"), str(tmp_path / "src"))
     code, body, err = run("pit_to_report.py", "--xml", PIT / "captured" / "mutations.xml", "--source-root", "src/main/java",
-                          "--out", out, cwd=PIT)
+                          "--out", out, cwd=tmp_path)
     assert code == 0, (body, err)
     return json.loads(out.read_text(encoding="utf-8")), body, out
 
@@ -146,9 +149,9 @@ def test_mutmut_mutants_are_placed_on_the_line_mutmut_shows(tmp_path):
 
 def test_mutmut_converter_refuses_a_directory_without_mutation_data(tmp_path):
     (tmp_path / "mutants").mkdir()
-    code, body, _err = run("mutmut_to_report.py", "--root", tmp_path, "--out", tmp_path / "x.json", cwd=tmp_path)
+    code, body, _err = run("mutmut_to_report.py", "--root", tmp_path, "--out", tmp_path / ".qa/work/x.json", cwd=tmp_path)
     assert code == 2 and body["ok"] is False and body["error"]["code"] == "no_mutation_data"
-    assert not (tmp_path / "x.json").exists()
+    assert not (tmp_path / ".qa/work/x.json").exists()
 
 
 # ----------------------------------------------------------------------------------------------- PIT
@@ -191,9 +194,9 @@ def test_pit_statuses_map_to_the_schema(tmp_path):
 ])
 def test_pit_converter_refuses_hostile_or_foreign_input(tmp_path, body, code):
     (tmp_path / "m.xml").write_bytes(body)
-    rc, out, _err = run("pit_to_report.py", "--xml", tmp_path / "m.xml", "--out", tmp_path / "x.json", cwd=tmp_path)
+    rc, out, _err = run("pit_to_report.py", "--xml", tmp_path / "m.xml", "--out", tmp_path / ".qa/work/x.json", cwd=tmp_path)
     assert rc == 2 and out["ok"] is False and out["error"]["code"] == code
-    assert not (tmp_path / "x.json").exists()
+    assert not (tmp_path / ".qa/work/x.json").exists()
 
 
 # ----------------------------------------------------------------------------------------------- both
@@ -244,8 +247,8 @@ def test_converted_report_validates_and_scores_like_the_tool(tmp_path):
                 printed["killed"] + printed["timeout"] + printed["survived"] + printed["no_tests"])
             assert score == pytest.approx(tool)
     # the committed corpus files are exactly what the converters write from the capture
-    assert (CORPUS / "mutation" / "mutmut-3.8.1-shipping.json").read_bytes() == (tmp_path / "mutmut.json").read_bytes()
-    assert (CORPUS / "mutation" / "pit-1.30.2-shipping.json").read_bytes() == (tmp_path / "pit.json").read_bytes()
+    assert (CORPUS / "mutation" / "mutmut-3.8.1-shipping.json").read_bytes() == (tmp_path / ".qa/work/mutmut.json").read_bytes()
+    assert (CORPUS / "mutation" / "pit-1.30.2-shipping.json").read_bytes() == (tmp_path / ".qa/work/pit.json").read_bytes()
 
 
 def test_converters_are_deterministic(tmp_path):
@@ -253,6 +256,89 @@ def test_converters_are_deterministic(tmp_path):
     data = first.read_bytes()
     convert_mutmut(tmp_path)
     assert first.read_bytes() == data and data.endswith(b"\n")
+
+
+# ----------------------------------------------------------------------------------------------- what the converters read and write
+
+def pit_mutation(source_file="A.java", mutated_class="shop.A"):
+    return ("<mutation status='KILLED'><sourceFile>%s</sourceFile><mutatedClass>%s</mutatedClass><lineNumber>1</lineNumber>"
+            "<mutator>M</mutator></mutation>" % (source_file, mutated_class))
+
+
+def pit_run(root, xml, *more, out=".qa/work/r.json", cwd=None):
+    (root / "m.xml").write_text("<mutations>%s</mutations>" % xml, encoding="utf-8")
+    return run("pit_to_report.py", "--xml", root / "m.xml", "--out", out, *more, cwd=cwd or root)
+
+
+def test_mutation_converters_write_atomically_inside_the_workspace_and_keep_sources_inside_their_root(tmp_path):
+    """FND-041: the report goes under ``.qa/work/`` or ``.qa/evidence/`` through the kernel's atomic write, and a source the
+    tool's output names is read only inside its root: a name that leaves it refuses the report, and a file that a link takes
+    out of it is recorded as not read."""
+    root = tmp_path / "p"
+    (root / "src" / "shop").mkdir(parents=True)
+    (root / "src" / "shop" / "A.java").write_text("class A {}\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "O.java").write_text("class Outside {}\n", encoding="utf-8")
+
+    # the output: only under .qa/work/ or .qa/evidence/ of the workspace, through no link, replacing the file as a whole
+    for bad in ("r.json", ".qa/r.json", ".qa/work", ".qa/config.json", ".qa/work/../r.json", str(outside / "r.json")):
+        code, body, err = pit_run(root, pit_mutation(), "--source-root", "src", out=bad)
+        assert (code, body["error"]["code"]) == (2, "invalid_out") and "Traceback" not in err, (bad, body)
+    assert not (outside / "r.json").exists() and not (root / "r.json").exists()
+    (root / ".qa" / "work").mkdir(parents=True, exist_ok=True)
+    os.symlink(str(outside), str(root / ".qa" / "work" / "linked"))
+    os.symlink(str(outside / "O.java"), str(root / ".qa" / "work" / "link.json"))
+    for bad in (".qa/work/linked/r.json", ".qa/work/link.json"):
+        code, body, _ = pit_run(root, pit_mutation(), "--source-root", "src", out=bad)
+        assert (code, body["error"]["code"]) == (2, "invalid_out"), (bad, body)
+    assert sorted(p.name for p in outside.iterdir()) == ["O.java"] and (outside / "O.java").read_text() == "class Outside {}\n"
+    code, body, _ = pit_run(root, pit_mutation(), "--source-root", "src")
+    report = root / ".qa" / "work" / "r.json"
+    assert code == 0 and "sources_not_read" not in body and json.loads(report.read_text())["files"]["src/shop/A.java"]["source"] == "class A {}\n"
+    first = report.stat().st_ino
+    assert pit_run(root, pit_mutation(), "--source-root", "src")[0] == 0
+    assert report.stat().st_ino != first and [p.name for p in report.parent.glob(".*")] == []   # replaced by a rename, no temporary left
+
+    # from a suite worktree the workspace is the one that holds it, as in a kernel run
+    (root / ".qa" / "config.json").write_text("{}", encoding="utf-8")
+    worktree = root / ".qa" / "work" / "wt-1"
+    worktree.mkdir()
+    evidence = root / ".qa" / "evidence" / "EXE-X"
+    evidence.mkdir(parents=True)
+    code, body, _ = pit_run(root, pit_mutation(), out=str(evidence / "r.json"), cwd=worktree)
+    assert code == 0 and (evidence / "r.json").is_file(), body
+
+    # PIT: a source name that leaves the root, by its file or by its class
+    for xml in (pit_mutation("../../O.java"), pit_mutation(str(outside / "O.java")), pit_mutation("A.java", "/shop.A"),
+                pit_mutation("A.java", "..shop.A"), pit_mutation("..\\O.java"), pit_mutation("sub/A.java")):
+        for more in (("--source-root", "src"), ()):
+            code, body, err = pit_run(root, xml, *more, out=".qa/work/bad.json")
+            assert (code, body["error"]["code"]) == (2, "source_outside_root") and "Traceback" not in err, (xml, body)
+    os.symlink(str(outside / "O.java"), str(root / "src" / "shop" / "O.java"))
+    (root / "src" / "shop" / "Big.java").write_bytes(b"/" * ((2 << 20) + 1))
+    code, body, _ = pit_run(root, pit_mutation("O.java", "shop.O") + pit_mutation("Big.java", "shop.Big"), "--source-root", "src")
+    assert code == 0 and body["sources_not_read"] == [{"file": "src/shop/Big.java", "why": "over 2 MiB"},
+                                                      {"file": "src/shop/O.java", "why": "a link leads out of the source root"}]
+    assert "Outside" not in report.read_text(encoding="utf-8")
+    (root / "big.xml").write_bytes(b" " * ((50 << 20) + 1))
+    code, body, _ = run("pit_to_report.py", "--xml", root / "big.xml", "--out", ".qa/work/bad.json", cwd=root)
+    assert (code, body["error"]["code"]) == (2, "no_mutation_data") and "50 MiB" in body["error"]["message"]
+
+    # mutmut: the original and the mutated copy, each inside its own directory
+    for linked in ("shipping", "mutants/shipping"):
+        case = tmp_path / linked.replace("/", "-")
+        shutil.copytree(str(MUTMUT / "shipping"), str(case / "shipping"))
+        shutil.copytree(str(MUTMUT / "captured" / "mutants"), str(case / "mutants"))
+        moved = case / linked / "cost.py"
+        kept = outside / (linked.replace("/", "-") + ".py")
+        shutil.move(str(moved), str(kept))
+        os.symlink(str(kept), str(moved))
+        code, body, _ = run("mutmut_to_report.py", "--root", ".", "--out", ".qa/work/m.json", cwd=case)
+        assert (code, body["error"]["code"], body["error"]["file"]) == (2, "source_outside_root", "shipping/cost.py"), body
+        assert not (case / ".qa" / "work" / "m.json").exists()
+    code, body, _ = run("mutmut_to_report.py", "--root", MUTMUT, "--mutants", MUTMUT / "captured" / "mutants", "--out", "m.json", cwd=root)
+    assert (code, body["error"]["code"]) == (2, "invalid_out")
 
 
 # ----------------------------------------------------------------------------------------------- the smell scan
@@ -442,3 +528,19 @@ def test_smell_scan_skips_what_is_not_the_projects_and_is_deterministic(tmp_path
     assert code == 0 and second == first
     code, only, _err = run("test_smells.py", "tests/test_ok.py", cwd=tmp_path)
     assert code == 0 and only["files_scanned"] == 1
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+def test_files_a_scan_cannot_parse_or_read_are_listed_and_not_counted(tmp_path):
+    """FND-039: a test file the smell scan cannot parse or read is named, with why, and is not counted as scanned: a file that
+    was never read cannot be reported as free of smells."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_ok.py").write_text("def test_a():\n    assert 1 + 1 == 2\n")
+    (tests / "test_broken.py").write_text("def test_b(:\n    assert True\n")
+    os.symlink(str(tmp_path / "gone.py"), str(tests / "test_gone.py"))   # listed by the walk, unreadable
+    code, body, _ = run("test_smells.py", "tests", cwd=tmp_path)
+    assert code == 0 and body["files_scanned"] == 1 and body["tests"] == 1
+    assert body["not_scanned"] == [{"path": "tests/test_broken.py", "why": "not parsed (SyntaxError)"},
+                                   {"path": "tests/test_gone.py", "why": "not read (FileNotFoundError)"}]

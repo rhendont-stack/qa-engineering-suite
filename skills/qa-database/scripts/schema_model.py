@@ -9,7 +9,8 @@ The up files (``*.up.sql``, else every ``*.sql``) are read oldest first, in the 
 table constraints ``PRIMARY KEY``, ``UNIQUE`` and ``FOREIGN KEY``), ``ALTER TABLE`` (``ADD``/``DROP``/``RENAME`` a column,
 ``RENAME TO``, ``ADD`` a ``UNIQUE`` or ``FOREIGN KEY`` constraint), ``CREATE [UNIQUE] INDEX``, ``DROP TABLE``, ``DROP INDEX``,
 and ``INSERT``, ``UPDATE`` and ``DELETE`` (noted, not modelled). Every other statement is listed as ``unreadable`` with its
-``path:line``: read it yourself, never guess.
+``path:line``: read it yourself, never guess. So is a migration or a ``--code`` file that was not read (over 2 MiB, a link, or
+not a regular file): its ``why`` says so, and it is not counted in ``files``.
 
 Leads, each with ``rule``, ``location`` (``path:line``), ``detail`` and ``approximate: true``; a lead is not a result:
 
@@ -32,11 +33,23 @@ import argparse
 import json
 import os
 import re
-import secrets
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+HERE = os.path.dirname(os.path.realpath(__file__))
+KERNEL = os.path.join(HERE, "_kernel")
+if not os.path.isdir(KERNEL):  # run from the source tree, before the kernel is vendored
+    KERNEL = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "shared", "kernel")
+if not sys.path or sys.path[0] != KERNEL:
+    sys.path.insert(0, KERNEL)  # first: this directory holds qa.py, the launcher, which would shadow the kernel package
+if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
+    del sys.modules["qa"]  # the launcher module, not the package
+
+from qa import workspace  # noqa: E402
+
+MAX_BYTES = 2 << 20  # one migration or source file: the limit of qa-api-testing's contract and route reader
 IDENTITY_NAMES = re.compile(r"^(?:email|e_mail|email_address|username|user_name|login|handle|slug|sku|code|external_id|phone|phone_number)$", re.I)
 NAME = r'(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][\w$]*)'
 QUALIFIED = r"%s(?:\s*\.\s*%s)?" % (NAME, NAME)
@@ -68,17 +81,16 @@ def work_path(text: str, root: Path) -> Path:
     return path
 
 
-def write_new(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.parent / (".%s.%s.tmp" % (path.name, secrets.token_hex(8)))
-    fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+def read_text(path: Path) -> Tuple[Optional[str], str]:
+    """``(text, "")`` with ``\\n`` line endings, or ``(None, why)`` for a file that is not read; bytes that are not UTF-8 are replaced."""
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(str(temp), str(path))
-    finally:
-        if temp.exists() and not temp.is_symlink():
-            temp.unlink()
+        return workspace.read_limited(path, MAX_BYTES).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n"), ""
+    except workspace.FileTooLarge:
+        return None, "not read: over 2 MiB"
+    except workspace.FileRefused:
+        return None, "not read: not a regular file"
+    except OSError as exc:
+        return None, "not read: %s" % ("a link" if path.is_symlink() else type(exc).__name__)
 
 
 def rel(path: Path, root: Path) -> str:
@@ -302,9 +314,13 @@ class Model:
         return False
 
 
-def read(model: Model, path: Path, root: Path) -> None:
-    text = path.read_text(encoding="utf-8")
+def read(model: Model, path: Path, root: Path) -> bool:
+    """Add the file's statements to the model; False, with the file listed as unreadable, when it is not read."""
     shown = rel(path, root)
+    text, why = read_text(path)
+    if text is None:
+        model.unreadable.append({"location": shown + ":1", "text": "", "why": why})
+        return False
     for line, stmt in statements(text):
         first_word = stmt.split(None, 1)[0].upper() if stmt.split() else ""
         lines = stmt.split("\n")
@@ -328,6 +344,7 @@ def read(model: Model, path: Path, root: Path) -> None:
             done = True
         if not done:
             model.unreadable.append({"location": where, "text": stmt[:120]})
+    return True
 
 
 # --------------------------------------------------------------------------- leads
@@ -372,7 +389,10 @@ def leads(model: Model, steps: List[Path], has_downs: bool, code: List[Path], ro
             if not down.exists():
                 lead("missing-down-step", "%s:1" % rel(path, root), "%s has no down step: a rollback cannot undo it" % path.name, file=rel(path, root))
     for path in code:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text, why = read_text(path)
+        if text is None:
+            model.unreadable.append({"location": rel(path, root) + ":1", "text": "", "why": why})
+            continue
         for match in re.finditer(r"INSERT\s+(?:OR\s+\w+\s+)?INTO\s+(%s)\s*\(([^)]*)\)" % NAME, text, re.I):
             table = model.tables.get(bare(match.group(1)))
             if table is None:
@@ -387,15 +407,16 @@ def leads(model: Model, steps: List[Path], has_downs: bool, code: List[Path], ro
 
 
 def code_files(paths: List[str], root: Path) -> List[Path]:
+    """The Python files ``paths`` name or hold. A link is among them, named or found, and ``read_text`` then lists it as not read."""
     found = []
     for text in paths:
         path = Path(os.path.abspath(os.path.join(str(root), text)))
         if path.is_symlink():
-            continue
-        if path.is_file() and path.suffix == ".py":
+            found.append(path)
+        elif path.is_file() and path.suffix == ".py":
             found.append(path)
         elif path.is_dir():
-            found += sorted(p for p in path.rglob("*.py") if not p.is_symlink() and "__pycache__" not in p.parts and ".qa" not in p.parts)
+            found += sorted(p for p in path.rglob("*.py") if "__pycache__" not in p.parts and ".qa" not in p.parts)
     return found
 
 
@@ -414,17 +435,20 @@ def main(argv: List[str]) -> int:
     except Refused as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, sort_keys=True))
         return 2
-    ups = sorted(p for p in directory.glob("*.up.sql") if p.is_file() and not p.is_symlink())
+    ups = sorted(directory.glob("*.up.sql"))
     has_downs = bool(ups)
-    steps = ups or sorted(p for p in directory.glob("*.sql") if p.is_file() and not p.is_symlink())
     model = Model()
-    for path in steps:
-        read(model, path, root)
+    steps = [path for path in ups or sorted(directory.glob("*.sql")) if read(model, path, root)]
     found = leads(model, steps if has_downs else [], has_downs, code_files(args.code, root), root)
     document = {"migrations": rel(directory, root), "files": [rel(p, root) for p in steps],
                 "tables": {n: {k: v for k, v in t.items() if k != "order"} for n, t in sorted(model.tables.items())},
                 "indexes": model.indexes, "data_statements": model.data_statements, "leads": found, "unreadable": model.unreadable}
-    write_new(out, (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        workspace.write_atomic(work_path(args.out, root), (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    except (Refused, OSError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc) if isinstance(exc, Refused) else type(exc).__name__}, sort_keys=True))
+        return 2
     print(json.dumps({"ok": True, "model": rel(out, root), "files": len(steps), "tables": len(model.tables), "leads": found,
                       "unreadable": model.unreadable}, sort_keys=True))
     return 0

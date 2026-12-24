@@ -2478,3 +2478,41 @@ def test_every_ledger_line_carries_the_stage(world):
     assert "stage" not in [json.loads(line) for line in world.ledger.read_text().splitlines()][-1]
     r = run(world, "--stage", "bad stage")
     assert r.returncode == 2 and len(world.ledger.read_text().splitlines()) == 4
+
+
+# -- the session start state (6b, Task 7 fix round 1, 6a-G9) ------------------------------------------------------------------
+
+def test_start_state_records_recent_commits_status_and_date(tmp_path):
+    """6a-G9. Rule: of what the agent is told at its start, only the copy's head was recorded. Location: ``start_state``. Input
+    class: a claim about the recent commits, the git status or the date the session started with. They are recorded before the
+    agent starts: the last ``START_COMMITS`` commit titles (newest first, by short id), ``git status --short`` and the date."""
+    module = _harness_module()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.invalid", GIT_CEILING_DIRECTORIES=str(tmp_path))
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+    for number in range(1, module.START_COMMITS + 6):
+        (repo / "notes.txt").write_text("%d\n" % number)
+        subprocess.run(["git", "-C", str(repo), "add", "notes.txt"], check=True, env=env)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "step %d" % number], check=True, env=env)
+    (repo / "notes.txt").write_text("changed\n")
+    (repo / "new.txt").write_text("new\n")
+    state = module.start_state(repo)
+    titles = state["recent_commits"]
+    assert len(titles) == module.START_COMMITS == 20
+    assert titles[0].split(" ", 1)[1] == "step 25" and titles[-1].split(" ", 1)[1] == "step 6"
+    assert all(re.match(r"\A[0-9a-f]{7,} ", title) for title in titles)
+    assert state["status_short"] == [" M notes.txt", "?? new.txt"]
+    assert re.match(r"\A\d{4}-\d{2}-\d{2}\Z", state["date"])
+    assert module.start_state(tmp_path / "missing") == {"recent_commits": None, "status_short": None, "date": state["date"]}
+
+
+def test_the_start_state_is_saved_in_the_file_state(world):
+    """6a-G9: the start state, taken before the agent starts, is saved in ``file-state/meta.json`` (``start_state``), whatever
+    the agent then changes. The copy starts as one clean commit."""
+    r = run(world, env={"FAKE_EDITS": {"app.py": "changed\n"}})
+    assert r.returncode == 0, r.stdout + r.stderr
+    start = _meta(world)["start_state"]
+    assert len(start["recent_commits"]) == 1 and start["status_short"] == []
+    assert re.match(r"\A\d{4}-\d{2}-\d{2}\Z", start["date"])

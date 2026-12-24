@@ -1,7 +1,9 @@
 """Consistency checks for the Phase 1 and Phase 2 proposal documents and the brief.
 
 Usage: python3 -I tools/check_docs.py <phase-1.md> <phase-2.md> <brief.md>
-Prints problems and a count; exit code 1 if any were found, 2 on a usage error.
+Prints problems and a count; exit code 1 if any were found, 2 on a usage error. An ID that follows a plan's label ("6a R18",
+"6a's F2") is that plan's, not the document's own ID of the same name, and so is each further ID of the same reference ("6a R18, R19
+and F2"): it is listed as not checked and is not a problem.
 """
 from __future__ import annotations
 
@@ -16,6 +18,8 @@ EXTERNAL_LINK = re.compile(r"\[[^\]]*\]\(https?://[^)\s]*\)")
 BRIEF_ID = r"BR-\d+(?:\.[A-Za-z0-9]+)+"
 BRIEF_DEFINITION = re.compile(r"^- \*\*(%s)\*\*" % BRIEF_ID, re.M)
 CITED_ID = re.compile(r"(%s)(?:\([a-z]\))?" % BRIEF_ID)
+PLAN_ID = r"[DRATF]\d{1,2}\b"
+PLAN_REFERENCE = re.compile(r"\b(\d{1,2}[a-z](?:'s|\u2019s)? )%s(?:(?:, (?:and |or )?| and | or | to | & |[/,\u2013-])%s)*" % (PLAN_ID, PLAN_ID))
 
 
 def without_external_links(line):
@@ -113,6 +117,7 @@ def check_ids(name, text):
             continue
         if in_code:
             continue
+        references = list(PLAN_REFERENCE.finditer(line))
         for m in re.finditer(r"\b([DRATF])(\d{1,2})\b", line):
             ident = m.group(0)
             prefix = m.group(1)
@@ -120,6 +125,10 @@ def check_ids(name, text):
             if prefix == "A" and re.search(r"API\d|A\d:", ctx):
                 continue
             if prefix == "F" and "FND" in ctx:
+                continue
+            label = next((r.group(1) for r in references if r.start() < m.start() < r.end()), None)
+            if label:
+                print(f"{name}:{ln}: {label}{ident} names another plan's ID, not checked")
                 continue
             if ident not in defined[prefix]:
                 problems.append(f"{name}:{ln}: {ident} referenced but not defined")

@@ -39,7 +39,9 @@ from .workspace import Workspace, read_limited, write_atomic
 FORMAT = "qa-bundle/1"
 MANIFEST = "manifest.json"
 MAX_BYTES = 1 << 29  # of content, packed or unpacked
-_LAYOUT = re.compile(r"ledger/S-[0-9A-HJKMNP-TV-Z]{26}\.jsonl|evidence/EXE-[0-9A-HJKMNP-TV-Z]{26}/.+|reports/RPT-[0-9]{3,}/[^/]+")
+_PART = r"(?!\.\.?(?:/|$))[^/]+"  # a plain path part: not empty, not . or ..
+_LAYOUT = re.compile(r"ledger/S-[0-9A-HJKMNP-TV-Z]{26}\.jsonl|evidence/EXE-[0-9A-HJKMNP-TV-Z]{26}(?:/%s)+|reports/RPT-[0-9]{3,}/%s"
+                     % (_PART, _PART))
 _SHA = re.compile(r"sha256:[0-9a-f]{64}")
 _ATTACHMENT = re.compile(r"evidence/EXE-[0-9A-HJKMNP-TV-Z]{26}/attachments/A[0-9]{3}\.png")  # stored unredacted (deviation 112)
 _PROBLEMS_SHOWN = 5

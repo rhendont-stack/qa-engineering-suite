@@ -17,19 +17,19 @@ Every kernel call is written out in full, from the project root:
 |---|---|
 | `init`, `config show` | The workspace: the declared environments and the grants. A container run needs no trust: never change `project.trust` |
 | `run --container IMAGE@DIGEST [--input .qa/work/mobile/FILE] --category security --timeout N [--report sarif:{evidence}/FILE] [--shell] -- COMMAND` | One run in a container. The project is copied to `/work` (`.qa/` stays out); an `--input` file is at `/work/.qa-input/mobile/<name>`; `{evidence}` is `/qa-evidence` inside. Only the files a declared `--report` names are kept. Exit codes: 0 passed, 1 failed, 3 blocked, 4 inconclusive, 5 not_run |
-| `script run mobile_static.py -- ARGS` | One run of the skill's own static check on this machine, recorded as `static-analysis`: the kernel checks the script's bytes against the suite's pinned hash, refuses a path outside the project or an output outside `.qa/work/`, and runs it with no shell. What it printed is `stdout.log` in the reply's `evidence` directory |
+| `script run mobile_static.py [--status-only --report sarif:PATH] -- ARGS` | One run of the skill's own static check on this machine, recorded as `static-analysis`: the kernel checks the script's bytes against the suite's pinned hash, refuses a path outside the project or an output outside `.qa/work/`, and runs it with no shell. What it printed is `stdout.log` in the reply's `evidence` directory. With `--status-only --report sarif:PATH` (the scan's own `--out`), the SARIF decides the status: a run with results is `failed`, and the kernel records none of them as a finding. Your `finding add` records are the findings, and the container leg's results are sightings of them. |
 | `finding add --json .qa/work/mobile/<name>.json`, `finding update FND --json FILE`, `finding state FND duplicate --reason R --duplicate-of KEEP` | One finding, a change to one, one record of a problem marked as a duplicate of another (`references/triage.md`) |
 | `ingest bundle FILE` | Imports an evidence bundle that `qa report bundle` made on another machine, with that machine's executions and results. Only for a file the user names |
 | `ingest junit FILE --from EXE`, `ingest sarif FILE --from EXE` | Attaches a report file to a recorded execution here (for a device check, its blocked run), recorded as attested: what the file says, not a run here. Only for a file the user names. The kernel's other formats (`ctrf`, `lcov`, `cobertura`, `jacoco`, `mutation`, `k6`, `axe`, `lighthouse`) do not carry a device check |
 | `state show [executions\|findings\|authorizations]`, `ledger verify` | What was recorded |
 
 There is no grant to record in this skill. `authorize` is never called: not for `device-control`, which a device or emulator
-run needs and this machine has no use for, not for `install-dependencies`, not for `network-download`.
+run needs and this skill never makes, not for `install-dependencies`, not for `network-download`.
 
 The skill's scripts read files and write only under `.qa/work/mobile/`. `mobile_static.py` runs through `script run`,
 and `dynamic_checks.py` directly, from the project root:
 
-- `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-mobile script run mobile_static.py -- --root . --out .qa/work/mobile/mobile-static.sarif`
+- `python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-mobile script run mobile_static.py --status-only --report sarif:.qa/work/mobile/mobile-static.sarif -- --root . --out .qa/work/mobile/mobile-static.sarif`
   reads the Android manifests, network security configurations and `build.gradle` SDK levels, and the iOS `Info.plist` and
   entitlements files, and lists every setting its seven rules name, with `path:line` and its MASVS, MASTG, MASWE and CWE
   references (`references/masvs-mapping.md`). `--format json` writes its own JSON instead of SARIF. `-- --copy-to-work`
@@ -101,7 +101,7 @@ container image that holds one, not with a grant recorded for the occasion.
 |---|---|---|
 | `blocked`, `not_authorized`, naming `device-control` | The device route: no grant, by design | "The device checks did not run: they need a device or emulator and a device-control grant (EXE-…)". No result, no estimate |
 | `blocked`, `dependency_unavailable`, limitation `container_engine_unavailable` | No container engine answered | "The static leg did not run in a container: no container engine on this machine (EXE-…)". The host check's results stand as `suspected` findings |
-| `blocked`, `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
+| `blocked`, `dependency_unavailable`, limitation `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
 | `blocked`, `policy_denied` | The guard refused the command | Read the reason; never rewrite the command to slip past it |
 | `failed` | The static leg ran and listed results | Its results are sightings of your findings, with the EXE |
 | `passed` | The static leg ran and listed nothing | "The static leg ran (EXE-…) and listed nothing for its seven rules"; never "secure" |

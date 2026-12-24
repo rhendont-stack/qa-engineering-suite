@@ -13,6 +13,9 @@ no linter ran: that is what `suspected` is for. Category `pipeline`, whose ancho
 | `confirmed` | Only when a recorded run of the pipeline itself, attached with `qa ingest`, shows the behaviour, with its EXE or bundle id in `evidence`. A linter's result is a reading of the file, not the behaviour: still `suspected` |
 | `false_positive` | A file shows the result does not apply (the step that looks unpinned uses a local action); the finding names the file and line that show why. Never because someone says it is fine |
 
+`probable` and `not_reproducible` are not used here: each records what a run of this skill saw or failed to see, and this skill never
+runs the pipeline. An attached run either shows the behaviour (`confirmed`) or leaves the finding `suspected`.
+
 ## The finding template
 
 ```json
@@ -27,7 +30,7 @@ no linter ran: that is what `suspected` is for. Category `pipeline`, whose ancho
   "reproduction_steps": ["Open .github/workflows/release.yml at line 36: env REGISTRY_TOKEN from secrets", "Read line 42: echo of $REGISTRY_TOKEN in the run script"],
   "impact": "Anyone who can read the job's logs can read the token, and GitHub's masking does not cover a transformed value.",
   "probable_cause": ".github/workflows/release.yml:42 echoes a variable set from a secret",
-  "recommendation": "Stop printing the token; pass it to the program that needs it through env. The change to the workflow needs a human review before it is merged; nothing was changed here.",
+  "recommendation": "Stop printing the token; pass it to the program that needs it through env. The change to the workflow needs a human review before it is merged.",
   "refs": {"rule": "secret-echoed", "location": ".github/workflows/release.yml", "cwe": ["CWE-532"]}
 }
 ```
@@ -37,8 +40,13 @@ no linter ran: that is what `suspected` is for. Category `pipeline`, whose ancho
   dangerous) cites both in the description, the result's line in the title.
 - `refs.rule` is the check's rule id, or `static-review` for a problem you read that no rule lists. `refs.location` and
   `component.path` are the file. `refs.cwe` is the rule's CWE list, copied from the result (none for a rule without one).
-  Leave out `key_attributes`: a leg's result for the same rule in the same file is then a new sighting of this finding,
-  not a second one.
+  For a rule of a check, leave out `key_attributes`: a leg's result for the same rule in the same file is then a new sighting
+  of this finding, not a second one.
+- A `static-review` finding carries `"key_attributes": {"defect": "<defect>"}`, a few words that name what is wrong
+  (`no concurrency group`): without it, the kernel takes the second problem you read in a file for the first one.
+- `created: false` from `finding add` means that the kernel matched a finding already on record and kept that record's text,
+  not yours. Read it: the same problem is updated by its ID (`finding update`); a different one has a `defect` of its own
+  and is added again.
 - Two results of one rule in one file (two actions referenced by tag) are one finding: list each with its line in the
   description.
 - `criticality` is `critical` for a workflow or job that deploys or publishes, `normal` otherwise.

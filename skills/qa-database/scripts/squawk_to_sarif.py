@@ -4,8 +4,8 @@ Usage: python3 squawk_to_sarif.py --input .qa/evidence/EXE-.../stdout.log --out 
 
 Run from the project root. ``--input`` is squawk's ``--reporter json`` output: a JSON list of violations, each with ``file``,
 ``line`` and ``column`` (0-based), ``line_end``, ``column_end``, ``level``, ``message``, ``help`` and ``rule_name``. It must be
-a regular file inside the project, never a symlink. ``--out`` must lie under ``.qa/work/``; it is written to a new temporary
-file and moved into place, never through a link. ``--strip`` is the prefix removed from each path (the container's mount point,
+a regular file of at most 8 MiB inside the project, never a symlink. ``--out`` must lie under ``.qa/work/``; it is written
+through the vendored kernel's atomic write, never through a link. ``--strip`` is the prefix removed from each path (the container's mount point,
 ``/work/`` by default), so the locations read ``postgres/migrations/0004_x.up.sql``.
 
 Lines and columns become 1-based. ``Error`` maps to ``error``, ``Warning`` to ``warning``, anything else to ``note``. Stdout is
@@ -17,12 +17,24 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import secrets
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path
 from typing import Any, Dict, List
 
+HERE = os.path.dirname(os.path.realpath(__file__))
+KERNEL = os.path.join(HERE, "_kernel")
+if not os.path.isdir(KERNEL):  # run from the source tree, before the kernel is vendored
+    KERNEL = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "shared", "kernel")
+if not sys.path or sys.path[0] != KERNEL:
+    sys.path.insert(0, KERNEL)  # first: this directory holds qa.py, the launcher, which would shadow the kernel package
+if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
+    del sys.modules["qa"]  # the launcher module, not the package
+
+from qa import workspace  # noqa: E402
+
 SQUAWK_VERSION = "2.72.0"
+MAX_BYTES = 8 << 20  # as actionlint_to_sarif.py reads of its tool's report
 LEVELS = {"error": "error", "warning": "warning"}
 
 
@@ -43,30 +55,19 @@ def inside(text: str, root: Path, below: Path) -> Path:
 
 
 def read_input(path: Path) -> List[Dict[str, Any]]:
-    fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    with os.fdopen(fd, "rb") as handle:
-        text = handle.read().decode("utf-8", errors="replace")
-    text = text.strip()
+    try:
+        text = workspace.read_limited(path, MAX_BYTES).decode("utf-8", errors="replace").strip()
+    except workspace.FileTooLarge:
+        raise Refused("the input is over 8 MiB") from None
     try:
         data = json.loads(text) if text else []
     except ValueError:
         raise Refused("the input is not JSON: run squawk with --reporter json")
+    except RecursionError:
+        raise Refused("the input is nested too deeply to read") from None
     if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
         raise Refused("the input is not squawk's list of violations")
     return data
-
-
-def write_new(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.parent / (".%s.%s.tmp" % (path.name, secrets.token_hex(8)))
-    fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(str(temp), str(path))
-    finally:
-        if temp.exists() and not temp.is_symlink():
-            temp.unlink()
 
 
 def number(value: Any, default: int = 0) -> int:
@@ -114,10 +115,12 @@ def main(argv: List[str]) -> int:
         if not source.is_file():
             raise Refused("no file at %s" % args.input)
         sarif = convert(read_input(source), args.strip)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        inside(args.out, root, root / ".qa" / "work")  # the directories now exist: look again before writing
+        workspace.write_atomic(out, (json.dumps(sarif, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     except (Refused, OSError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, sort_keys=True))
         return 2
-    write_new(out, (json.dumps(sarif, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     run = sarif["runs"][0]
     print(json.dumps({"ok": True, "out": out.relative_to(root).as_posix(), "results": len(run["results"]),
                       "rules": [r["id"] for r in run["tool"]["driver"]["rules"]]}, sort_keys=True))

@@ -1161,3 +1161,17 @@ def test_every_pair_of_a_batch_has_one_outcome(trusted, actor, py):
     assert sorted(seen) == [("FND-001", "FND-002"), ("FND-001", "FND-002"), ("FND-001", "FND-003"), ("FND-002", "FND-003")]
     assert len(seen) == len(pairs)
     assert [(l["keep"], l["duplicate"]) for l in result["linked"]] == [("FND-001", "FND-002"), ("FND-001", "FND-003")]
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+def test_location_symbol_form_is_documented_and_used_by_the_skills(ws, actor):
+    """6a-L102: ``refs.location`` is a repo-relative path, or ``path::symbol`` for a finding an agent records in code; the
+    module, the fingerprint and the event schema say so, and the kernel keeps two symbols of one file apart."""
+    assert "path::symbol" in findings.__doc__ and "path::symbol" in findings.fingerprint.__doc__
+    doc = json.loads((REPO / "shared" / "schemas" / "events" / "finding.opened.schema.json").read_text(encoding="utf-8"))
+    assert "path::symbol" in doc["$defs"]["refs"]["properties"]["location"]["description"]
+    one, created = findings.add(ws, actor, base(refs={"rule": "r", "location": "app/orders/views.py::OrderView.get"}))
+    two, created_too = findings.add(ws, actor, base(refs={"rule": "r", "location": "app/orders/views.py::OrderView.post"}))
+    assert created and created_too and len(state.load(ws)["findings"]) == 2
+    assert _has(_problems(ws, refs={"rule": "r", "location": "app/orders/views.py::get:12"}), "refs.location")

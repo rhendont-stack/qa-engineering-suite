@@ -135,8 +135,8 @@ def _no_link_on_the_way(root: Path, parts: Sequence[str]) -> None:
 
 
 def write_new(text: str, data: bytes, root: Optional[Path] = None) -> str:
-    """Write ``data`` to ``text``: a new file directly in ``/qa-evidence/`` (a container run), or under ``.qa/work/mobile/``
-    through no link (a fresh temporary file by exclusive create, then a rename onto the name)."""
+    """Write ``data`` to ``text``: a new file directly in ``/qa-evidence/`` (a container run), or under the skill's
+    ``WORK_DIR`` through no link (a fresh temporary file by exclusive create, then a rename onto the name)."""
     root = (root or Path.cwd()).resolve()
     if os.path.isabs(text):
         pure = PurePosixPath(text)
@@ -150,7 +150,7 @@ def write_new(text: str, data: bytes, root: Optional[Path] = None) -> str:
             handle.write(data)
         return text
     parts = PurePosixPath(text).parts
-    if parts[:3] != (".qa", "work", "mobile") or len(parts) < 4 or any(p in ("..", ".") for p in parts):
+    if parts[:3] != PurePosixPath(WORK_DIR).parts or len(parts) < 4 or any(p in ("..", ".") for p in parts):
         raise Refused("--out must name a file under %s/ or %s/" % (WORK_DIR, EVIDENCE_DIR))
     _no_link_on_the_way(root, parts[:-1])
     folder = root.joinpath(*parts[:-1])

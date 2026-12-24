@@ -21,91 +21,118 @@
   "responsibilities": [
     {
       "key": "coordinate-qa-review",
-      "owner": "qa-orchestrator"
+      "owner": "qa-orchestrator",
+      "step": "Dispatch in order"
     },
     {
       "key": "map-the-codebase",
-      "owner": "qa-codebase-intelligence"
+      "owner": "qa-codebase-intelligence",
+      "step": "Write"
     },
     {
       "key": "run-project-test-suites",
-      "owner": "qa-test-execution"
+      "owner": "qa-test-execution",
+      "step": "Run"
     },
     {
       "key": "evaluate-evidence-and-report",
-      "owner": "qa-reporting"
+      "owner": "qa-reporting",
+      "step": "Render"
     },
     {
       "key": "derive-requirements-and-acceptance-criteria",
-      "owner": "qa-requirements"
+      "owner": "qa-requirements",
+      "step": "Write the acceptance criteria"
     },
     {
       "key": "design-risk-based-test-strategy",
-      "owner": "qa-test-strategy"
+      "owner": "qa-test-strategy",
+      "step": "Identify and rate the risks"
     },
     {
       "key": "implement-recorded-test-cases",
-      "owner": "qa-test-generation"
+      "owner": "qa-test-generation",
+      "step": "Write the tests"
     },
     {
       "key": "guard-changes-against-regressions",
-      "owner": "qa-regression-guard"
+      "owner": "qa-regression-guard",
+      "step": "Compare"
     },
     {
       "key": "measure-test-effectiveness",
-      "owner": "qa-mutation"
+      "owner": "qa-mutation",
+      "step": "Mutation run"
     },
     {
       "key": "verify-api-conformance",
-      "owner": "qa-api-testing"
+      "owner": "qa-api-testing",
+      "step": "Your checks"
     },
     {
       "key": "check-documented-api-authorization",
-      "owner": "qa-api-testing"
+      "owner": "qa-api-testing",
+      "step": "Your checks"
     },
     {
       "key": "audit-database-integrity",
-      "owner": "qa-database"
+      "owner": "qa-database",
+      "step": "Static review"
     },
     {
       "key": "analyse-query-plans",
-      "owner": "qa-database"
+      "owner": "qa-database",
+      "step": "Tools and query plans"
     },
     {
       "key": "find-security-weaknesses",
-      "owner": "qa-security"
+      "owner": "qa-security",
+      "step": "Triage"
     },
     {
       "key": "adversarial-authorization-testing",
-      "owner": "qa-security"
+      "owner": "qa-security",
+      "step": "Read the project and its authorization"
     },
     {
       "key": "measure-performance-under-load",
-      "owner": "qa-performance"
+      "owner": "qa-performance",
+      "step": "Run the `k6` leg of `references/tools.md`"
     },
     {
       "key": "validate-web-ui",
-      "owner": "qa-frontend"
+      "owner": "qa-frontend",
+      "step": "Browser legs"
     },
     {
       "key": "check-web-accessibility",
-      "owner": "qa-frontend"
+      "owner": "qa-frontend",
+      "step": "WCAG table"
     },
     {
       "key": "validate-mobile-app",
-      "owner": "qa-mobile"
+      "owner": "qa-mobile",
+      "step": "Static check"
     },
     {
       "key": "validate-release-pipeline",
-      "owner": "qa-release"
+      "owner": "qa-release",
+      "step": "Workflow scan"
     },
     {
       "key": "define-release-criteria",
-      "owner": "qa-release"
+      "owner": "qa-release",
+      "step": "Gate"
     },
     {
       "key": "generate-ci-reexecution",
-      "owner": "qa-release"
+      "owner": "qa-release",
+      "step": "A CI job request"
+    },
+    {
+      "key": "gate-evaluation",
+      "owner": "qa-reporting",
+      "step": "Evaluate the gate"
     }
   ]
 }

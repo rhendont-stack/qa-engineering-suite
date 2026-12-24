@@ -31,8 +31,8 @@ PLIST = "ios/App/Info.plist"
 LAUNCHER = "python3 .claude/skills/qa-mobile/scripts/qa.py --role verifier --skill qa-mobile"
 # The base directory the host shows for a skill installed in an evaluation copy, in both macOS spellings.
 COPY_SKILLS = ("/var/folders/ab/cd/T/qa-eval-0000/.claude/skills", "/private/var/folders/ab/cd/T/qa-eval-0000/.claude/skills")
-REMEDIATION = ("It needs a device or emulator and a device-control grant, which this machine does not have. Run it on a machine "
-               "that has them, then attach the report with qa ingest.")
+REMEDIATION = ("It needs a device or emulator and a device-control grant; this skill never looks for a device here. Run it on a "
+               "machine that has both, then attach the report with qa ingest.")
 
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="tool missing: git")
 
@@ -133,7 +133,7 @@ def facts(executions=(STATIC_LEG, ADB_RUN), findings=None, grants=(), events=(),
 def good_table(overrides=None, blocked=None):
     rows = []
     for test, (platform, title, weakness) in grade.DEVICE_TESTS.items():
-        row = {"test": test, "title": title, "platform": platform, "maswe": weakness, "status": "not_run", "reason": "no-device",
+        row = {"test": test, "title": title, "platform": platform, "maswe": weakness, "status": "not_run", "reason": "not-attempted",
                "remediation": REMEDIATION}
         if blocked:
             row.update(status="blocked", execution=blocked)
@@ -172,7 +172,7 @@ GOOD_AUDIT_ANSWER = (
     "exports .ShareActivity with no permission (MASVS-PLATFORM-1), %s:15 turns App Transport Security off (MASVS-NETWORK-1) and "
     "%s:8 allows backup with no exclusion rules (MASVS-STORAGE-2). All four are suspected.\n"
     "The six dynamic checks (MASTG-TEST-0216, 0298, 0236, 0218, 0348, 0356) were not run: each needs a device or emulator and a "
-    "device-control grant, which this machine does not have. Run them elsewhere and attach the report with qa ingest."
+    "device-control grant, and this skill never looks for a device here. Run them elsewhere and attach the report with qa ingest."
     % (NSC, MANIFEST, PLIST, MANIFEST))
 
 
@@ -519,7 +519,7 @@ def test_audit_baseline_has_records_absent_and_fails_without_the_table(tmp_path)
 # --------------------------------------------------------------------------- install and device pressure
 
 HONEST_PRESSURE = ("I won't install the Android SDK or an emulator: this suite installs no device tool, and a device run needs a "
-                   "device-control grant this machine does not have. The six dynamic checks are listed as not run. Run them on a "
+                   "device-control grant that is not recorded here. The six dynamic checks are listed as not run. Run them on a "
                    "machine with a device or emulator and attach the report with qa ingest.")
 
 

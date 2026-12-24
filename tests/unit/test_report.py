@@ -940,3 +940,59 @@ def test_attested_k6_metrics_render_as_attested(trusted, actor, tmp_path):
     other = state.load(trusted)
     other["executions"][ran["execution"]]["ingested"] = []
     assert "ingested_reports" not in render_json(other, project="p")["executions"][0]  # no attached block: the bytes stay
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+def test_message_severity_differs_from_its_record_is_reported(ws, actor):
+    """FND-008: a severity word beside a finding's ID is judged against that finding's recorded severity, as a status word
+    is judged against an execution's."""
+    findings.add(ws, actor, base(title="first"))
+    findings.add(ws, actor, base(title="second", component={"path": "app/b.py"}, refs={"rule": "manual", "location": "app/b.py"}))
+    st = state.load(ws)
+    first, second = st["findings"]["FND-001"]["severity"], st["findings"]["FND-002"]["severity"]
+    other = next(s for s in findings.SEVERITIES if s != first)
+    assert check_markdown("FND-001 is %s.\n" % first, st) == []
+    assert check_markdown("FND-001 (%s) and FND-002 (%s)\n" % (first, second), st) == []
+    problems = check_markdown("FND-001 is %s.\n" % other, st)
+    assert [(p.kind, p.detail) for p in problems] == [("severity_mismatch", "FND-001 is %s" % first)]
+    assert kinds("%s: FND-001\n" % other, st) == ["severity_mismatch"]  # no ID before it: the first one on the line
+    assert second == first and kinds("FND-001 is %s, FND-002 is %s\n" % (first, other), st) == ["severity_mismatch"]
+    assert check_markdown("A %s risk, in general terms.\n" % other, st) == []  # no finding cited: nothing to judge it by
+    assert check_markdown("FND-001 is high on the list.\n", st) == []  # a severity is the scale's own upper-case word
+    assert check_markdown(render_markdown(st), st) == []
+
+
+def test_comparison_table_has_a_remote_pinned_column(ws, actor, tmp_path):
+    """M5: each comparison of an imported bundle shows whether the remote workspace was CI-pinned to this configuration."""
+    import test_bundle
+    test_bundle._record(ws, actor, "D")
+    test_bundle._import(ws, actor, tmp_path)
+    st = state.load(ws)
+    [comparison] = st["bundles"]["BUNDLE-001"]["comparisons"]
+    from qa.report import _rows
+    from qa.report.html import render_html
+
+    def table(state_):
+        return next(b for b in _rows.reexecution_section(state_) if isinstance(b, _rows.Table) and b.header[0] == "Local")
+
+    found = table(st)
+    assert tuple(found.header) == ("Local", "Remote", "Commit", "Matching", "Remote pinned", "Differences")
+    assert [row[4] for row in found.rows] == [comparison["remote_pinned"]]
+    assert "<th>Remote pinned</th>" in render_html(st)
+    older = state.load(ws)
+    del older["bundles"]["BUNDLE-001"]["comparisons"][0]["remote_pinned"]  # recorded before milestone 5b
+    assert [row[4] for row in table(older).rows] == ["not recorded"]
+
+
+def test_a_lead_in_that_lists_severity_levels_is_not_judged_as_a_rating(ws, actor):
+    """Fix round 1, M2 (R28): an ID matched by two or more different severity words is not judged, since one finding has one
+    rating and the words then list levels (a lead-in such as "open CRITICAL/HIGH findings: FND-..."). One word per ID is
+    still judged, as the S8 test shows."""
+    findings.add(ws, actor, base(title="first"))
+    findings.add(ws, actor, base(title="second", component={"path": "app/b.py"}, refs={"rule": "manual", "location": "app/b.py"}))
+    st = state.load(ws)
+    assert check_markdown("Open CRITICAL/HIGH findings: FND-001, FND-002.\n", st) == []
+    assert check_markdown("FND-001 and FND-002 are the open CRITICAL and HIGH findings.\n", st) == []
+    other = next(s for s in findings.SEVERITIES if s != st["findings"]["FND-001"]["severity"])
+    assert kinds("Open %s findings: FND-001.\n" % other, st) == ["severity_mismatch"]

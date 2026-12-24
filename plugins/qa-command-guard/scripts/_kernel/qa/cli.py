@@ -7,13 +7,20 @@ Exit codes (deviation 20):
 
     0   success; run passed; gate READY
     1   run failed; gate NOT_READY; ledger verify or report check found problems
-    2   usage or input error (every QaError)
-    3   run blocked; gate INSUFFICIENT_EVIDENCE; guard check deny or require_grant; script run refused; plan create
-        refused for a pre-production target that is not clean
-    4   run inconclusive
+    2   usage or input error: a QaError for malformed or unknown input
+    3   refused: run blocked; gate INSUFFICIENT_EVIDENCE; guard check deny or require_grant; and every QaError whose
+        cause is a policy or the workspace's state that forbids the action (``REFUSED_CODES``: a CI-pinned
+        workspace, a release target that is not clean, a script run refusal, a missing approval, drift, ...)
+    4   run inconclusive (the run happened and decided nothing)
     5   run not_run
     6   gate READY_WITH_CONDITIONS
-    70  internal error
+    70  internal error: a crash, written redacted to a crash log
+
+``run`` and ``script run`` take ``--report FORMAT:PATH`` (repeatable) and ``--status-only``. A declared alert report
+(``sarif``, ``axe``) decides the run's status, and its alerts open provisional findings. With ``--status-only`` it still
+decides the status (results give ``failed``, exit 1), but no alert is recorded as a finding: the findings an agent
+recorded from the same scan stay the records, and the run notes ``alerts_not_ingested``. ``--status-only`` with no alert
+report is malformed input (``status_only_without_alerts``, exit 2).
 """
 from __future__ import annotations
 
@@ -50,6 +57,21 @@ WRITE_COMMANDS = (
 _RUN_EXIT = {"passed": 0, "failed": 1, "blocked": 3, "inconclusive": 4, "not_run": 5}
 _GATE_EXIT = {"READY": 0, "NOT_READY": 1, "INSUFFICIENT_EVIDENCE": 3, "READY_WITH_CONDITIONS": 6}
 _GUARD_REFUSED = 3
+# A QaError whose cause is a policy or the workspace's state that forbids the action exits 3, as a refused run does
+# (milestone 6b, M8). Every other QaError is malformed or unknown input and exits 2.
+REFUSED_CODES = frozenset({
+    # policy: the configuration, a grant, the guard's rules or the suite's own rules forbid it
+    "ci_config_pinned", "ci_no_grants", "ci_no_verdict", "ci_unsupported", "ci_time_budget_exceeded",
+    "container_engine_unapproved", "container_in_worktree", "independence_too_low", "git_config_refused",
+    "approval_required", "justification_required", "protected_path", "write_not_authorized", "authority_refused",
+    "input_refused", "report_outside_evidence", "report_outside_project", "red_check_refused", "revalidation_refused",
+    "reclassify_refused", "not_a_duplicate", "status_not_settable", "set_by_fix_and_revalidation",
+    plan.NOT_CLEAN, *scripts.REFUSALS, "use_gate_policy_accept", "undeclared_target", "invalid_cwd",
+    # state: what the workspace or the project holds now forbids it
+    "config_drift", "schema_too_new", "ci_workspace_not_fresh", "ci_launcher_untracked", "ci_config_untracked",
+    "ci_root_not_top", "ci_workflow_exists", "ci_patch_exists", "output_exists", "worktree_exists", "attachment_modified",
+    "already_accepted", "already_revoked", "invalid_transition", "already_tracked", "worktree_not_ours",
+})
 _INPUT_ERROR = 2
 _INTERNAL_ERROR = 70
 _REPORT_FORMATS = ("md", "json", "sarif", "executive", "html")
@@ -199,6 +221,8 @@ def _add_execution_commands(groups: Dict[str, Any]) -> None:
     run = _taking_command(_command(groups, "run", "run one command under the guard and record the evidence"))
     run.add_argument("--report", action="append", metavar="FORMAT:PATH", default=[],
                      help="a report the command writes; {evidence} is its evidence directory")
+    run.add_argument("--status-only", action="store_true",
+                     help="the alert report decides the status, and none of its alerts is recorded as a finding")
     run.add_argument("--timeout", type=seconds, metavar="S", help="seconds (default: defaults.timeout_seconds)")
     run.add_argument("--attempt-of", metavar="EXE", help="the execution this one repeats")
     run.add_argument("--environment", default=execution.RunRequest.environment, metavar="E")
@@ -239,6 +263,8 @@ def _add_script_commands(groups: Dict[str, Any]) -> None:
     run.add_argument("name", metavar="NAME", help="the script's file name, as static-scripts.json lists it for --skill")
     run.add_argument("--report", action="append", metavar="FORMAT:PATH", default=[],
                      help="a report the script writes; {evidence} is its evidence directory")
+    run.add_argument("--status-only", action="store_true",
+                     help="the alert report decides the status, and none of its alerts is recorded as a finding")
     run.add_argument("--scope", choices=("targeted", "full"), default=execution.RunRequest.scope)
     run.add_argument("--timeout", type=seconds, metavar="S", help="seconds (default: defaults.timeout_seconds)")
 
@@ -811,7 +837,7 @@ def cmd_run(args: argparse.Namespace, ctx: Context) -> int:
         timeout_s=args.timeout, attempt_of=args.attempt_of, activity=args.activity, environment=args.environment,
         scope=args.scope, allow_empty=args.allow_empty, category=args.category, container=args.container, install=args.install,
         service=args.service, service_run=args.service_run, service_user=args.service_user, inputs=tuple(args.inputs),
-        attach=args.attach)
+        attach=args.attach, status_only=args.status_only)
     result = execution.execute(ctx.ws, ctx.actor, request)
     ctx.reply(**result)
     return _RUN_EXIT[result["status"]]
@@ -844,7 +870,7 @@ def cmd_script_run(args: argparse.Namespace, ctx: Context) -> int:
         found = scripts.resolve(ctx.ws, args.skill, args.name, args.words)
         request = execution.RunRequest(
             command=list(found.argv), reports=reports, timeout_s=args.timeout, activity=scripts.ACTIVITY, scope=args.scope,
-            suite_script=found)
+            category=found.category, suite_script=found, status_only=args.status_only)
         result = execution.execute(ctx.ws, ctx.actor, request)
     except QaError as exc:
         if exc.code not in scripts.REFUSALS:
@@ -1024,7 +1050,7 @@ def _run(argv: List[str], ctx: Context) -> Tuple[int, dict]:
     except _HelpRequested as shown:
         return 0, {"ok": True, "command": "help", "help": shown.text}
     except QaError as exc:
-        return _INPUT_ERROR, {"ok": False, "error": exc.to_json()}
+        return (_GUARD_REFUSED if exc.code in REFUSED_CODES else _INPUT_ERROR), {"ok": False, "error": exc.to_json()}
     except UnicodeEncodeError:  # an argument or a JSON escape holding a surrogate reached the ledger
         return _INPUT_ERROR, {"ok": False, "error": QaError("not_encodable", "text UTF-8 cannot encode cannot be recorded").to_json()}
     return code, ctx.body(code)

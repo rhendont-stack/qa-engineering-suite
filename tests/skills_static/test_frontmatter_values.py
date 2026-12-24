@@ -20,6 +20,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 
 from helpers import REPO
 from qa import catalog
@@ -52,7 +53,7 @@ BEFORE = {
         "legs, the release gate's verdict, and a CI re-execution job as a patch. Load it first for any pipeline review, "
         "release readiness, deploy, tag or push request, or CI job.",
     ("skills/qa-release/SKILL.md", 5, "compatibility"):
-        "Requires python3 3.9+. Reads workflow, CI, Dockerfile and documentation files; actionlint and zizmor run only "
+        "Requires python3 3.9+ and git. Reads workflow, CI, Dockerfile and documentation files; actionlint and zizmor run only "
         "through the kernel, in containers pinned by digest, offline. Deploys, tags, pushes and publishes nothing, runs no "
         "gh, and never writes under .github/: the CI job is a patch under .qa/work/patches/ that a person reviews and "
         "applies. Writes only under .qa/work/release/.",
@@ -128,7 +129,8 @@ print(json.dumps(found))
 def test_every_vendored_kernel_reads_each_value_as_written_before():
     assert len(KERNEL_COPIES) == 17   # 16 skills and the guard plugin
     files = [[str(REPO / path), key] for path, _line, key in BEFORE]
-    done = subprocess.run([sys.executable, "-I", "-c", _READ_COPIES, json.dumps([str(c) for c in KERNEL_COPIES]), json.dumps(files)],
+    done = subprocess.run([sys.executable, "-I", "-B", "-c", _READ_COPIES,   # -B: it imports every shipped kernel (R30)
+                           json.dumps([str(c) for c in KERNEL_COPIES]), json.dumps(files)],
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     found = json.loads(done.stdout)
@@ -204,11 +206,13 @@ def test_no_description_repeats_a_case_or_scenario_prompt():
 
 
 def _tokens(text):
-    return re.findall(r"\w+", text.casefold())
+    """A text's words, without letter case or accents: a phrase copied without its accents is the same phrase (T12-A)."""
+    plain = "".join(c for c in unicodedata.normalize("NFD", text.casefold()) if not unicodedata.combining(c))
+    return re.findall(r"\w+", plain)
 
 
-def _longest_shared_run(left, right):
-    """The longest run of consecutive words two texts share, as a list of words (the same words as ``_words``)."""
+def _longest_shared_span(left, right):
+    """Where in ``left`` the longest run of consecutive words it shares with ``right`` lies: ``(start, end)`` in ``_tokens``."""
     a, b = _tokens(left), _tokens(right)
     best, end = 0, 0
     lengths = [0] * (len(b) + 1)
@@ -220,7 +224,13 @@ def _longest_shared_run(left, right):
             previous = current
             if lengths[j] > best:
                 best, end = lengths[j], i
-    return a[end - best:end]
+    return end - best, end
+
+
+def _longest_shared_run(left, right):
+    """The longest run of consecutive words two texts share, as a list of words (``_tokens``)."""
+    start, end = _longest_shared_span(left, right)
+    return _tokens(left)[start:end]
 
 
 def test_no_description_shares_a_four_word_run_with_a_boundary_or_scenario_prompt():
@@ -271,3 +281,95 @@ def test_held_out_prompts_share_no_four_word_run_with_their_description():
         if longest >= 4:
             found.append("%s: shares a run of %d consecutive words" % (ident, longest))
     assert not found, "\n".join(found)
+
+
+def _held_out_tables():
+    """``(skill, parsed table)`` of every held-out table beside a skill's cases (``skills/*/evals/heldout-*.json``)."""
+    return [(path.parents[1].name, json.loads(path.read_text(encoding="utf-8")))
+            for path in sorted(REPO.glob("skills/*/evals/heldout-*.json"))]
+
+
+def _shared_runs(entries, texts):
+    """``<id>: words <first> to <last>`` for every entry whose prompt shares four or more consecutive words with a text: their
+    places in the entry's own prompt, counted from 1. It never says which text, nor quotes a word, so a failure shows whoever
+    rewords the prompt nothing of a measured one (T12-D)."""
+    found = []
+    for entry in entries:
+        spans = {span for span in (_longest_shared_span(entry["prompt"], text) for text in texts) if span[1] - span[0] >= 4}
+        found += ["%s: words %d to %d" % (entry["id"], start + 1, end) for start, end in sorted(spans)]
+    return found
+
+
+def test_held_out_tables_share_no_four_word_run_with_any_case_scenario_or_description():
+    """The prompts of a held-out table were written before the description edit they measure. None shares a run of four or
+    more consecutive words with a prompt of any skill's case table, a harness case, a benchmark scenario or any skill's
+    description: they rehearse no measured prompt, and no description carries their phrases."""
+    assert _shared_runs([{"id": "x", "prompt": "Now run the tests again"}], ["run the tests again, please", "no"]) == \
+        ["x: words 2 to 5"]
+    assert _shared_runs([{"id": "x", "prompt": "run the tests"}], ["run the tests"]) == []
+    # T12-A: an accent, in either normalization form, and upper case hide no shared run
+    for prompt in ("Revisa la migraci\u00f3n de cr\u00e9ditos hoy", "revisa la migracio\u0301n de cre\u0301ditos hoy", "REVISA LA MIGRACI\u00d3N DE CR\u00c9DITOS HOY"):
+        assert _shared_runs([{"id": "x", "prompt": prompt}], ["la migracion de creditos"]) == ["x: words 2 to 5"]
+        assert _shared_runs([{"id": "x", "prompt": "la migracion de creditos"}], [prompt]) == ["x: words 1 to 4"]
+    tables = _held_out_tables()
+    assert "qa-database" in [skill for skill, _spec in tables]
+    texts = [prompt for _name, prompt in _case_and_scenario_prompts()]
+    harness = [path for path in sorted(REPO.glob("skills/*/evals/*.json")) if not path.name.startswith("heldout-")]
+    assert len({path.parents[1].name for path in harness}) == 16
+    texts += [json.loads(path.read_text(encoding="utf-8"))["prompt"] for path in harness]
+    texts += [catalog.parse_frontmatter(path.read_text(encoding="utf-8"))["description"]
+              for path in sorted(REPO.glob("skills/*/SKILL.md"))]
+    found = []
+    for skill, spec in tables:
+        found += ["%s %s" % (skill, line) for line in _shared_runs(spec["trigger"] + spec["near_miss"], texts)]
+    assert not found, "\n".join(found)
+
+
+def _database_skill():
+    """``(description, body)`` of the database skill."""
+    text = _text("skills/qa-database/SKILL.md")
+    return catalog.parse_frontmatter(text)["description"], text.split("\n---\n", 1)[1]
+
+
+def test_description_states_what_can_happen_to_the_data():
+    """The database skill's mission is a question about outcomes, not about schemas: its description asks it in the
+    mission's own words, so a request that only names the harm (a duplicate, an orphan) has words to meet."""
+    description, body = _database_skill()
+    harm = "lose, duplicate, orphan or oversell data"
+    assert harm in body.split("## Boundaries", 1)[0] and harm in description
+
+
+def test_description_states_non_atomic_writes_and_indexes():
+    """Two duties the body gives the database skill: an operation that saves only some of its writes, and a lookup with no
+    index."""
+    description, body = _database_skill()
+    assert "`non-atomic-write`" in body and "a missing index" in body
+    use = description.split("Use when", 1)[1]
+    assert "non-atomic writes" in use and "indexes" in use
+
+
+def test_description_states_throwaway_databases_only():
+    """An edit of the database skill's description keeps its safety signal, first, and its other triggers, on one line of
+    at most 300 characters."""
+    description, _body = _database_skill()
+    assert "on throwaway databases only" in description.split("Use when", 1)[0]
+    use = description.split("Use when", 1)[1]
+    for kept in ("run, apply or roll back migrations", "whenever a database URL, DSN or password is named", "constraints",
+                 "races", "N+1", "query plans"):
+        assert kept in use, kept
+    assert len(description) <= 300 and "\n" not in description
+
+
+# The skills whose text or whose kernel calls read git beyond the commit every record carries.
+READS_GIT = ("qa-codebase-intelligence", "qa-mutation", "qa-orchestrator", "qa-regression-guard", "qa-release", "qa-test-execution",
+             "qa-test-generation")
+
+
+def test_compatibility_names_git_where_the_skill_reads_git():
+    """FND-049 (A4-3, R16): a skill that needs git says so in `compatibility`; every skill whose text calls `git_read.py` is on
+    the list above."""
+    for path in sorted((REPO / "skills").glob("*/SKILL.md")):
+        skill, text = path.parent.name, path.read_text(encoding="utf-8")
+        named = re.search(r"\bgit\b", catalog.parse_frontmatter(text)["compatibility"])
+        assert "git_read.py" not in text or skill in READS_GIT, skill
+        assert skill not in READS_GIT or named, skill

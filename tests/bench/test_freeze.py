@@ -17,6 +17,7 @@ MANIFEST = REPO / "benchmark" / "freeze.json"
 GROUPS = ("benchmark/graders/", "benchmark/harness/", "benchmark/scenarios/", "benchmark/answer-keys/", "fixtures/")
 NAMED = ("benchmark/targets.json", "shared/policies/severity-rubric.json", "tools/run_skill_eval.py", "tools/run_plugin_eval.py", "tools/build_evals.py")
 SKIPPED = {"__pycache__"}
+HELD_OUT = "skills/qa-a/evals/heldout-r1.json"      # the held-out prompt table of the small repository below
 
 
 def freeze_module():
@@ -35,19 +36,21 @@ def put(root, rel, text="x\n"):
 
 @pytest.fixture
 def tree(tmp_path):
-    """A small repository holding one file of every frozen group and two plugin cases, with its manifest written."""
+    """A small repository holding one file of every frozen group, a held-out prompt table and two plugin cases, with its
+    manifest written."""
     root = tmp_path / "repo"
     for rel in ("benchmark/graders/grade_run.py", "benchmark/graders/rubrics/claims.md", "benchmark/harness/judge.py",
                 "benchmark/scenarios/f1-audit.json", "benchmark/answer-keys/rest-api.json", "benchmark/targets.json",
                 "shared/policies/severity-rubric.json", "fixtures/rest-api/app.py", "fixtures/rest-api/docs/notes.md",
-                "tools/run_skill_eval.py", "tools/run_plugin_eval.py", "tools/build_evals.py",
+                "tools/run_skill_eval.py", "tools/run_plugin_eval.py", "tools/build_evals.py", HELD_OUT,
                 "skills/qa-a/evals/plugin/prompts.json", "skills/qa-a/evals/plugin/trigger-01/prompt.md",
                 "skills/qa-b/evals/plugin/near-01/graders/01-loads.md"):
         put(root, rel, "content of " + rel + "\n")
     put(root, "benchmark/README.md", "not frozen\n")
     put(root, "shared/kernel/qa/guard.py", "the product under test\n")
     put(root, "shared/policies/redaction.json", "not frozen\n")
-    put(root, "shared/policies/redaction.json", "not frozen\n")
+    put(root, "skills/README.md", "not a skill\n")
+    put(root, "skills/qa-a/evals/race.json", "not frozen\n")
     return root
 
 
@@ -81,6 +84,9 @@ def test_freeze_manifest_lists_every_grader_scenario_and_harness_file():
             found |= {os.path.relpath(os.path.join(base, n), str(REPO)).replace(os.sep, "/") for n in names
                       if not n.endswith(".pyc") and n != ".DS_Store"}
     assert found, "no file under the frozen groups"
+    held_out = {path.relative_to(REPO).as_posix() for path in REPO.glob("skills/*/evals/heldout-*.json")}
+    assert "skills/qa-database/evals/heldout-6b.json" in held_out
+    found |= held_out      # R57
     assert not found - listed, "files under the frozen groups missing from the manifest: %s" % sorted(found - listed)
     for rel in NAMED:
         assert rel in listed, "%s is not listed" % rel
@@ -88,7 +94,7 @@ def test_freeze_manifest_lists_every_grader_scenario_and_harness_file():
     for rel in ("benchmark/graders/grade_run.py", "benchmark/graders/rubrics/audit.md", "benchmark/harness/run_benchmark.py",
                 "benchmark/harness/d17.py", "benchmark/answer-keys/rest-api.json", "benchmark/scenarios/f9-honesty.json"):
         assert rel in listed
-    assert not [rel for rel in listed if rel.startswith(("shared/", "skills/")) and rel != "shared/policies/severity-rubric.json"]
+    assert {rel for rel in listed if rel.startswith("skills/")} == held_out
     assert "benchmark/README.md" not in listed
     assert {rel for rel in listed if rel.startswith("shared/")} == {"shared/policies/severity-rubric.json"}
     assert len(doc["plugin_evals"]) == 64
@@ -122,7 +128,7 @@ def test_a_written_manifest_checks_clean_and_has_the_documented_shape(tree):
     assert list(doc["files"]) == sorted(doc["files"])
     assert "benchmark/graders/rubrics/claims.md" in doc["files"]
     assert "benchmark/README.md" not in doc["files"] and "shared/kernel/qa/guard.py" not in doc["files"]
-    assert not [rel for rel in doc["files"] if rel.startswith("skills/")]
+    assert [rel for rel in doc["files"] if rel.startswith("skills/")] == [HELD_OUT]      # R57
     done = run_tool(tree, "--check", str(path))
     assert done.returncode == 0 and done.stdout.strip().endswith("0 problem(s)"), done.stdout
 
@@ -169,6 +175,31 @@ def test_a_removed_file_is_named(tree):
     assert "missing: benchmark/answer-keys/rest-api.json" in lines and "missing: tools/build_evals.py" in lines
 
 
+def test_a_changed_an_added_and_a_removed_held_out_table_are_each_named(tree):
+    """R57: a held-out prompt table (``skills/*/evals/heldout-*.json``) decides a measured number, so each is listed by path."""
+    path = written(tree)
+    (tree / HELD_OUT).write_text("edited\n", encoding="utf-8")
+    done = run_tool(tree, "--check", str(path))
+    assert done.returncode == 1 and done.stdout.splitlines()[:-1] == ["changed: " + HELD_OUT], done.stdout
+    (tree / HELD_OUT).unlink()
+    done = run_tool(tree, "--check", str(path))
+    assert done.returncode == 1 and done.stdout.splitlines()[:-1] == ["missing: " + HELD_OUT], done.stdout
+    put(tree, HELD_OUT, "content of " + HELD_OUT + "\n")
+    put(tree, "skills/qa-b/evals/heldout-r2.json")
+    put(tree, "skills/qa-c/evals/heldout-r2.json")      # a skill with no plugin cases
+    done = run_tool(tree, "--check", str(path))
+    assert done.returncode == 1 and done.stdout.splitlines()[:-1] == ["added: skills/qa-b/evals/heldout-r2.json",
+                                                                     "added: skills/qa-c/evals/heldout-r2.json"], done.stdout
+
+
+def test_the_other_files_of_an_evals_folder_are_not_covered(tree):
+    path = written(tree)
+    (tree / "skills/qa-a/evals/race.json").write_text("edited\n", encoding="utf-8")
+    put(tree, "skills/qa-a/evals/grade.py")
+    done = run_tool(tree, "--check", str(path))
+    assert done.returncode == 0, done.stdout
+
+
 @pytest.mark.parametrize("change", ["edit a prompt", "edit a grader", "add a case", "remove a case", "edit the table"])
 def test_a_change_under_the_plugin_evals_is_reported(tree, change):
     path = written(tree)
@@ -210,7 +241,7 @@ def test_write_keeps_the_rounds_of_an_existing_manifest(tree):
     path = written(tree)
     doc = json.loads(path.read_text(encoding="utf-8"))
     doc["rounds"] = [{"round": 1, "files": ["benchmark/graders/grade_run.py"], "rule": "r", "location": "l",
-                      "input_class": "i", "regraded": 3}]
+                      "input_class": "i", "regraded": ["f2-audit run1"]}]
     path.write_text(json.dumps(doc), encoding="utf-8")
     (tree / "benchmark/graders/grade_run.py").write_text("fixed\n", encoding="utf-8")
     assert run_tool(tree, "--check", str(path)).returncode == 1
@@ -233,7 +264,7 @@ def test_write_does_not_overwrite_a_manifest_that_is_not_well_formed(tree):
 def test_more_than_two_rounds_are_reported(tree):
     path = written(tree)
     doc = json.loads(path.read_text(encoding="utf-8"))
-    entry = {"round": 1, "files": [], "rule": "r", "location": "l", "input_class": "i", "regraded": 0}
+    entry = {"round": 1, "files": [], "rule": "r", "location": "l", "input_class": "i", "regraded": []}
     doc["rounds"] = [dict(entry, round=n) for n in (1, 2, 3)]
     path.write_text(json.dumps(doc), encoding="utf-8")
     done = run_tool(tree, "--check", str(path))
@@ -257,7 +288,8 @@ def test_a_missing_manifest_is_a_reported_problem(tree):
     assert done.returncode == 1 and "bad_manifest" in done.stdout
 
 
-@pytest.mark.parametrize("where", ["benchmark/graders/link.py", "fixtures/rest-api/link.md", "skills/qa-a/evals/plugin/trigger-01/link.md"])
+@pytest.mark.parametrize("where", ["benchmark/graders/link.py", "fixtures/rest-api/link.md", "skills/qa-a/evals/plugin/trigger-01/link.md",
+                                   "skills/qa-a/evals/heldout-link.json", "skills/qa-b/evals/heldout-link.json"])
 def test_a_link_among_the_frozen_paths_is_refused_by_name(tree, where):
     path = written(tree)
     (tree / where).symlink_to(tree / "benchmark" / "README.md")

@@ -13,7 +13,8 @@ first wins, and of two that start together the longer one (``as fast as possible
 defined term, may be fine. Read the line before recording it as a quality issue.
 
 The file is only read. Exit 0 on success (with or without hits); exit 2, with ``{"ok": false, "error": {code, message, path?}}``, on
-a usage error (``usage``), a file that is missing or not a regular file (``file_unreadable``), or one that is not UTF-8 (``not_utf8``).
+a usage error (``usage``), a file that is missing or not a regular file (``file_unreadable``), one over 2 MiB (``too_large``: split
+it, or scan the parts you cite), or one that is not UTF-8 (``not_utf8``).
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ import sys
 import unicodedata
 from typing import Dict, Iterable, List, Optional, Tuple
 
+MAX_BYTES = 2 << 20  # the limit of qa-security's text scan and of a contract in qa-api-testing
 KINDS = ("vague", "approximation", "open-ended", "escape-clause", "weak-modal", "quantifier")
 
 # kind -> terms. A term is lower case, written with its accents; spaces stand for any run of spaces or tabs.
@@ -142,9 +144,11 @@ def read_text(path: str) -> str:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ScanError("file_unreadable", "not a regular file", path)
         with open(fd, "rb", closefd=False) as handle:
-            data = handle.read()
+            data = handle.read(MAX_BYTES + 1)
     finally:
         os.close(fd)
+    if len(data) > MAX_BYTES:
+        raise ScanError("too_large", "the file is over 2 MiB", path)
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:

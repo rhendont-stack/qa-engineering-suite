@@ -212,7 +212,7 @@ def test_the_commands(project, actor, qa_cli):
     assert code == 0 and out["changes"][0]["changed_since"] is False and out["changes"][0]["testcase"] == "TC-001"
     write(project, "tests/test_old.py", "changed")
     code, out = qa_cli("changes", "record", "tests/test_old.py", "--kind", "modified")
-    assert (code, out["error"]["code"]) == (2, "justification_required")
+    assert (code, out["error"]["code"]) == (3, "justification_required")   # a refusal exits 3 (M8)
     code, out = qa_cli("changes", "record", "tests/test_old.py", "--kind", "modified", "--justification", "j", "--approval", "a")
     assert code == 0 and len(out["files"]) == 1
 

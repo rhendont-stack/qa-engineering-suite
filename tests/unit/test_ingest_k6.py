@@ -101,9 +101,10 @@ def test_names_at_the_cap_are_kept():
 # --------------------------------------------------------------------------- runs that declare a k6 report
 
 def k6_run(ws, actor, tmp_path, doc, exit_code=0, stub_name="k6", **kw):
-    """Run a stand-in for k6 on the host: it writes ``doc`` where the run's report is declared and exits ``exit_code``."""
+    """Run a stand-in for k6 on the host: it writes ``doc`` (JSON text as it is) where the run's
+    report is declared, and exits ``exit_code``."""
     source = tmp_path / "summary.json"
-    source.write_text(json.dumps(doc))
+    source.write_text(doc if isinstance(doc, str) else json.dumps(doc))
     program = tmp_path / stub_name
     program.write_text("#!/bin/sh\ncp '%s' \"$2\"\nexit %d\n" % (source, exit_code))
     program.chmod(0o755)
@@ -358,3 +359,41 @@ def test_k6_structured_ingest_stays_measured(trusted, actor, tmp_path):
     item = state.load(trusted)["executions"][result["execution"]]["ingested"][-1]
     assert (item["strength"], item["report"]["label"]) == ("structured", "measured")
     schema.validate({key: value for key, value in item.items() if key != "event"}, "events/report.ingested.schema.json")
+
+
+# --------------------------------------------------------------------------- counts are not secrets (milestone 6b, Task 13)
+
+def checked_summary(checks, last=False):
+    """A summary of a run whose every request passed one check, as k6 writes it: the count stands in the ``checks`` rate, in the
+    check itself, and, as a plain count, in the requests and iterations. ``last`` puts it at the end of its object."""
+    passes = {"rate": 1, "fails": 0, "passes": checks} if last else {"rate": 1, "passes": checks, "fails": 0}
+    failed = {"rate": 0, "fails": checks, "passes": 0} if last else {"rate": 0, "passes": 0, "fails": checks}
+    doc = summary({
+        "http_reqs": {"type": "counter", "contains": "default", "values": {"count": checks, "rate": 33.5}},
+        "iterations": {"type": "counter", "contains": "default", "values": {"count": checks, "rate": 33.5}},
+        "http_req_duration": {"type": "trend", "contains": "time", "values": {"avg": 5, "p(95)": 9},
+                              "thresholds": {"p(95)<200": {"ok": True}, "p(95)<%d" % checks: {"ok": True}}},
+        "http_req_failed": {"type": "rate", "contains": "default", "values": failed},
+        "checks": {"type": "rate", "contains": "default", "values": passes}})
+    check = {"name": "status is 200", "path": "::status is 200", "id": "0" * 32, "fails": 0, "passes": checks}
+    doc["root_group"]["checks"] = [check]
+    doc["root_group"]["groups"] = [{"name": "g", "path": "::g", "id": "1" * 32, "groups": [], "checks": [check]}]
+    return doc
+
+
+@pytest.mark.parametrize("layout", ["spaced", "compact", "compact_count_last"])
+@pytest.mark.parametrize("checks", [7, 50, 999, 1000, 1200, 123456789])
+def test_k6_summary_with_a_thousand_checks_is_valid(trusted, actor, tmp_path, checks, layout):
+    """Rule: the counts k6 itself writes for passed checks are not secrets, so the stored summary keeps them, however many
+    digits they have and wherever they stand in the serialised text. Through the real run: store, redact, parse, record."""
+    doc = checked_summary(checks, last=layout == "compact_count_last")
+    text = json.dumps(doc, separators=None if layout == "spaced" else (",", ":"))
+    result, record = k6_run(trusted, actor, tmp_path, text, stub_name="loadtool")
+    assert (result["status"], result["reason"]) == ("passed", None), record["limitations"]
+    assert record["report"]["metrics"] == {name: metric["values"] for name, metric in doc["metrics"].items()}
+    stored = trusted.path("evidence", result["execution"], "reports", "k6-summary.json").read_text(encoding="utf-8")
+    assert stored == text
+    # The same file attached again is the run's own evidence, and its numbers are read the same way.
+    rec = execution.ingest_file(trusted, actor, "k6", tmp_path / "summary.json", from_execution=result["execution"],
+                                category="performance")
+    assert (rec["strength"], rec["report"]["metrics"]["checks"]["passes"]) == ("structured", checks)

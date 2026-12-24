@@ -49,6 +49,7 @@ _NEEDS = {
 _SCAN_CLASSES = {"secrets": ("gitleaks", "betterleaks", "trufflehog"), "dependencies": ("osv-scanner",),
                  "sast": ("semgrep", "opengrep", "bandit", "gosec"), "dast-baseline": ("zap",)}
 _DEFAULT_SCAN_CLASSES = ["secrets", "dependencies", "sast"]  # the change profile lists no parameters
+_SCAN_REPORT_KIND = "alerts"
 _PASSIVE_DAST = "dast-passive"
 _LOAD_LIMIT = "load_limit_exceeded"
 _CONCLUDED = ("passed", "failed")
@@ -539,11 +540,13 @@ def _tool_of(record: dict, images: Dict[str, str], known: Iterable[str]) -> str:
     return record["command"]["argv"][0].replace("\\", "/").rsplit("/", 1)[-1]
 
 
-def _holds_report(record: dict) -> bool:
-    """A parsed report, not just logs: the run's own report block or measurements, or a structured ingested file (an
-    attested one is a person's file)."""
-    return (record.get("report") is not None or bool(execution.readable_measurements(record))
-            or any(item.get("strength") == "structured" for item in execution.readable_ingested(record)))
+def _holds_scan_report(record: dict) -> bool:
+    """A parsed report of the kind scanners write (``alerts``, with results or with none): the run's own, or a structured
+    ingested file (an attested one is a person's file). No other kind says that a scan ran: a scanner's image also runs
+    other things, such as a test suite or a mutation leg."""
+    return ((record.get("report") or {}).get("kind") == _SCAN_REPORT_KIND
+            or any(item.get("strength") == "structured" and item.get("kind") == _SCAN_REPORT_KIND
+                   for item in execution.readable_ingested(record)))
 
 
 def _concluded_on_target(record: dict, ctx: GateContext) -> bool:
@@ -564,7 +567,7 @@ def _passive_dast_granted(st: dict, now: datetime) -> bool:
 
 
 def _security_scans_executed(c: dict, st: dict, ctx: GateContext) -> _Outcome:
-    """Every wanted scan class ran on the target and left a report. A scan that found something still ran."""
+    """Every wanted scan class ran on the target and left a scanner's report. A scan that found something still ran."""
     if ctx.target_commit is None:
         return _NO_EVIDENCE, "no target commit (%s)" % ctx.git_limitation, []
     wanted = list(c["params"].get("classes", _DEFAULT_SCAN_CLASSES))
@@ -574,7 +577,7 @@ def _security_scans_executed(c: dict, st: dict, ctx: GateContext) -> _Outcome:
     known = {tool for tools in _SCAN_CLASSES.values() for tool in tools}
     found: Dict[str, str] = {}
     for record in st["executions"].values():
-        if _concluded_on_target(record, ctx) and _holds_report(record):
+        if _concluded_on_target(record, ctx) and _holds_scan_report(record):
             tool = _tool_of(record, images, known)
             for name in wanted:
                 if tool in _SCAN_CLASSES[name]:

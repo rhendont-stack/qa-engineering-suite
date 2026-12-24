@@ -8,6 +8,8 @@ release.
 
 ## Evaluating
 
+Only when no orchestrator plan is loaded: in a plan, `qa-reporting` evaluates the gate, once, after every step.
+
 `python3 <skill-dir>/scripts/qa.py --role auditor --skill qa-release gate evaluate --profile release`
 
 Evaluate after the findings and the legs are recorded, so the verdict counts them. The reply holds `id` (`GATE-...`),

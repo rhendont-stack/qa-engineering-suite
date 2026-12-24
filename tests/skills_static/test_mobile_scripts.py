@@ -31,8 +31,8 @@ EXE = "EXE-01ABCDEFGHJKMNPQRSTVWXYZ00"
 APPLE = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
          '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n')
 ANDROID = 'xmlns:android="http://schemas.android.com/apk/res/android"'
-REMEDIATION = ("It needs a device or emulator and a device-control grant, which this machine does not have. "
-               "Run it on a machine that has them, then attach the report with qa ingest.")
+REMEDIATION = ("It needs a device or emulator and a device-control grant; this skill never looks for a device here. "
+               "Run it on a machine that has both, then attach the report with qa ingest.")
 
 
 def load(path, name):
@@ -372,6 +372,17 @@ def test_dynamic_checks_lists_the_six_device_tests_not_run_with_the_remediation(
     assert [n["test"] for n in table["not_listed"]] == list(grader.PLACEHOLDER_TESTS)
     assert grader.table_problems(grader.table_entries(table)) == []
     assert grader.body_device_claims(json.dumps(table)) == [] and not grader.EXE.search(json.dumps(table))
+
+
+def test_dynamic_checks_say_not_attempted_and_nothing_about_this_machine(tmp_path):
+    """FND-012 (S18, A1-4): with no device run, the reason of every check is that it was not attempted; no field of the table
+    says that this machine has, or lacks, a device, because the script never looks for one."""
+    root = f10_copy(tmp_path)
+    assert run(DYNAMIC, cwd=root)[0] == 0
+    text = (root / ".qa" / "work" / "mobile" / "dynamic-checks.json").read_text(encoding="utf-8")
+    reasons = {c["reason"] for c in json.loads(text)["checks"]}
+    assert reasons == {"not-attempted: this skill runs no device check, and it never looked for a device, emulator or simulator"}
+    assert "no-device" not in text and "this machine" not in text
 
 
 def test_dynamic_checks_blocked_by_the_device_run(tmp_path):

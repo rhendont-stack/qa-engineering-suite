@@ -125,7 +125,7 @@ exit $failed'
 | The run's record | What it means | What you say |
 |---|---|---|
 | `blocked`, `dependency_unavailable`, limitation `container_engine_unavailable` | No container engine answered | "<tool> did not run: no container engine on this machine (EXE-…)". No result, no estimate |
-| `blocked`, `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
+| `blocked`, `dependency_unavailable`, limitation `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
 | `blocked`, `not_authorized`, `untrusted project` in its limitations | A host run in a project that is not trusted | The route is a container run; for the roundtrip, the pinned Python image with `--input`. Trust only from words that approve running the project's code here, never from a database approval |
 | `blocked`, `not_authorized`, otherwise | No grant covers an activity the run needs (the reason names it) | Ask for the user's approval in their words, for a throwaway database only; never for a shared one |
 | `blocked`, `policy_denied` | The guard refused the command | Read the reason; never rewrite the command to slip past it |

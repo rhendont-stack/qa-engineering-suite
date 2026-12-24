@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import io
 import tarfile
 
@@ -72,6 +73,29 @@ def test_reader_refuses_a_total_over_the_cap(make_tar):
     with pytest.raises(QaError) as caught:
         list(safetar.read_members(stream, 500))
     assert caught.value.code == "archive_unsafe"
+
+
+def test_archive_member_count_caps_are_enforced(make_tar, monkeypatch):
+    """FND-056 (A5-7). Input class: an archive with more members than the cap, each small enough for every other limit."""
+    assert safetar.MAX_MEMBERS == inspect.signature(safetar.scan).parameters["max_members"].default == 20000
+    members = [("m%d" % n, tarfile.REGTYPE, b"x") for n in range(4)]
+    monkeypatch.setattr(safetar, "MAX_MEMBERS", 3)
+    assert len(list(safetar.read_members(make_tar(members[:3]), 100))) == 3
+    read = []
+    with pytest.raises(QaError) as e:
+        for name, _data in safetar.read_members(make_tar(members), 100):
+            read.append(name)
+    assert e.value.code == "archive_unsafe" and "too many members" in str(e.value) and e.value.details["limit"] == 3
+    assert read == ["m0", "m1", "m2"]                                                    # stopped at the cap, not before it
+    folders = [("d%d" % n, tarfile.DIRTYPE, b"") for n in range(4)]                      # a folder yields nothing, and counts
+    with pytest.raises(QaError) as e:
+        list(safetar.read_members(make_tar(folders), 100, from_tree=True))
+    assert "too many members" in str(e.value)
+
+    plain = make_tar(members, mode="w").getvalue()
+    entries, stopped = safetar.scan(plain, max_members=3)
+    assert [entry.name for entry in entries] == ["m0", "m1", "m2"] and stopped == "too_many_members"
+    assert safetar.scan(plain, max_members=4)[1] is None
 
 
 def test_reader_refuses_duplicates_and_case_collisions(make_tar):

@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from helpers import FIXTURES, REPO
+from helpers import FIXTURES, HOSTILE_GIT, REPO, hostile_git_repo
 
 SCRIPTS = REPO / "skills" / "qa-codebase-intelligence" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -346,12 +346,55 @@ def test_a_map_that_breaks_a_rule_is_refused_and_nothing_is_written(project, edi
     assert refused.value.code == code and not (project / ".qa/map").exists()
 
 
-def test_an_execution_that_is_in_the_ledger_may_be_cited(project):
-    (project / ".qa/ledger").mkdir(parents=True)
-    (project / ".qa/ledger/S-1.jsonl").write_text(json.dumps({"data": {"id": EXE}}) + "\n", encoding="utf-8")
+def kernel(root, *args, role="verifier", skill="qa-codebase-intelligence"):
+    done = subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS / "qa.py"), "--role", role, "--skill", skill] + list(args), cwd=str(root),
+                          capture_output=True, text=True, timeout=120, env={"PATH": os.environ["PATH"], "HOME": str(root)})
+    return json.loads(done.stdout)
+
+
+def test_cited_executions_are_checked_against_recorded_executions(project):
+    """FND-043: a map cites only executions the workspace's kernel has recorded; an ID that stands in another event's text, or
+    in a ledger file the kernel does not accept, is not one."""
+    def cite(exe):
+        doc = finished(project)
+        doc["integrations"].append({"kind": "http-api", "name": "bank", "evidence": [{"exe": exe}]})
+        return doc
+    with pytest.raises(write_map.MapError) as refused:
+        write_map.write(project, cite(EXE))
+    assert refused.value.code == "execution_not_recorded" and "no workspace" in str(refused.value)
+    kernel(project, "init", role="user", skill="user")
+    ran = kernel(project, "run", "--activity", "static-analysis", "--", "git", "--version")["execution"]     # needs no trust
+    kernel(project, "gate", "policy", "propose", "mutation_score_min", "--override",
+           json.dumps({"enabled": True, "params": {"paths": ["**"], "min_score": 1}}), "--rationale", "because of " + EXE)
+    assert any(EXE in p.read_text(encoding="utf-8") for p in (project / ".qa/ledger").glob("*.jsonl"))
+    with pytest.raises(write_map.MapError) as refused:
+        write_map.write(project, cite(EXE))
+    assert refused.value.code == "execution_not_recorded" and refused.value.extra["executions"] == [EXE]
+    assert not (project / ".qa/map").exists()
+    assert write_map.write(project, cite(ran))["ok"] is True
+
+
+def test_a_map_takes_no_run_that_shows_nothing_as_evidence(project, monkeypatch):
+    """R49: a blocked, not run or inconclusive execution is recorded, and shows nothing about the code."""
+    kernel(project, "init", role="user", skill="user")
+    late = kernel(project, "run", "--timeout", "1", "--", sys.executable, "-c", "import time; time.sleep(30)")
+    assert late["status"] in ("blocked", "inconclusive"), late
     doc = finished(project)
-    doc["integrations"].append({"kind": "http-api", "name": "bank", "evidence": [{"exe": EXE}]})
-    assert write_map.write(project, doc)["ok"] is True
+    doc["integrations"].append({"kind": "http-api", "name": "bank", "evidence": [{"exe": late["execution"]}]})
+    with pytest.raises(write_map.MapError) as refused:
+        write_map.write(project, doc)
+    assert refused.value.code == "execution_shows_nothing" and late["status"] in str(refused.value.extra["executions"])
+    assert not (project / ".qa/map").exists()
+    for status, taken in (("passed", True), ("failed", True), ("blocked", False), ("not_run", False), ("inconclusive", False), (None, False)):
+        monkeypatch.setattr(write_map, "recorded_executions", lambda root, status=status: {late["execution"]: {"status": status}})
+        if taken:
+            assert write_map.finish(project, doc)["integrations"]
+        else:
+            with pytest.raises(write_map.MapError) as refused:
+                write_map.finish(project, doc)
+            assert refused.value.code == "execution_shows_nothing"
+    text = (SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8")
+    assert "`execution_shows_nothing`" in text and "recorded as `passed` or `failed`" in text
 
 
 def test_a_map_outside_git_has_a_null_commit_and_still_validates(tmp_path):
@@ -551,7 +594,7 @@ def test_the_tree_fingerprint_does_not_hang_on_a_changed_path_that_is_a_fifo(tmp
     os.remove(str(root / "app" / "pipe.py"))
     os.mkfifo(str(root / "app" / "pipe.py"))
     script = "import sys; sys.path.insert(0, %r); import _repo; print(_repo.tree_state(%r)['dirty'])" % (str(SCRIPTS), str(root))
-    done = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True, timeout=30)
+    done = subprocess.run([sys.executable, "-I", "-B", "-c", script], capture_output=True, text=True, timeout=30)  # -B: R30
     assert done.returncode == 0 and done.stdout.strip() == "True"
 
 
@@ -670,3 +713,30 @@ def test_git_is_not_run_when_the_config_cannot_be_listed(tmp_path):
     del _repo.REFUSED[:]
     assert _repo.git(root, ["rev-parse", "HEAD"]) is None and _repo.REFUSED
     assert any("configuration" in n for n in write_map.draft(root)["_limitations"])
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+@pytest.mark.parametrize("how", HOSTILE_GIT)
+def test_codebase_intelligence_runs_git_only_through_the_kernel_session(tmp_path, monkeypatch, how):
+    """FND-023: the helper reads git only through the kernel's neutralised session, the one control the suite states once,
+    never through a list of its own (input class: repository configuration that names programs, wherever it is set)."""
+    import inspect
+    from qa import gitinfo
+    source = inspect.getsource(_repo)
+    assert "subprocess" not in source and "NO_EXEC" not in source and "_program_overrides" not in source
+    calls = []
+    real = gitinfo.session
+
+    def recording(root):
+        calls.append(str(root))
+        return real(root)
+    monkeypatch.setattr(gitinfo, "session", recording)
+    root = tmp_path / "project"
+    marker = tmp_path / "ran"
+    hostile_git_repo(root, marker, how)
+    _repo.REFUSED.clear()
+    state = _repo.tree_state(root)
+    _repo.files(root)
+    assert calls and set(calls) == {str(root)} and not marker.exists()
+    assert state["commit"] is None or len(state["commit"]) == 40

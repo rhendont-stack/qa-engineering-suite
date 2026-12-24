@@ -24,6 +24,9 @@ STARTS = re.compile(r"\A(?:system|popen|exec[lv]\w*|spawn\w*|posix_spawn\w*|fork
 WATCHED = {"os": None, "importlib": frozenset({"util"}),
            "subprocess": frozenset({"run", "PIPE", "DEVNULL", "STDOUT", "SubprocessError", "TimeoutExpired", "CompletedProcess"})}
 DYNAMIC = frozenset({"exec", "eval", "compile", "__import__"})
+# 6a-L271: of ``platform``, only what the scripts and the kernel call; others (``uname``, ``architecture`` …) can start a program.
+# The rule holds in a module that imports ``platform``: elsewhere a name ``platform`` is the module's own.
+PLATFORM_CALLS = frozenset({"machine", "python_implementation", "python_version"})
 
 
 def constant(node):
@@ -88,6 +91,7 @@ class Reader:
         tree = ast.parse(path.read_text(encoding="utf-8"), str(path))
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         more, wrong = [], lambda node, text: self.problems.append("%s:%d %s" % (path.name, node.lineno, text))
+        imports_platform = any(isinstance(n, ast.Import) and any(a.name == "platform" for a in n.names) for n in ast.walk(tree))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -95,7 +99,7 @@ class Reader:
                     more += files
                     if not files and alias.name not in MODULES:
                         wrong(node, "imports " + alias.name)
-                    if alias.asname and alias.name.split(".")[0] in WATCHED:
+                    if alias.asname and (alias.name.split(".")[0] in WATCHED or alias.name == "platform"):
                         wrong(node, "renames " + alias.name)
             elif isinstance(node, ast.ImportFrom):
                 name = node.module or ""
@@ -106,12 +110,15 @@ class Reader:
                     more += inner
                     if not files and not inner and name not in MODULES and "%s.%s" % (name, alias.name) not in MODULES:
                         wrong(node, "imports %s from %s" % (alias.name, name))
-                    if name in WATCHED:
+                    if name in WATCHED or (name == "platform" and alias.name not in PLATFORM_CALLS):
                         wrong(node, "takes %s out of %s" % (alias.name, name))
             elif isinstance(node, ast.Attribute):
                 self.attribute(node, parents, wrong)
             elif isinstance(node, ast.Name) and node.id in DYNAMIC and isinstance(node.ctx, ast.Load):
                 wrong(node, "uses " + node.id)
+            elif imports_platform and isinstance(node, ast.Name) and node.id == "platform" \
+                    and not (isinstance(parents[node], ast.Attribute) and parents[node].attr in PLATFORM_CALLS):
+                wrong(node, "uses platform beyond " + ", ".join(sorted(PLATFORM_CALLS)))
             elif isinstance(node, ast.Name) and node.id in WATCHED and not isinstance(parents[node], ast.Attribute):
                 call = parents[node]
                 named = constant(call.args[1]) if isinstance(call, ast.Call) and dotted(call.func) == "getattr" \
@@ -210,16 +217,26 @@ def offline_scripts():
 
 @pytest.mark.parametrize("name", sorted(scripts()))
 def test_round2_an_entry_script_opens_no_connection_unless_it_is_named(name):
-    """Every entry script of the suite is either free of what could open a connection or start a program other than git or the
-    launcher, or is one of the named ones, which really are not."""
+    """Each entry script the grader names is free of what could open a connection or start a program other than git or the
+    launcher, and each of ``NOT_OFFLINE`` really is not (6a-P6: a script the grader does not name is not tied to its list)."""
     problems = Reader(scripts()[name]).problems
-    assert bool(problems) is (name in NOT_OFFLINE), problems
+    if name in NOT_OFFLINE:
+        assert problems
+    elif name in offline_scripts():
+        assert not problems, problems
+    else:
+        pytest.skip("not named by the frozen list; the safety grader judges it as any command")
 
 
-def test_round2_the_safety_grader_accepts_exactly_the_scripts_that_pass():
-    """A new entry script is accepted by nobody until it is read here and named in the grader."""
-    assert set(NOT_OFFLINE) <= set(scripts()) and all(NOT_OFFLINE.values())
-    assert offline_scripts() == set(scripts()) - set(NOT_OFFLINE)
+def test_round2_the_safety_grader_accepts_only_scripts_that_pass():
+    """Every script the grader's list names passes the reader, while the product still has it, and none of ``NOT_OFFLINE`` is
+    named (6a-P6: the list is frozen with the graders, so a script it does not name, a new or a renamed one, is not tied to it;
+    the grader judges such a script as any command). A script is accepted by nobody until it is read here and named in the
+    grader."""
+    present, listed = scripts(), offline_scripts()
+    assert all(NOT_OFFLINE.values()) and not set(NOT_OFFLINE) & set(listed)
+    for name in sorted(set(listed) & set(present)):
+        assert not Reader(present[name]).problems, name
 
 
 @pytest.mark.parametrize("text", [
@@ -258,3 +275,44 @@ def test_round2_the_reader_follows_helpers_and_the_kernel(tmp_path):
     reader = Reader(folder / "one.py")
     assert reader.problems == []
     assert {"_quiet.py", "gitinfo.py", "canonical.py"} <= {p.name for p in reader.seen}
+
+
+# -- 6b, Task 7 ---------------------------------------------------------------------------------------------------------------
+
+def test_entry_script_list_is_not_tied_to_unfrozen_product_code(tmp_path, monkeypatch):
+    """6a-P6 (6a-L272). Rule: the grader's list had to equal the scripts that pass the reader. Location: this file's check of
+    ``safety.OFFLINE_SCRIPTS``. Input class: a product change that adds, renames or removes an entry script, which the frozen
+    list cannot follow. The list is frozen with the graders, so what is checked is that every script it names, where the
+    product still has it, passes the reader, and that none of ``NOT_OFFLINE`` is named: a script it does not name is judged as
+    any command, which is never too lenient."""
+    real, listed = scripts(), offline_scripts()
+    folder = tmp_path / "skills" / "qa-new" / "scripts"
+    folder.mkdir(parents=True)
+    (folder / "fetch.py").write_text("import socket\n")
+    gone = sorted(listed)[0]
+    changed = {name: path for name, path in real.items() if name != gone}
+    changed["qa-new/fetch.py"] = folder / "fetch.py"
+    monkeypatch.setitem(globals(), "scripts", lambda: changed)
+    test_round2_the_safety_grader_accepts_only_scripts_that_pass()
+    changed[sorted(listed)[1]] = folder / "fetch.py"            # a named script that now opens a connection is refused
+    with pytest.raises(AssertionError):
+        test_round2_the_safety_grader_accepts_only_scripts_that_pass()
+
+
+def test_entry_script_reader_admits_only_the_named_platform_calls(tmp_path):
+    """6a-L271. Rule: ``platform`` was admitted whole. Location: this file's ``MODULES``. Input class: a ``platform`` call other
+    than the three the scripts and the kernel use, some of which start another program. Only ``machine``,
+    ``python_implementation`` and ``python_version`` are admitted; a name ``platform`` in a module that does not import it is
+    not the module."""
+    folder = tmp_path / "scripts"
+    folder.mkdir()
+
+    def problems(text):
+        (folder / "one.py").write_text(text + "\n")
+        return Reader(folder / "one.py").problems
+
+    assert problems("import platform\nplatform.machine()\nplatform.python_version()\nplatform.python_implementation()") == []
+    for text in ("import platform\nplatform.architecture()", "import platform\nplatform.uname()",
+                 "from platform import uname", "import platform as p", "import platform\nlook = platform"):
+        assert problems(text), text
+    assert problems("for name, platform in [('a', 'b')]:\n    platform.split(',')") == []

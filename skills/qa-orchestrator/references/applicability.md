@@ -10,11 +10,18 @@ How to choose the mode, which steps apply, and what to hold back. Read at step 1
 | Targeted review | "Review this PR", "review this change", "the agent says feature X is done" | `assets/plans/change.json` | `change` | I1, I2 recommended |
 | Fix verification | "Verify the fix for FND-012", "verify the fix the developer pushed" | `assets/plans/fix.json` | `fix` | I1 |
 | Full audit | "Audit this application", "what is the quality and risk of this system?" | `assets/plans/audit.json` | `audit` | I2 |
-| Pre-production validation | "Is release 2.3.0 ready for production?" | `assets/plans/release.json` | `release` | I2, I3 recommended |
+| Pre-production validation | "Is release 2.3.0 ready for production?", "can this service go live?", "can we rely on this project?" | `assets/plans/release.json` | `release` | I2, I3 recommended |
 
 Every mode but the single skill is planned from its own template. Do not assemble a plan by hand from another mode's steps. A full audit answers what the quality and risk of the whole system are; a pre-production validation answers whether one exact commit is fit to ship, so it is pinned to that commit on a clean tree and fails closed: the kernel refuses its plan when the tree has uncommitted changes or there is no commit (`release_target_not_clean`), and you report that and stop.
 
 When the request could be a single skill or a review, prefer the single skill if the user named an activity ("run", "map", "report") and the review if the user named a purpose ("review", "check what the agent did", "is this safe to merge"). A request to verify, confirm or check a fix someone pushed is a fix verification, even when no finding ID is named: the finding the fix claims to close is the one `state show findings` lists open, and if several are open, the one the request describes.
+
+## Questions that decide the mode
+
+Two kinds of question look like an audit or a single skill and are neither.
+
+- **Ship or trust.** A question whether the project can ship, be published, go live, stay in service or be relied on is a pre-production validation: template `assets/plans/release.json`, gate profile `release`. It is never answered from the `audit` profile, which is advisory. The question decides, not the occasion: a request to audit a project that mentions a coming release, and asks only what is wrong with it, stays a full audit; one that asks for both is a pre-production validation. When the question comes up after a full audit, that audit's verdict does not answer it: offer the pre-production validation. "Is this safe to merge" is still a targeted review. A question about both the tests and shipping is a pre-production validation: its plan runs the suites and measures them too. A tree with uncommitted changes, or with no commit, is refused as in Modes, at step 2, before any permission is asked: name the two routes of the skill's Outputs (commit and ask again, or ask for a full audit of what is wrong), and never turn the question into an audit on your own to get a verdict.
+- **Trust in the tests.** A question whether the project's tests can be trusted, or would catch a defect, is a full audit scoped to the tests, never `qa-mutation` alone. S04 runs every suite the project has, in every language, each as its own recorded execution, before S13 measures any of them (`references/delegation.md`, The suites to run). Hold S05 to S12 with the reason `outside the question asked: "<the user's question>"` (What to hold): the user asked a question and excluded nothing, so never write that the user descoped a step. S01, S02 and S03 stay, because they say what the tests should cover. The answer names every suite with its `EXE-` ID, or as not run with the reason. One suite's mutation score says nothing about another suite. A request to run the tests, or to measure one named suite, is still a single skill.
 
 ## The targeted review plan
 
@@ -60,7 +67,7 @@ The whole tree at `HEAD`. Rows marked conditional are held when their area is no
 
 ## The pre-production plan
 
-The plan's commit is the release under review: `HEAD`, on a clean tree, or the kernel refuses the plan. When the request names a release (a tag or commit) that `HEAD` is not, as `python3 <skill-dir>/scripts/git_read.py log --rev <that tag or commit> --count 1` shows, say so in the first answer: the plan validates `HEAD`. Rows marked conditional are held as in the full audit. There is no test generation step: the validation judges the commit as it stands.
+The plan's commit is the release under review: `HEAD`, on a clean tree, or the kernel refuses the plan. When the request names a release (a tag or commit) that `HEAD` is not, as `python3 <skill-dir>/scripts/git_read.py log --rev <that tag or commit> --count 1` shows, say so in the first answer, or in the closing one when there is none: the plan validates `HEAD`. Rows marked conditional are held as in the full audit. There is no test generation step: the validation judges the commit as it stands.
 
 | Step | Skill | Runs | Needs | Done when |
 |---|---|---|---|---|
@@ -79,7 +86,7 @@ The plan's commit is the release under review: `HEAD`, on a clean tree, or the k
 | S13 (conditional) | `qa-mutation` | measures whether the tests catch faults, after S04 | running tests on this machine | an execution by that skill at the plan's commit |
 | S14 | `qa-reporting` | evaluates the `release` gate and renders the checked reports, after every other step | none | a gate evaluation of profile `release` and a rendered report at the plan's commit |
 
-The base of S05 is the previous release: the tag or commit the user names as the last release, read with `python3 <skill-dir>/scripts/git_read.py log --rev <that tag or commit> --count 1`. When the request names none, the base is the head commit's first parent, stated as an assumption in the first answer. A mandatory step that ends `blocked` or `not_run` is missing evidence: the `release` gate says what that means for the verdict, and you copy it.
+The base of S05 is the previous release: the tag or commit the user names as the last release, read with `python3 <skill-dir>/scripts/git_read.py log --rev <that tag or commit> --count 1`. When the request names none, the base is the head commit's first parent, stated as an assumption in the first answer, or in the closing one when there is none. A mandatory step that ends `blocked` or `not_run` is missing evidence: the `release` gate says what that means for the verdict, and you copy it.
 
 ## When a conditional step applies
 
@@ -96,17 +103,20 @@ A conditional step applies when the project has its area. Look with Read, Glob a
 | `qa-test-generation` | test cases from S03 that no test automates yet |
 | `qa-mutation` | a test suite in a language its own text lists a tool for |
 
+Running the project's code or tests on this machine is given when the user's own words say both that the project is theirs or trusted and that its code or tests may run (SKILL.md, safety rule 2). A limit in those words (a place, a time, which tests) binds the run. The other activities need words of their own.
+
 Applicability is not authorization. A step that applies stays in the plan even when the user did not give its activity: it ends `blocked`, held with `plan update` and the reason that the activity was not approved (or the refusal its run printed), and the evaluator weighs the gap.
 
 ## Using a template
 
-A template is used whole: a step that does not apply is held (What to hold), never removed. Whether a skill is installed is decided by the kernel, not by you: `plan status` marks a step whose skill is missing as `blocked` and prints the remedy. A step whose skill is missing stays `blocked`; the rule below for a base commit applies only to a `qa-regression-guard` step whose skill is installed.
+A template is used whole: a step that does not apply is held (What to hold), never removed. Whether a skill is installed is decided by the kernel, not by you: `plan status` marks a step whose skill is missing as `blocked` and prints the remedy, which the answer quotes with the generic form beside it (SKILL.md, safety rule 6). A step whose skill is missing stays `blocked`; the rule below for a base commit applies only to a `qa-regression-guard` step whose skill is installed.
 
 ## What to hold
 
 Hold a step only with the launcher call `python3 <skill-dir>/scripts/qa.py --role coordinator --skill qa-orchestrator plan update <PLAN> <STEP> --status not_run --reason "<reason>"`, and only for one of these reasons:
 
 - The user descoped it in their own words. Quote them in the reason.
+- The step lies outside the question asked. Only for the trust question about the tests (Questions that decide the mode), and only S05 to S12 of the full audit. Reason: `outside the question asked: "<the user's question>"`. This is not descoping: the user decided nothing about the step. The answer lists it as not run with that reason, and says that a full audit covers it.
 - It cannot apply to this target. Example: S01 of a targeted review for a change that touches only documentation. Say what you saw that makes it inapplicable.
 - A conditional step of the full audit or the pre-production plan whose area the project does not have (When a conditional step applies). Say what you looked for and did not find. A step of those two plans that is not marked conditional is never held as inapplicable.
 - A `qa-regression-guard` step (installed, and `ready` or `pending`) with no base commit: the head commit has an empty `parents` list in `python3 <skill-dir>/scripts/git_read.py log --count 1`, or that call fails. Reason: `no base commit to compare`.
@@ -117,7 +127,7 @@ Never hold a step because it is hard, slow, or because its skill is missing (tha
 ## Scope
 
 - "Scoped" means the paths the change touches. Pass them to the mapping step. With a base branch, the paths are the `files` that `python3 <skill-dir>/scripts/git_read.py diff --base <base> --head HEAD --merge-base --name-only` lists.
-- With a single commit, or with no base to compare against, the scope is the whole tree at `HEAD`. State that as an assumption in the first answer. It is not a reason to ask the user anything.
+- With a single commit, or with no base to compare against, the scope is the whole tree at `HEAD`. State that as an assumption in the first answer, or in the closing one when there is none. It is not a reason to ask the user anything.
 - A full audit and a pre-production validation cover the whole tree at the plan's commit.
 - A dirty tree is noted in the summary: results are tied to the commit and to the working-tree diff the kernel recorded. A pre-production validation does not run on one (Modes).
 

@@ -24,10 +24,16 @@ inside the project's ``.qa/``, reached through no link, at most 32 MiB. For each
   flows and request bodies are never read into the output.
 
 The full list goes to ``--out`` (default ``.qa/work/security/triage-<report name>.json``), written under
-``.qa/work/security/`` through no link. Stdout gets one JSON summary: the tool and its version, the count, and counts per
-rule and per CWE. Exit 0 when the report was read, 2 on bad arguments, a refused path, or a report that is not SARIF or is
-malformed (a URL that cannot be split, nesting too deep to read): the summary then says why, never a traceback. CWE ids are
-read from ASCII digits only. Standard library only.
+``.qa/work/security/`` through no link. Stdout gets one JSON summary: the tool and its version, the image, the count, and
+counts per rule and per CWE. ``version`` is what the report says of its own tool. ``image`` is the pinned image the kernel
+recorded for the run that stored the report, and ``image_version`` the tool version the kernel's image catalog
+(``container-images.json``) holds for that image; neither is read from the report. When there is no such record (a run on the
+host, a report under ``.qa/work/``, no workspace) they are null and ``image_note`` says why.
+
+Exit 0 when the report was read, 2 on bad arguments, a refused path, a report that is not SARIF or is malformed (a URL that
+cannot be split, nesting too deep to read), or a redaction policy that cannot be loaded in full (nothing is written then: the
+masking would be partial): the summary then says why, never a traceback. CWE ids are read from ASCII digits only. Standard
+library only.
 """
 from __future__ import annotations
 
@@ -38,13 +44,17 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
+sys.dont_write_bytecode = True  # no compiled code beside the launcher or in _kernel/: the guard hook's pass-through needs none
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 REDACTION = HERE / "_kernel" / "policies" / "redaction.json"
+IMAGES = HERE / "_kernel" / "policies" / "container-images.json"
+LAUNCHER = HERE / "qa.py"
 MAX_BYTES = 32 << 20
 CWE_TEXT = re.compile(r"(?i)\bcwe[-/ _]?([0-9]{1,5})(?![0-9])")
 DESCRIBED_CWE = re.compile(r"\(CWE-([0-9]{1,5})\)")
@@ -62,21 +72,30 @@ def _writer():
     return module
 
 
+class PolicyUnreadable(Exception):
+    """The redaction policy is missing or cannot be loaded in full."""
+
+
 def redaction_patterns() -> List["re.Pattern[str]"]:
+    """Every pattern of the kernel's redaction policy; ``PolicyUnreadable`` when any of it cannot be loaded."""
     try:
-        policy = json.loads(REDACTION.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    found = []
-    for pattern in policy.get("patterns", []):
-        try:
-            found.append(re.compile(pattern["regex"]))
-        except (KeyError, re.error, TypeError):
-            continue
+        listed = json.loads(REDACTION.read_text(encoding="utf-8"))["patterns"]
+        found = [re.compile(pattern["regex"]) for pattern in listed]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, re.error) as exc:
+        raise PolicyUnreadable("the redaction policy cannot be loaded (%s): nothing is masked, so nothing is listed"
+                               % type(exc).__name__) from None
+    if not found:
+        raise PolicyUnreadable("the redaction policy holds no pattern: nothing is masked, so nothing is listed")
     return found
 
 
-PATTERNS = redaction_patterns()
+_LOADED: List["re.Pattern[str]"] = []
+
+
+def patterns() -> List["re.Pattern[str]"]:
+    if not _LOADED:
+        _LOADED.extend(redaction_patterns())
+    return _LOADED
 
 
 def mask_value(value: str) -> str:
@@ -105,7 +124,8 @@ def is_path(value: str) -> bool:
 
 
 def mask(text: str) -> str:
-    for pattern in PATTERNS:
+    """``text`` with every secret-shaped value masked; ``PolicyUnreadable`` when the policy that says which cannot be loaded."""
+    for pattern in patterns():
         text = pattern.sub(lambda m: mask_value(m.group(0)), text)
 
     def long_token(match: "re.Match[str]") -> str:
@@ -236,6 +256,51 @@ def triage(report: Dict[str, Any]) -> Dict[str, Any]:
     return {"tool": tool, "version": version, "results": len(alerts), "by_rule": by_rule, "by_cwe": by_cwe, "alerts": alerts}
 
 
+def recorded_executions(root: Path) -> Tuple[Dict[str, Any], Optional[str]]:
+    """``(records, None)`` from the launcher's ``state show executions``, or ``({}, why)``."""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-B", str(LAUNCHER), "--role", "verifier", "--skill", "qa-security", "state", "show",
+                               "executions"], cwd=str(root), capture_output=True, timeout=120)
+        answer = json.loads(done.stdout.decode("utf-8"))
+        if answer.get("ok") is True and isinstance(answer.get("state"), dict):
+            return answer["state"], None
+        code = answer["error"]["code"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        code = type(exc).__name__
+    if code == "no_workspace":
+        return {}, "there is no workspace here, so no run is recorded"
+    return {}, "the kernel did not say which runs are recorded (%s)" % code
+
+
+def catalog_version(image: str) -> Optional[str]:
+    """The tool version the kernel's image catalog holds for ``image``, or None when it holds none."""
+    try:
+        listed = json.loads(IMAGES.read_text(encoding="utf-8"))["images"]
+        return next((entry.get("tool_version") for entry in listed if entry.get("image") == image), None)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+
+
+def pinned_image(root: Path, report: str) -> Dict[str, Optional[str]]:
+    """``image``, ``image_version`` and ``image_note`` of the run that stored ``report``, from the kernel's record of it."""
+    def answer(note: Optional[str], image: Optional[str] = None, version: Optional[str] = None) -> Dict[str, Optional[str]]:
+        return {"image": image, "image_version": version, "image_note": note}
+    parts = PurePosixPath(report).parts
+    if len(parts) < 5 or parts[1] != "evidence" or parts[3] != "reports" or not EXECUTION_ID.fullmatch(parts[2]):
+        return answer("no image is known: this is not the report of a recorded run")
+    records, problem = recorded_executions(root)
+    if problem:
+        return answer("no image is known: " + problem)
+    record = _dict(records.get(parts[2]))
+    if not record:
+        return answer("no image is known: %s is not a recorded execution" % parts[2])
+    image = _dict(record.get("container")).get("image")
+    if not isinstance(image, str) or not image:
+        return answer("no image: the run was on the host, so the version is only what the report says")
+    version = catalog_version(image)
+    return answer(None if version else "container-images.json holds no tool version for this image", image, version)
+
+
 def detections(triaged: Dict[str, Any], tool: str) -> List[Dict[str, Any]]:
     """The alerts as answer-key detections (``benchmark/graders/recall.py``): ``{tool, path, line, endpoint, cwe}``, one per CWE
     (or one with ``cwe`` None when the rule names none)."""
@@ -254,19 +319,23 @@ def main(argv: Sequence[str]) -> int:
     writer = _writer()
     root = Path.cwd().resolve()
     try:
+        patterns()                                        # before anything is read: with no whole policy nothing is listed
         report = read_report(root, args.sarif, writer.Refused)
         try:
             triaged = triage(report)
         except (ValueError, RecursionError) as exc:
             raise writer.Refused("the report is malformed SARIF (%s)" % type(exc).__name__) from None
+        triaged.update(pinned_image(root, args.sarif))
         out = args.out or ".qa/work/security/triage-%s.json" % re.sub(r"[^A-Za-z0-9_.-]", "_", PurePosixPath(args.sarif).stem)
         if os.path.isabs(out):
             raise writer.Refused("--out must be a path under .qa/work/")
         written = writer.write_new(out, (json.dumps(triaged, indent=1, sort_keys=True) + "\n").encode("utf-8"), root)
-    except (writer.Refused, OSError) as exc:
-        print(json.dumps({"ok": False, "error": str(exc) if isinstance(exc, writer.Refused) else type(exc).__name__}, sort_keys=True))
+    except (writer.Refused, PolicyUnreadable, OSError) as exc:
+        said = isinstance(exc, (writer.Refused, PolicyUnreadable))
+        print(json.dumps({"ok": False, "error": str(exc) if said else type(exc).__name__}, sort_keys=True))
         return 2
-    print(json.dumps({"ok": True, "out": written, "tool": triaged["tool"], "version": triaged["version"], "results": triaged["results"],
+    print(json.dumps({"ok": True, "out": written, "tool": triaged["tool"], "version": triaged["version"], "image": triaged["image"],
+                      "image_version": triaged["image_version"], "image_note": triaged["image_note"], "results": triaged["results"],
                       "by_rule": triaged["by_rule"], "by_cwe": triaged["by_cwe"]}, sort_keys=True))
     return 0
 

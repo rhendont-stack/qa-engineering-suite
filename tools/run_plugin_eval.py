@@ -3,6 +3,7 @@ and a stage cap.
 
 Usage: python3 -I tools/run_plugin_eval.py --skill NAME [--case GLOB] [--runs N] --model MODEL [--judge-model MODEL]
        --budget-usd N --ledger PATH --stage NAME --stage-cap-usd N --out DIR [--commit REV] [--with-plugin DIR]...
+       [--held-out FILE]
 
 The wrapper refuses to run (exit 3, ``key_reachable_by_read_tools``) on a host where a process's environment can be read
 as a file (a procfs-class filesystem, ``environ_exposed``), before anything is exported: the CLI gives its runs the key
@@ -23,9 +24,17 @@ the working tree, so the plugin's name is the suite's. The export is staged befo
 - ``.claude-plugin/plugin.json`` is written as ``{"name": "qa-engineering-suite"}`` when the export has none: without a
   root manifest the CLI resolves no plugin from the export (deviation 99).
 
+Held-out prompts: ``--held-out heldout-<name>.json`` runs that table instead of the skill's own cases. The table is read from
+the export, at ``skills/<skill>/evals/``, holds ``{"skill", "trigger", "near_miss"}``, and is rendered to
+``plugin-evals/<skill>/`` by the export's own ``tools/build_evals.py``, which renders the skill's own cases too, so both kinds
+are graded alike and both come from ``REV``. That file is code of the commit under test: it runs in a process of its own (``-I``),
+with ``clean_env`` and so without the key. A table or a ``tools/build_evals.py`` that is absent or a link, a table that is not well
+formed, and a ``tools/build_evals.py`` that fails or answers anything but cases is a usage error (exit 2) before any ledger line.
+``held_out``, in the ``start`` and ``end`` lines, in ``summary.json`` and in the printed summary, names the table, or is null.
+
 Collision runs: each ``--with-plugin DIR`` (repeatable) stages another collection's skill text beside the suite. ``DIR``
 must lie strictly under the repository's ``.superpowers/collisions/``, with no symbolic link in its path or anywhere inside
-it, and hold a ``skills/*/SKILL.md``; each file it stages must be a regular file with one link; its staged name is the
+it, and hold a ``skills/*/SKILL.md``; whatever lies at a path it stages must be a regular file with one link; its staged name is the
 folder's name up to any ``@`` and must be a plugin name other than the suite's and the other collections', letter case
 aside. Otherwise the run is refused with the reason (exit 2) before anything is exported, so no ledger line is
 written. Each collection is read once, before the export: only its regular files
@@ -64,8 +73,10 @@ recorded as unknown, never as 0. The ``end`` line carries ``stage``.
 Verdicts come from each run's grader results, never from the result's ``casesPassed``, which counts every case scoring at
 least ``--threshold`` (0 here). A grader whose name starts with ``OBSERVE_PREFIX`` (``90-observe-``) only records what
 else the run loaded: it is left out of the verdict, and reported in ``observed`` (each run and case of ``summary.json``,
-each case of the printed summary). A run is ``pass`` when it has other graders and every one of them passed, ``skipped`` when
-the CLI skipped its paid graders (a skipped grader is not a passed one), and ``fail`` otherwise; the three are counted
+each case of the printed summary). When the CLI skipped a run's paid graders, the run is ``fail`` if a grader that costs nothing
+(``unpaid_graders``: one of ``UNPAID_TYPES``) has ``passed: false``, and ``skipped`` otherwise (a skipped grader is not a passed
+one); such a grader whose ``passed`` is absent or not a boolean measured nothing, and is a shape problem.
+Any other run is ``pass`` when it has other graders and every one of them passed, and ``fail`` otherwise; the three are counted
 apart. A result value of an unexpected JSON type is recorded in the ``end`` line's ``shape_problems`` and makes the status
 ``failed``. A selected case the result does not hold, and a result case that was not selected, are named in
 ``runs_mismatch`` with the cases whose run count differs. A run the CLI reports as stopped at its case's own
@@ -82,11 +93,17 @@ and delivered afterwards.
 
 ``DIR`` must resolve, symbolic links included, under the repository's ``.superpowers/`` and never under ``skills/``, and
 must not already hold a result. It receives ``result.json`` and ``results/`` (the CLI's), ``cli-stdout.txt``,
-``cli-stderr.txt``, ``summary.json`` (per case: runs, passes, fails, skipped, and each run's verdict and grader results)
-and ``costs.jsonl`` (the ``end`` line again). Once the CLI has returned, every file under ``DIR`` is scanned on every
-path, the ledger failure and any exception included, and the key's forms (``redact_bytes``) are replaced by the marker.
-Symbolic links are not followed. A directory the scan cannot list and a file it cannot read, redact or write back are
-named on stderr and in the printed summary's ``unscanned``, and the scan goes on past them.
+``cli-stderr.txt``, ``summary.json`` and ``costs.jsonl`` (the ``end`` line again). Once the CLI has returned, every file under
+``DIR`` is scanned on every path, the ledger failure and any exception included, and the key's forms (``redact_bytes``) are
+replaced by the marker. Symbolic links are not followed; they are named on stderr on every path too. A directory the scan
+cannot list and a file it cannot read, redact or write back are named on stderr and in the printed summary's ``unscanned``,
+and the scan goes on past them.
+
+``summary.json`` holds ``run_id``, ``skill``, ``held_out``, ``status``, ``cost_usd``, ``verdicts`` (the runs of each verdict) and
+``cases``. Each case has ``name``, ``runs_per_case`` (as the CLI reports it), ``runs``, the counts ``passes``, ``fails`` and
+``skipped``, and ``observed`` (per observation, the runs in which it passed). Each run has ``verdict``, ``passed``, ``error``,
+``cost_usd``, ``judge_cost_usd``, ``duration_seconds``, ``turns``, ``skipped_paid_graders``, ``observed`` (per observation, whether
+it passed) and ``graders`` (the CLI's grader results).
 
 Exit codes: 0 the run finished and was recorded with status ``ok``; 1 it was recorded with another status (``failed``,
 ``partial``, ``runs_mismatch``, ``timeout``, ``interrupted``), its evidence was not fully saved, or a path under ``DIR``
@@ -117,7 +134,7 @@ import unicodedata
 import uuid
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 
 def _load_harness() -> Any:
@@ -135,7 +152,6 @@ check_budget = _harness.check_budget
 run_cap = _harness.run_cap
 redact_bytes = _harness.redact_bytes
 redact = _harness.redact
-key_forms = _harness.key_forms
 now_utc = _harness.now_utc
 MARKER = _harness.MARKER
 in_quiet_window = _harness.in_quiet_window
@@ -178,6 +194,9 @@ HELD_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 # A grader whose name starts with this records what else a run loaded (``tools/build_evals.py`` renders them from a trigger
 # entry's ``observe``): ``verdicts`` reports it apart and never counts it in the run's verdict.
 OBSERVE_PREFIX = "90-observe-"
+# The grader types the CLI decides without a model call. Any other type, and one that cannot be read, may be a paid one.
+UNPAID_TYPES = ("regex", "tool_used", "tool_order", "file_exists")
+GRADER_TYPE = re.compile(r"^type:[ \t]*([a-z_]+)[ \t]*$", re.M)
 # Where a collection staged by ``--with-plugin`` must lie (under the repository), and where the export holds it.
 COLLISIONS = (".superpowers", "collisions")
 WITH_ROOT = "_with"
@@ -185,6 +204,8 @@ WITH_ROOT = "_with"
 # agents, manifests) is copied.
 STAGED_SKILL_TEXT = re.compile(r"skills/[^/]+/SKILL\.md\Z|skills/[^/]+/references/[^/]+\.md\Z")
 PLUGIN_NAME_RULE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+# The name of a held-out prompt table, directly under a skill's ``evals/``.
+HELD_OUT_NAME = re.compile(r"heldout-[a-z0-9]+(?:-[a-z0-9]+)*\.json\Z")
 
 
 class Refusal(Refused):
@@ -514,14 +535,92 @@ def export(rev: str, target: Path, home: Path) -> str:
     return sha
 
 
-def stage(export_root: Path, skill: str) -> Dict[str, Any]:
-    """Copies the skill's cases to ``plugin-evals/<skill>/``, removes every ``skills/*/evals/`` and writes the root manifest
-    when there is none. ``SystemExit(2)`` when the skill has no plugin eval cases."""
+# Run with ``-I -c`` and the arguments ROOT SKILL TABLE: what ROOT's own tools/build_evals.py makes of TABLE, as JSON.
+RENDER = """
+import importlib.util, json, sys
+from pathlib import Path
+root, skill = Path(sys.argv[1]), sys.argv[2]
+spec = importlib.util.spec_from_file_location("qa_build_evals", str(root / "tools" / "build_evals.py"))
+builder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(builder)
+table, skills = json.loads((root / sys.argv[3]).read_text(encoding="utf-8")), builder.catalog_skills(root)
+problems = ["the export has no catalog"] if skills is None else builder.table_problems(table, skill, skills, held_out=True)
+print(json.dumps({"problems": problems, "cases": {} if problems else builder.render_cases(table)}))
+"""
+RENDER_TIMEOUT = 60
+CASE_FILE = re.compile(r"[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*)+\Z")
+
+
+def held_out_cases(export_root: Path, skill: str, name: str) -> Dict[str, str]:
+    """``{path under the eval directory: text}`` of the cases of the export's held-out table ``name``, rendered by the
+    export's ``tools/build_evals.py`` in a process of its own (``RENDER``), which gets no key and whose answer is data.
+    ``SystemExit(2)`` when either file is absent or a link, the table is not well formed, or that process fails or answers
+    anything else; the message quotes no prompt."""
+    path = export_root / "skills" / skill / "evals" / name
+    where = "skills/%s/evals/%s" % (skill, name)
+    if path.is_symlink() or not path.is_file():
+        raise usage_error("%s is not a regular file of the export" % where)
+    source = export_root / "tools" / "build_evals.py"
+    if source.is_symlink() or not source.is_file():
+        raise usage_error("tools/build_evals.py is not a regular file of the export")
+    try:
+        json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise usage_error("%s: not readable JSON (%s)" % (where, type(exc).__name__))
+    failed = "the export's tools/build_evals.py cannot render %s: " % where
+    with tempfile.TemporaryDirectory(prefix="qa-plugin-eval-render-") as home:
+        try:                                   # -B: the export holds the commit's files only
+            done = subprocess.run([sys.executable, "-I", "-B", "-c", RENDER, str(export_root), skill, where], cwd=home,
+                                  env=clean_env(Path(home), Path(home)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=RENDER_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise usage_error(failed + type(exc).__name__)
+    if done.returncode != 0:
+        raise usage_error(failed + "it ended with exit code %d" % done.returncode)
+    try:
+        answer = json.loads(done.stdout.decode("utf-8"))
+        problems, cases = answer["problems"], answer["cases"]
+        fits = (isinstance(problems, list) and isinstance(cases, dict) and bool(problems or cases)
+                and all(CASE_FILE.match(rel) and isinstance(text, str) for rel, text in cases.items()))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        fits = False
+    if not fits:
+        raise usage_error(failed + "its answer is not a set of case files")
+    if problems:
+        raise usage_error("%s: %s" % (where, "; ".join(str(problem) for problem in problems)))
+    return cases
+
+
+def unpaid_graders(cases: Path) -> Dict[str, Set[str]]:
+    """Per case folder under ``cases``, the names of its ``graders/*.md`` whose frontmatter states a type of ``UNPAID_TYPES``.
+    A file that is a link, cannot be read or states no such type is left out: nothing shows that it costs nothing."""
+    found: Dict[str, Set[str]] = {}
+    for path in sorted(cases.glob("*/graders/*.md")):
+        try:
+            text = "" if path.is_symlink() or not path.is_file() else path.read_bytes().decode("utf-8")
+        except (OSError, ValueError):
+            continue
+        types = GRADER_TYPE.findall(_frontmatter(text))
+        if len(types) == 1 and types[0] in UNPAID_TYPES:
+            found.setdefault(path.parent.parent.name, set()).add(path.stem)
+    return found
+
+
+def stage(export_root: Path, skill: str, held_out: Optional[str] = None) -> Dict[str, Any]:
+    """Copies the skill's cases (or renders those of its ``held_out`` table) to ``plugin-evals/<skill>/``, removes every
+    ``skills/*/evals/`` and writes the root manifest when there is none. ``SystemExit(2)`` when the skill has no plugin eval
+    cases, or no such held-out table. ``unpaid`` in what it returns is ``unpaid_graders`` of the staged cases."""
     source = export_root / "skills" / skill / "evals" / "plugin"
     if not source.is_dir() or source.is_symlink():
         raise usage_error("skills/%s/evals/plugin is not in the export: no such skill, or it has no plugin eval cases" % skill)
     cases = export_root / CASES_ROOT / skill
-    shutil.copytree(str(source), str(cases), symlinks=True, ignore=shutil.ignore_patterns("prompts.json", "results"))
+    if held_out is None:
+        shutil.copytree(str(source), str(cases), symlinks=True, ignore=shutil.ignore_patterns("prompts.json", "results"))
+    else:
+        for name, text in held_out_cases(export_root, skill, held_out).items():
+            target = cases / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(text.encode("utf-8"))
     removed = sorted(export_root.glob("skills/*/evals"))
     for directory in removed:
         if directory.is_symlink() or not directory.is_dir():
@@ -534,7 +633,7 @@ def stage(export_root: Path, skill: str) -> Dict[str, Any]:
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(json.dumps({"name": PLUGIN_NAME}) + "\n", encoding="utf-8")
     return {"cases": cases, "eval_dir": "%s/%s" % (CASES_ROOT, skill), "evals_removed": len(removed),
-            "manifest_written": written}
+            "manifest_written": written, "unpaid": unpaid_graders(cases)}
 
 
 class _NotStaged(Exception):
@@ -578,8 +677,9 @@ def read_collection(given: str) -> Dict[str, Any]:
     of each regular file matching ``STAGED_SKILL_TEXT``) and ``sha256`` (``collection_digest``). ``SystemExit(2)``, with
     the reason, unless every rule holds: the folder lies strictly under the repository's ``.superpowers/collisions/``; no
     component of its path is a symbolic link (its absolute and resolved paths are the same); nothing inside it is a
-    symbolic link, staged or not; it can be listed and read; each file matching ``STAGED_SKILL_TEXT`` is a regular file with
-    one link; it holds a ``skills/*/SKILL.md``; and its name is a plugin name other than the suite's, letter case aside.
+    symbolic link, staged or not; it can be listed and read; each entry matching ``STAGED_SKILL_TEXT`` is a regular file with
+    one link, so a folder at such a path is refused, not passed over; it holds a ``skills/*/SKILL.md``; and its name is a
+    plugin name other than the suite's, letter case aside.
     Downloaded content is data: no file of it is run, and only skill text is copied."""
     def refused(reason: str) -> SystemExit:
         return usage_error("--with-plugin %s: %s" % (given, reason))
@@ -605,7 +705,7 @@ def read_collection(given: str) -> Dict[str, Any]:
                 rel = os.path.relpath(os.path.join(base, entry), real).replace(os.sep, "/")
                 if os.path.islink(os.path.join(base, entry)):
                     raise refused("%s inside it is a symbolic link; a collection is staged only when it holds none" % rel)
-                if entry in names and STAGED_SKILL_TEXT.match(rel):
+                if STAGED_SKILL_TEXT.match(rel):
                     try:
                         files[rel] = _single_file_bytes(os.path.join(base, entry))
                     except _NotStaged as exc:
@@ -707,13 +807,15 @@ def read_result(path: Path) -> Optional[Dict[str, Any]]:
     return doc if isinstance(doc, dict) else None
 
 
-def verdicts(doc: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
+def verdicts(doc: Dict[str, Any], unpaid: Optional[Mapping[str, Set[str]]] = None) -> Tuple[List[Dict[str, Any]], List[str]]:
     """Per case: each run's grader results and verdict, and the result's shape problems. A grader whose name starts with
     ``OBSERVE_PREFIX`` is an observation: it is left out of the verdict, and the run's ``observed`` maps its name to
-    whether it passed; the case's ``observed`` maps each such name to the number of its runs in which it passed. A run is
-    ``skipped`` when the CLI skipped its paid graders, ``pass`` when it has graders other than observations and every one
-    of those passed, and ``fail`` otherwise. ``casesPassed`` and the CLI's own run ``passed`` are not used. A ``cases``,
-    ``arms``, ``with``, run, ``graders`` or ``skippedPaidGraders`` value of an unexpected JSON type is left out and named
+    whether it passed; the case's ``observed`` maps each such name to the number of its runs in which it passed. A run whose
+    paid graders the CLI skipped is ``fail`` when a grader that ``unpaid`` (``unpaid_graders``) names for its case has ``passed:
+    false``, a measured fail, and ``skipped`` otherwise. Any other run is ``pass`` when it has graders other than observations and
+    every one of those passed, and ``fail`` otherwise. ``casesPassed`` and the CLI's own run ``passed`` are not used. A ``cases``,
+    ``arms``, ``with``, run, ``graders`` or ``skippedPaidGraders`` value of an unexpected JSON type, or such an unpaid grader's
+    ``passed`` that is not a boolean, is left out and named
     in the shape problems, which the run records as a failure; this never raises on a parsed JSON document."""
     shown: List[Dict[str, Any]] = []
     odd: List[str] = []
@@ -725,6 +827,7 @@ def verdicts(doc: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
         if not isinstance(case, dict):
             odd.append("cases[%d] is not an object" % i)
             continue
+        free = (unpaid or {}).get(case["name"], set()) if isinstance(case.get("name"), str) else set()
         arms = case.get("arms")
         made = arms.get("with") if isinstance(arms, dict) else None
         if not isinstance(made, list):
@@ -754,8 +857,11 @@ def verdicts(doc: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
                     observed[name] = grader.get("passed") is True
                 else:
                     deciding.append(grader)
-            if skipped is True:
-                verdict = "skipped"                 # a skipped grader is not a passed grader
+            if skipped is True:                     # a skipped grader is not a passed grader, nor a failed one
+                measured = [g for g in deciding if isinstance(g.get("name"), str) and g["name"] in free]
+                odd += ["%s: the grader %s's passed is not a boolean" % (where, g["name"]) for g in measured
+                        if not isinstance(g.get("passed"), bool)]
+                verdict = "fail" if any(g.get("passed") is False for g in measured) else "skipped"
             elif deciding and all(g.get("passed") is True for g in deciding):
                 verdict = "pass"
             else:
@@ -916,11 +1022,14 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     p.add_argument("--out", required=True)
     p.add_argument("--commit", default="HEAD")
     p.add_argument("--with-plugin", action="append", default=[], metavar="DIR")
+    p.add_argument("--held-out", metavar="FILE")
     args = p.parse_args(list(argv))
     if not SKILL_NAME.match(args.skill):
         raise usage_error("--skill must be a skill directory name")
     if args.case is not None and (not args.case or "/" in args.case or args.case.startswith("-")):
         raise usage_error("--case must be a case-name glob")
+    if args.held_out is not None and not HELD_OUT_NAME.match(args.held_out):
+        raise usage_error("--held-out must name a heldout-<name>.json table of the skill's evals folder")
     if not 1 <= args.runs <= 50:
         raise usage_error("--runs must be between 1 and 50")
     if not (math.isfinite(args.budget_usd) and args.budget_usd > 0):
@@ -997,7 +1106,7 @@ def _main(argv: Sequence[str], exposed: Callable[[], bool]) -> int:
             (tmp / name).mkdir()
         export_root = tmp / PLUGIN_NAME
         sha = export(args.commit, export_root, tmp / "home")
-        staged = stage(export_root, args.skill)
+        staged = stage(export_root, args.skill, args.held_out)
         try:
             selected = check_cases(staged["cases"], args.case)
             if not selected:
@@ -1034,7 +1143,8 @@ def _run(args: argparse.Namespace, key: str, exe: str, tmp: Path, export_root: P
             cap = run_cap(min(check_budget(records, args.budget_usd), stage_left))
             command = build_command(exe, export_root, args.skill, args, cap)
             start = {"event": "start", "run_id": run_id, "timestamp": now_utc(), "case_id": case_id,
-                     "config": "plugin-eval", "model": args.model, "stage": args.stage}
+                     "config": "plugin-eval", "model": args.model, "stage": args.stage,
+                     "held_out": getattr(args, "held_out", None)}
             append_bytes(ledger.path, json_bytes(start, key))
     except Refused as exc:
         return refuse(str(exc), getattr(exc, "kind", None), key)
@@ -1051,6 +1161,8 @@ def _run(args: argparse.Namespace, key: str, exe: str, tmp: Path, export_root: P
                 for path in scan["unscanned"]:
                     emit("NOT SCANNED FOR THE KEY, check it before sharing anything under --out: %s" % path, key,
                          sys.stderr)
+                if scan["links"]:
+                    emit("symbolic links under --out, not followed: %s" % ", ".join(scan["links"]), key, sys.stderr)
     finally:
         for number in sorted(set(held)):       # a termination signal that arrived meanwhile, delivered now
             signal.raise_signal(number)
@@ -1060,10 +1172,11 @@ def _run(args: argparse.Namespace, key: str, exe: str, tmp: Path, export_root: P
     if scan["unscanned"]:
         problems.append("%d path(s) under --out not scanned for the key" % len(scan["unscanned"]))
     if scan["links"]:
-        problems.append("symbolic links under --out, not followed: %s" % ", ".join(scan["links"]))
+        problems.append("%d symbolic link(s) under --out not followed" % len(scan["links"]))
     for problem in problems:
         emit(problem + " (the ledger line was written)", key, sys.stderr)
-    summary = {"run_id": run_id, "status": status, "stage": args.stage, "cost_usd": cost, "cost_unknown": cost is None,
+    summary = {"run_id": run_id, "status": status, "stage": args.stage, "held_out": getattr(args, "held_out", None),
+               "cost_usd": cost, "cost_unknown": cost is None,
                "out": str(out), "redacted_files": scan["redacted"], "unscanned": scan["unscanned"],
                "cases": [{"name": c["name"], "runs": len(c["runs"]), "passes": c["passes"], "fails": c["fails"],
                           "skipped": c["skipped"], "observed": c["observed"]} for c in shown]}
@@ -1086,7 +1199,7 @@ def _end_record(args: argparse.Namespace, tmp: Path, sha: str, staged: Dict[str,
     doc = None if outcome["interrupted"] else read_result(out / "result.json")
     cost = _amount(doc.get("costUsd")) if doc is not None else None
     duration = _amount(doc.get("durationSeconds")) if doc is not None else None
-    shown, odd = verdicts(doc) if doc is not None else ([], [])
+    shown, odd = verdicts(doc, staged.get("unpaid")) if doc is not None else ([], [])
     mismatched = runs_differ(shown, args.runs, cases)
     reported = [r["error"] for c in shown for r in c["runs"] if r["error"]]
     stops = [e for e in reported if isinstance(e, str) and TURN_LIMIT.search(e)]
@@ -1109,7 +1222,8 @@ def _end_record(args: argparse.Namespace, tmp: Path, sha: str, staged: Dict[str,
     record = {"event": "end", "run_id": run_id, "timestamp": now_utc(), "case_id": case_id, "config": "plugin-eval",
               "model": args.model, "judge_model": args.judge_model, "engine": "claude plugin eval", "skill": args.skill,
               "stage": args.stage, "stage_cap_usd": args.stage_cap_usd, "projected_usd": projected,
-              "case_glob": args.case, "cases": cases, "runs": args.runs, "commit": sha, "exit_code": outcome["exit_code"],
+              "case_glob": args.case, "held_out": getattr(args, "held_out", None), "cases": cases, "runs": args.runs,
+              "commit": sha, "exit_code": outcome["exit_code"],
               "partial": doc.get("partial") if doc is not None else None,
               "partial_reason": doc.get("partialReason") if doc is not None else None,
               "cost_usd": cost, "cost_unknown": cost is None, "duration_ms": _millis(duration),
@@ -1140,7 +1254,8 @@ def _record(args: argparse.Namespace, key: str, tmp: Path, sha: str, staged: Dic
         status, shown, cost = "failed", [], None
         line = json_bytes({"event": "end", "run_id": run_id, "timestamp": now_utc(), "case_id": case_id,
                            "config": "plugin-eval", "model": args.model, "engine": "claude plugin eval",
-                           "skill": args.skill, "stage": args.stage, "cases": cases, "runs": args.runs, "commit": sha,
+                           "skill": args.skill, "stage": args.stage, "held_out": getattr(args, "held_out", None),
+                           "cases": cases, "runs": args.runs, "commit": sha,
                            "exit_code": outcome.get("exit_code"), "cost_usd": None, "cost_unknown": True,
                            "status": status, "with_plugins": with_record(getattr(args, "collections", [])),
                            "record_error": type(exc).__name__}, key)
@@ -1156,7 +1271,8 @@ def _record(args: argparse.Namespace, key: str, tmp: Path, sha: str, staged: Dic
             append_bytes(out / "costs.jsonl", line)
         (out / "cli-stdout.txt").write_bytes(redact_bytes(outcome["stdout"].encode("utf-8", "backslashreplace"), key))
         (out / "cli-stderr.txt").write_bytes(redact_bytes(outcome["stderr"].encode("utf-8", "backslashreplace"), key))
-        (out / "summary.json").write_bytes(json_bytes({"run_id": run_id, "skill": args.skill, "status": status,
+        (out / "summary.json").write_bytes(json_bytes({"run_id": run_id, "skill": args.skill,
+                                                       "held_out": getattr(args, "held_out", None), "status": status,
                                                        "cost_usd": cost, "verdicts": counts_of(shown), "cases": shown},
                                                       key, indent=2))
     except Exception as exc:                   # the end line is written; evidence that cannot be saved is said

@@ -46,6 +46,13 @@ DEFAULT_MODULES = ("status", "gate", "ledger", "canonical", "compare", "trace") 
 # python:3.12-slim (Python 3.12.16), the index digest the mutmut corpus capture was produced in (python:3-slim is 3.15, for
 # which pyyaml 6.0.3 has no wheel).
 IMAGE = "python@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
+# The tests of these modules build git work trees and skip without git, which IMAGE does not have (deviation 121), so a run that
+# measures one of them uses the catalog image whose recorded ``tools`` hold git and Python 3.12.16. The ``ci`` leg ran there
+# (EXE-01MAG44SZD9ZZXCQJYQ9ASG7EE): all 1366 mutants reached a test, 1102 killed and 264 survived. That run installed only the
+# second file of REQUIREMENTS, which was enough for the ``ci`` tests; the install printed below, of both, has not run in it.
+NEED_GIT = ("ci",)
+GIT_IMAGE_ID = "semgrep"
+POLICY = Path(__file__).resolve().parents[1] / "shared" / "policies" / "container-images.json"
 LAUNCHER = "skills/qa-mutation/scripts/qa.py"
 CONVERTER = "skills/qa-mutation/scripts/mutmut_to_report.py"
 REPORT = "{evidence}/kernel-mutation.json"
@@ -59,7 +66,7 @@ REQUIREMENTS = ("requirements-dev.txt", "tests/corpus/producers/mutmut_mutation/
 # ``src``, at the project root (``src/<kind>`` would make it look vendored, with its manifest missing).
 RESOURCES = ("schemas", "policies", "templates")
 ALSO_COPY = (("pytest.ini", "fixtures", "shared/kernel", "shared/launcher", "shared/policies", "shared/schemas",
-              "shared/templates") + RESOURCES)
+              "shared/templates", "tools") + RESOURCES)
 # mutmut names a mutant after its file's path with a leading ``src.`` removed, and the tests import the kernel as ``qa``
 # (pytest.ini puts shared/kernel on the path), so the run mutates the kernel through ``src/qa``, a link made in the project
 # copy. The unmutated kernel stays in ``mutants/shared/kernel`` for the tests that start it in a subprocess.
@@ -120,8 +127,20 @@ def run_script() -> str:
         "python3 %s %s --out %s" % (CONVERTER, CONVERTED_FROM, REPORT)])
 
 
-def command() -> List[str]:
-    return ["python3", LAUNCHER, "--role", "verifier", "--skill", "qa-mutation", "run", "--container", IMAGE,
+def image_for(modules: List[str]) -> str:
+    """One run has one image: the catalog's image with git when any of ``modules`` needs it, else ``IMAGE``."""
+    if not any(name in NEED_GIT for name in modules):
+        return IMAGE
+    images = json.loads(POLICY.read_text(encoding="utf-8"))["images"]
+    found = [entry["image"] for entry in images if entry["id"] == GIT_IMAGE_ID]
+    if not found:
+        raise Refused("image_not_in_catalog", image=GIT_IMAGE_ID, catalog=str(POLICY),
+                      detail="the modules that need git run in this image, which the catalog no longer lists")
+    return found[0]
+
+
+def command(image: str) -> List[str]:
+    return ["python3", LAUNCHER, "--role", "verifier", "--skill", "qa-mutation", "run", "--container", image,
             "--install", install_command(), "--timeout", str(TIMEOUT_SECONDS), "--report", "mutation:" + REPORT,
             "--", "sh", "-c", run_script()]
 
@@ -157,6 +176,7 @@ def main(argv: List[str]) -> int:
     out = Path(args.out)
     try:
         modules = parse_modules(args.modules)
+        image = image_for(modules)
         data = ("\n".join(config_lines(modules)) + "\n").encode("utf-8")
         _refuse_existing(out / "setup.cfg", data, args.force)
     except Refused as refused:
@@ -164,8 +184,8 @@ def main(argv: List[str]) -> int:
         return 2
     out.mkdir(parents=True, exist_ok=True)
     (out / "setup.cfg").write_bytes(data)
-    words = command()
-    print(json.dumps(dict(ok=True, config=str(out / "setup.cfg"), modules=modules, image=IMAGE, argv=words,
+    words = command(image)
+    print(json.dumps(dict(ok=True, config=str(out / "setup.cfg"), modules=modules, image=image, argv=words,
                           command=" ".join(shlex.quote(word) for word in words), note=UNTRACKED_NOTE), sort_keys=True))
     return 0
 

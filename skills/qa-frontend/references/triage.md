@@ -26,13 +26,15 @@ One finding per problem, each written to `.qa/work/frontend/<name>.json` with Wr
   "reproduction_steps": ["Open public/team.html at line 63", "Load /team in a browser with a screen reader and move to the image"],
   "impact": "A screen reader announces the image by its file name or not at all.",
   "probable_cause": "public/team.html:63 the img element has no alt attribute",
-  "recommendation": "Give the image an alt text that says what it shows, or alt=\"\" if it is decorative; nothing was changed here.",
+  "recommendation": "Give the image an alt text that says what it shows, or alt=\"\" if it is decorative.",
   "refs": {"rule": "img-without-alt", "location": "public/team.html", "wcag": ["1.1.1"]}
 }
 ```
 
 - `title` and `probable_cause` start with `path:line`: the line as the scan's `at` gives it or as Read numbers it, never a line counted by eye.
-- `refs.rule` is the scan's rule id, or `static-review` for a problem you read that no rule lists. `refs.location` and `component.path` are the file. Leave out `key_attributes`: the container leg's result for the same rule in the same file is then a new sighting of this finding, not a second one.
+- `refs.rule` is the scan's rule id, or `static-review` for a problem you read that no rule lists. `refs.location` and `component.path` are the file. For a rule of the scan, leave out `key_attributes`: the container leg's result for the same rule in the same file is then a new sighting of this finding, not a second one.
+- A `static-review` finding carries `"key_attributes": {"defect": "<defect>"}`, a few words that name what is wrong (`no visible focus style`): without it, the kernel takes the second problem you read in a file for the first one.
+- `created: false` from `finding add` means that the kernel matched a finding already on record and kept that record's text, not yours. Read it: the same problem is updated by its ID (`finding update`); a different one has a `defect` of its own and is added again.
 - `refs.wcag` lists WCAG 2.2 criteria by number (`"1.4.10"`), `refs.cwe` a CWE (`"CWE-20"`), `refs.wcag_related` a criterion the problem touches but does not fail as written.
 - The recommendation says what to change; you change nothing.
 
@@ -75,4 +77,4 @@ Read the page's scripts and styles for these. Each is a `suspected` finding with
 - axe (`axe` report): each violation opens a finding of the run's category, `accessibility`, with the axe rule as `refs.rule` and the page path (`/`) as its place; it carries no WCAG reference of its own. Read the rule's WCAG tags in the stored report (`.qa/evidence/<EXE>/reports/axe.json`), add them with `finding update <FND> --json <file>` (`refs.wcag`, the anchor, `confirmed` with the EXE and your static finding's `path:line` in `evidence`), then make your static finding for the same problem its duplicate (two records of one problem, above).
 - Playwright (`junit` report): each test case is a result of the run; a failed one names the page, the viewport and what failed. Record one finding per problem (not per viewport), `confirmed` with the EXE and the failed test case names in `evidence`.
 - Lighthouse (`lighthouse` report): the scores and lab metrics are measurements of the run, never findings and never a verdict. A failing audit you report is a finding of its own, `probable` with the EXE.
-- Baseline comparisons (`baseline compare`): each `changed` screenshot is one finding, `suspected`: category `usability`, anchor `FUNC-I1`, `refs.rule` `visual-baseline`, `component.path` and `refs.location` the page's source file (step 2), the page and viewport in the title, and in `evidence` the run's EXE, `.qa/evidence/<EXE>/attachments/<id>.png`, and the baseline's execution and attachment from `baseline list`. It says the stored bytes differ from the accepted ones, not that the page is wrong: the user opens both files and decides. `same` and `no_baseline` open nothing.
+- Baseline comparisons (`baseline compare`): each `changed` screenshot is one finding, `suspected`: category `usability`, anchor `FUNC-I1`, `refs.rule` `visual-baseline`, `component.path` and `refs.location` the page's source file (step 2), the page and viewport in the title, `"key_attributes": {"screenshot": "<name>"}` with the name you compared, and in `evidence` the run's EXE, `.qa/evidence/<EXE>/attachments/<id>.png`, and the baseline's execution and attachment from `baseline list`. It says the stored bytes differ from the accepted ones, not that the page is wrong: the user opens both files and decides. The name holds the page and the viewport, so a page that changed at two viewports is two findings, and `created: false` is the same page and viewport seen again: update that finding by its ID. `same` and `no_baseline` open nothing.

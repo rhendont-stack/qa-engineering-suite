@@ -213,11 +213,11 @@ def test_html_report_is_byte_deterministic(st):
 def test_html_report_shows_bundle_comparisons(st_with_bundle):
     parsed = Page(render_html(st_with_bundle))
     assert [title for tag, title in parsed.headings if tag == "h3" and title.startswith("BUNDLE-")] == ["BUNDLE-001", "BUNDLE-002"]
-    assert parsed.table("Comparisons", 0)[0] == ["Local", "Remote", "Commit", "Matching", "Differences"]
+    assert parsed.table("Comparisons", 0)[0] == ["Local", "Remote", "Commit", "Matching", "Remote pinned", "Differences"]
     first, second = parsed.table("Comparisons", 0)[1:], parsed.table("Comparisons", 1)[1:]
     assert [row[:4] for row in first] == [[LOCAL, REMOTE, COMMIT, "false"]]
     assert [row[:4] for row in second] == [[LOCAL, REMOTE, COMMIT, "true"]]
-    assert "new_failures: 1" in first[0][4].split("\n") and "new_failures: 0" in second[0][4].split("\n")
+    assert "new_failures: 1" in first[0][5].split("\n") and "new_failures: 0" in second[0][5].split("\n")
     facts = dict(row for row in parsed.table("BUNDLE-001")[1:])
     assert facts["SHA-256"] == st_with_bundle["bundles"]["BUNDLE-001"]["sha256"] and facts["Imported executions"] == "1"
     imported = parsed.table("Imported executions", 0)

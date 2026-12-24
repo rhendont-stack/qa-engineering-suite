@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -665,6 +666,95 @@ def test_sarif_triage_refuses_reports_outside_qa_links_and_non_sarif(tmp_path):
         code, out, _ = run(TRIAGE, "--sarif", rel, "--out", bad_out, cwd=root)
         assert (code, out["ok"]) == (2, False), bad_out
     assert run(TRIAGE, "--sarif", rel, cwd=root)[0] == 0
+
+
+def triage_copy(tmp_path, policy):
+    """The skill's scripts beside a redaction policy of ``policy`` bytes, or none."""
+    scripts = tmp_path / "skill" / "scripts"
+    (scripts / "_kernel" / "policies").mkdir(parents=True)
+    for name in ("sarif_triage.py", "unicode_scan.py"):
+        shutil.copy(str(TRIAGE.with_name(name)), str(scripts / name))
+    if policy is not None:
+        (scripts / "_kernel" / "policies" / "redaction.json").write_bytes(policy)
+    return scripts / "sarif_triage.py"
+
+
+POLICY = (SKILL / "scripts" / "_kernel" / "policies" / "redaction.json").read_bytes()
+
+
+@pytest.mark.parametrize("label, policy", [
+    ("missing", None), ("not-json", b"{"), ("nested", b"[" * 200000 + b"]" * 200000), ("not-an-object", b"[]"),
+    ("no-patterns", b"{}"), ("empty", json.dumps({"patterns": []}).encode()),
+    ("one-does-not-compile", json.dumps({"patterns": json.loads(POLICY)["patterns"] + [{"kind": "x", "regex": "("}]}).encode()),
+    ("one-has-no-regex", json.dumps({"patterns": json.loads(POLICY)["patterns"] + [{"kind": "x"}]}).encode()),
+    ("not-utf8", b"\xff" + POLICY)], ids=lambda value: value if isinstance(value, str) else "")
+def test_sarif_triage_refuses_or_records_an_unloadable_redaction_policy(tmp_path, label, policy):
+    """FND-045: with a policy it cannot load in full, the triage writes nothing and says why, since what it would write could
+    hold what the policy masks. The same scripts beside the whole policy work."""
+    root = tmp_path / "p"
+    root.mkdir()
+    rel = stored(root, "r.sarif", {"runs": []})
+    code, out, err = run(triage_copy(tmp_path / "bad", policy), "--sarif", rel, cwd=root)
+    assert (code, out["ok"]) == (2, False) and "redaction policy" in out["error"] and "Traceback" not in err, (label, out, err)
+    assert not (root / ".qa" / "work").exists()
+    module = load(triage_copy(tmp_path / "library", policy), "qa_security_sarif_triage_" + re.sub(r"\W", "_", label))
+    with pytest.raises(module.PolicyUnreadable):                # a caller that loads the module gets no unmasked text either
+        module.mask("text")
+    assert run(triage_copy(tmp_path / "good", POLICY), "--sarif", rel, cwd=root)[0] == 0
+
+
+def gitleaks_report():
+    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "gitleaks", "version": "v8.0.0"}}, "results": []}]}
+
+
+def pinned(tool):
+    images = json.loads((REPO / "shared" / "policies" / "container-images.json").read_text(encoding="utf-8"))["images"]
+    return next(entry for entry in images if entry["id"] == tool)
+
+
+def test_sarif_triage_names_the_pinned_image_beside_the_declared_version(tmp_path, monkeypatch):
+    """FND-047: the scanner's version is what its report says; the image is the one the kernel recorded for the run, with the
+    version the image catalog holds for it. Without such a record the triage names no image and says why."""
+    root = tmp_path / "p"
+    root.mkdir()
+    code, out, err = run(TRIAGE, "--sarif", stored(root, "g.sarif", gitleaks_report()), cwd=root)
+    assert code == 0 and (out["version"], out["image"], out["image_version"]) == ("v8.0.0", None, None) and out["image_note"], (out, err)
+
+    module = load(TRIAGE, "qa_security_sarif_triage_i")
+    exe = "EXE-01M78FYXXG643T8CVM5YF97R0V"
+    entry = pinned("gitleaks")
+    rel = ".qa/evidence/%s/reports/g.sarif" % exe
+    records = {exe: {"isolation": "container", "container": {"image": entry["image"]}}}
+    monkeypatch.setattr(module, "recorded_executions", lambda root: (records, None))
+    assert module.pinned_image(root, rel) == {"image": entry["image"], "image_version": entry["tool_version"], "image_note": None}
+    unknown = "example.invalid/x@sha256:" + "0" * 64
+    records[exe] = {"isolation": "container", "container": {"image": unknown}}
+    found = module.pinned_image(root, rel)
+    assert (found["image"], found["image_version"]) == (unknown, None) and "container-images.json" in found["image_note"]
+    records[exe] = {"isolation": "host"}
+    assert module.pinned_image(root, rel)["image"] is None and "host" in module.pinned_image(root, rel)["image_note"]
+    records.clear()
+    assert "not a recorded execution" in module.pinned_image(root, rel)["image_note"]
+    for other in (".qa/work/security/g.sarif", ".qa/evidence/%s/ingested/g.sarif" % exe):
+        assert module.pinned_image(root, other)["image"] is None and "not the report of a recorded run" in module.pinned_image(root, other)["image_note"]
+
+
+def test_sarif_triage_reads_the_run_through_the_launcher(tmp_path):
+    root = tmp_path / "p"
+    root.mkdir()
+    def kernel(*args, role="verifier", skill="qa-security"):
+        done = subprocess.run([sys.executable, "-I", "-B", str(TRIAGE.with_name("qa.py")), "--role", role, "--skill", skill] + list(args),
+                              cwd=str(root), capture_output=True, text=True, timeout=120, env={"PATH": os.environ["PATH"], "HOME": str(root)})
+        return json.loads(done.stdout)
+    kernel("init", role="user", skill="user")
+    kernel("config", "set", "project.trust", "trusted", "--approval", "This is our own project; run it here.", role="user", skill="user")
+    (root / "write.py").write_text("import shutil, sys\nshutil.copy('g.json', sys.argv[1])\n", encoding="utf-8")
+    (root / "g.json").write_text(json.dumps(gitleaks_report()), encoding="utf-8")
+    ran = kernel("run", "--report", "sarif:{evidence}/g.sarif", "--", sys.executable, "write.py", "{evidence}/g.sarif")
+    code, out, err = run(TRIAGE, "--sarif", ".qa/evidence/%s/reports/g.sarif" % ran["execution"], cwd=root)
+    assert code == 0 and out["image"] is None and "on the host" in out["image_note"], (ran, out, err)
+    listing = json.loads((root / out["out"]).read_text(encoding="utf-8"))
+    assert [listing[k] for k in ("version", "image", "image_version", "image_note")] == ["v8.0.0", None, None, out["image_note"]]
 
 
 def malformed(root, name, text):

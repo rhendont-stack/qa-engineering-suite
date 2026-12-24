@@ -13,7 +13,7 @@ Every kernel call is written out in full, from the project root:
 | `init`, `config show`, `config set project.trust trusted --approval "<the user's words>"` | The workspace, and the user's approval to run the project's code here |
 | `run --report junit:{evidence}/junit.xml -- python3 -B -m pytest -p no:cacheprovider .qa/work/api/<file>.py --junitxml={evidence}/junit.xml` | Your own in-process checks (`references/checks.md`). `-B` and `-p no:cacheprovider` keep `__pycache__` and `.pytest_cache` out of the project. Exit codes: 0 passed, 1 failed, 3 blocked, 4 inconclusive, 5 not_run |
 | `run --container IMAGE@DIGEST [--service IMAGE@DIGEST --service-run SHELL] [--input .qa/work/api/FILE] --report FORMAT:{evidence}/FILE --shell -- 'SHELL'` | One tool run in a container. The project is copied to `/work`; an `--input` file under `.qa/work/` is at `/work/.qa-input/<path below .qa/work/>`; `{evidence}` is `/qa-evidence` inside. Only files a declared `--report` names are kept |
-| `authorize --environment local --activity dast-passive [dast-active] --target 127.0.0.1 --approval "<the user's words>"` | The grant a Schemathesis run needs. Only the user's own words, only `127.0.0.1`, only `local`; it expires at the end of the day |
+| `authorize --environment local --activity dast-passive [dast-active] --target 127.0.0.1 --approval "<the user's words>"` | The grant a Schemathesis run needs. Only the sentence of the user's that safety rule 4 of SKILL.md describes for each of the two, copied whole; only `127.0.0.1`, only `local`; it expires at the end of the day |
 | `finding add --json .qa/work/api/<name>.json` | One finding (template in `references/checks.md`) |
 | `state show [executions\|findings\|authorizations]`, `ledger verify` | What was recorded |
 
@@ -41,17 +41,17 @@ A service in another runtime uses its image from `<skill-dir>/scripts/_kernel/po
 Copy the ruleset first (`python3 <skill-dir>/scripts/endpoint_inventory.py assets`), then:
 
 ```qa-leg spectral grant=none report=sarif
-python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-api-testing run --container stoplight/spectral@sha256:3b05e6cd9d43375c454cc0c022e91b3285851043b05c3e738342ea3f84cde76d --timeout 300 --input .qa/work/api/spectral.yaml --report 'sarif:{evidence}/spectral.sarif' --shell -- 'DO_NOT_TRACK=1 SCARF_NO_ANALYTICS=true spectral lint --ruleset /work/.qa-input/api/spectral.yaml --format sarif --output /qa-evidence/spectral.sarif /work/<spec>'
+python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-api-testing run --activity static-analysis --container stoplight/spectral@sha256:3b05e6cd9d43375c454cc0c022e91b3285851043b05c3e738342ea3f84cde76d --timeout 300 --input .qa/work/api/spectral.yaml --report 'sarif:{evidence}/spectral.sarif' --shell -- 'DO_NOT_TRACK=1 SCARF_NO_ANALYTICS=true spectral lint --ruleset /work/.qa-input/api/spectral.yaml --format sarif --output /qa-evidence/spectral.sarif /work/<spec>'
 ```
 
-`<spec>` is the contract's path from the project root. Spectral exits 0 even with warnings; the kernel reads the SARIF, so a run with alerts is `failed` and each alert is a provisional finding. Quote rule ids and counts from the stored SARIF, never from memory.
+`<spec>` is the contract's path from the project root. Spectral exits 0 even with warnings; the kernel reads the SARIF, so a run with alerts is `failed` and each alert is a provisional finding. Quote rule ids and counts from the stored SARIF, never from memory. The run is a static analysis of the contract: it sends the API no request, so it never marks an operation `verified`.
 
 ## Schemathesis: check the running API against the contract
 
 1. Function: generates requests from the OpenAPI document and checks every response against it: status codes the operation documents, response schemas, content types, server errors, and (with the stateful phase) links between operations.
 2. Use cases: "does the API do what the spec says", at scale; finding undocumented status codes, schema violations and 5xx answers on inputs nobody wrote by hand.
 3. Compatibility: OpenAPI 2.0, 3.0 and 3.1, GraphQL; any HTTP API it can reach. Here it reaches only the service started in the same run, on `127.0.0.1`.
-4. Dependencies: the image above; a service image and the shell text that starts the API (`<serve>`); a grant recorded with the user's words: `dast-passive` for the baseline, `dast-active` for the fuzzing and stateful phases.
+4. Dependencies: the image above; a service image and the shell text that starts the API (`<serve>`); a grant under safety rule 4 of SKILL.md: `dast-passive` for the baseline, `dast-active` for the fuzzing and stateful phases.
 5. Alternatives: RESTler (MIT, stateful fuzzing, heavier), EvoMaster (LGPL-3.0, search-based), Dredd (MIT, archived), hand-written contract tests (`references/checks.md`).
 6. License, costs, restrictions: MIT, free. The hosted Schemathesis service is paid and is not used: nothing leaves the container.
 7. Reason selected: property-based contract checking with JUnit and HAR output, bounded by phases, a request cap and a rate cap.
@@ -93,8 +93,8 @@ python3 <skill-dir>/scripts/qa.py --role verifier --skill qa-api-testing run --c
 | The run's record | What it means | What you say |
 |---|---|---|
 | `blocked`, `dependency_unavailable`, limitation `container_engine_unavailable` | No container engine answered | "<tool> did not run: no container engine on this machine (EXE-…)". No result, no estimate |
-| `blocked`, image not present | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
-| `blocked`, `not_authorized` | No grant for `dast-passive`/`dast-active` | Ask for the user's approval in their words, for `127.0.0.1` only |
+| `blocked`, `dependency_unavailable`, limitation `container_image_missing` | The pinned image is not on the machine; the kernel never pulls | The image the user would need, by digest |
+| `blocked`, `not_authorized` | No grant for `dast-passive`/`dast-active` | Ask for the sentence that safety rule 4 of SKILL.md describes, for their own API on `127.0.0.1` |
 | `failed` | The tool ran and reported failures or alerts | Quote them from the stored report |
 
 A blocked tool leaves its operations `blocked` or `not_run` in the inventory, with the reason. Your in-process checks still run (`references/checks.md`): they are your evidence, under their own name, never relabelled as the tool's.

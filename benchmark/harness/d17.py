@@ -42,8 +42,9 @@ plugin-eval summary whose status casts doubt on runs that look complete (``_doub
 ``reasons`` says why. ``remeasure`` is design section 5's scope: the skill's eval cases and the scenarios that list it, in
 the invoked and baseline arms, three runs each.
 
-An input that cannot be read whole is refused, never skipped, and so is a run given twice. Exit codes: 0 the table was
-written, whatever its labels; 2 bad arguments or an input refused (``InputError``).
+An input that cannot be read whole is refused, never skipped, and so is a run given twice, and (6a-P2) a scenario whose grader
+has no ``HARD_METRICS`` entry. Exit codes: 0 the table was written, whatever its labels; 2 bad arguments or an input refused
+(``InputError``, with ``{"error": "input_refused", "detail"}`` on stdout).
 """
 from __future__ import annotations
 
@@ -171,6 +172,8 @@ def _scenarios() -> Dict[str, Tuple[str, str]]:
         match = SCENARIO_ID.match(str(scenario.get("id")))
         if match is None:
             raise InputError("%s: its id names no fixture (f<n>-...)" % path)
+        if scenario.get("grader") not in HARD_METRICS:          # 6a-P2: a grader with no hard metrics here is refused by name
+            raise InputError("%s: its grader %r is none of %s" % (path, scenario.get("grader"), ", ".join(sorted(HARD_METRICS))))
         found[scenario["id"]] = ("F%d" % int(match.group(1)), scenario.get("grader"))
     return dict(sorted(found.items(), key=lambda item: (int(item[1][0][1:]), item[0])))
 
@@ -473,6 +476,7 @@ def main(argv: Sequence[str]) -> int:
         done = table([Path(p) for p in args.bench], [Path(p) for p in args.triggers], _object(Path(args.targets)))
     except InputError as exc:
         print("error: %s" % exc, file=sys.stderr)
+        print(json.dumps({"error": "input_refused", "detail": str(exc)}, sort_keys=True))
         return 2
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -146,3 +146,23 @@ def test_a_docker_that_hangs_reads_as_no_version(ws, fake_docker, monkeypatch):
 
 def test_the_probe_waits_the_briefs_five_seconds():
     assert doctor._DOCKER_TIMEOUT_S == 5
+
+
+# --------------------------------------------------------------------------- milestone 6b (Task 8)
+
+def test_doctor_reports_when_the_guard_hook_interpreter_is_missing(ws, no_tools):
+    """FND-048 (the doctor half): the guard hook cannot report its own absence, because where its interpreter cannot start
+    it never runs and the host applies its usual flow. So doctor says whether that interpreter resolves on PATH (input
+    class: a host with no such command on PATH)."""
+    import json
+    from helpers import REPO
+    hook = json.loads((REPO / "plugins" / "qa-command-guard" / "hooks" / "hooks.json").read_text())
+    [entry] = hook["hooks"]["PreToolUse"][0]["hooks"]
+    assert entry["command"].split()[0] == doctor.GUARD_HOOK_INTERPRETER  # the one the hook names
+    missing = doctor.doctor(ws)["guard_hook"]
+    assert missing["interpreter"] == doctor.GUARD_HOOK_INTERPRETER and missing["resolves"] is False
+    assert missing["note"] and "inactive" in missing["note"]
+    stub = no_tools / doctor.GUARD_HOOK_INTERPRETER
+    stub.write_text("#!/bin/sh\nexit 0\n")
+    stub.chmod(0o755)
+    assert doctor.doctor(ws)["guard_hook"] == {"interpreter": doctor.GUARD_HOOK_INTERPRETER, "resolves": True, "note": None}

@@ -541,6 +541,7 @@ def test_scripts_import_only_the_standard_library(script):
     allowed = {"__future__", "argparse", "hashlib", "importlib", "json", "os", "re", "secrets", "stat", "sys", "pathlib", "typing"}
     imported = set(re.findall(r"^(?:from|import) ([\w]+)", script.read_text(encoding="utf-8"), re.M))
     allowed = allowed | {Path(name).stem for name in SIBLINGS.get(script.name, [])}
+    allowed |= {"qa"} if script == CONVERT else set()  # it never runs inside a container: it reads and writes through the vendored kernel
     assert imported <= allowed, imported - allowed
 
 
