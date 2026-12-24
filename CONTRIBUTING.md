@@ -66,6 +66,7 @@ The evaluation key:
 - `tools/run_plugin_eval.py` refuses any case that grants Bash, Write, Edit, NotebookEdit, WebFetch, WebSearch or an MCP tool, because `claude plugin eval` passes the key to its child sessions through the environment. The generated cases grant only Skill, Read, Glob and Grep.
 - Every `claude` call a tool makes gets an environment built from scratch, with a temporary `HOME` and `CLAUDE_CONFIG_DIR` and telemetry and non-essential traffic turned off, so your own Claude Code configuration is never read. `claude plugin eval` always runs with `--no-publish`.
 - Paid runs go through a cost ledger with a budget cap (`--ledger`, `--budget-usd`); a run with no end line or an unknown cost stops every later run until it is resolved.
+- `tools/verify_host.py` checks a published commit on a real host: it installs the suite from GitHub in a scratch home, compares every file with the commit and lists the skills, for free. With `--run M0` or `--run M3` it also starts a paid session under the same ledger and caps.
 
 The benchmark (`benchmark/`) has its own [README](benchmark/README.md). Its graders and rubrics are frozen before a benchmark run in the same way.
 
