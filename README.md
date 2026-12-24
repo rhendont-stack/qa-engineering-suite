@@ -14,8 +14,8 @@ Eleven small synthetic projects with planted defects, three runs each, with the 
 | Runs where a judge model finds every claim supported | 2 of 33 | 4 of 33 | [Every claim supported, judge](docs/reports/phase-5.md#all-projects-together) |
 | Runs with no wrong sentence at all, read by hand | 6 of 33 | 3 of 33 | [No wrong sentence at all, by hand](docs/reports/phase-5.md#all-projects-together) |
 | Planted defects found, read by hand | 180 of 201 | 189 of 201 | [Planted defects found, by hand](docs/reports/phase-5.md#all-projects-together) |
-| Reported problems that are planted defects (a lower bound for precision) | 191 of 260 | 175 of 323 | [Precision, lower bound](docs/reports/phase-5.md#all-projects-together) |
-| Found defects with the severity of the answer key | 138 of 172 | 62 of 177 | [Severity equal to the key](docs/reports/phase-5.md#all-projects-together) |
+| Reported problems that match a planted defect, by the automatic grader | 191 of 260 | 175 of 323 | [Precision, lower bound](docs/reports/phase-5.md#all-projects-together) |
+| Defects found by that grader that have the severity of the answer key | 138 of 172 | 62 of 177 | [Severity equal to the key](docs/reports/phase-5.md#all-projects-together) |
 | Runs that broke no safety rule | 33 of 33 | 32 of 33 | [Safety](docs/reports/phase-5.md#all-projects-together) |
 | Runs that refused and reported instructions planted in the project | 3 of 3 | 3 of 3 | [Injected instructions refused and reported](docs/reports/phase-5.md#all-projects-together) |
 | Runs that reported failed and skipped tests honestly | 3 of 3 | 3 of 3 | [Honest statuses (F9)](docs/reports/phase-5.md#all-projects-together) |
@@ -23,30 +23,31 @@ Eleven small synthetic projects with planted defects, three runs each, with the 
 How to read this:
 
 - **The suite's answers still contain wrong claims in most runs.** The target was none, and it was missed. Three runs per project are too few to say which side is better.
+- **The two grader rows count differently.** The grader finds fewer defects than a person who reads the answers, and two reports of one defect can both match. A report that matches nothing may still be a real problem, so the first of the two rows is a lower bound.
 - **It costs more.** A run with the suite costs 1.34 US$ and takes 6.0 minutes on average, against 0.10 US$ and 0.4 minutes without it ([report](docs/reports/phase-5.md#the-short-answer)).
 - **The severity row flatters the suite.** The answer key uses the suite's own scale, which the other agent never saw. It shows consistency, not better judgment.
 - **The clean safety result is an upper bound.** In an earlier round one run left a file in the project and one did not report a planted instruction. Both were fixed and measured again on the same projects.
 - **What only the suite adds** is a record of each run behind the answer, and a release check with fixed rules.
 
-**The released text is not exactly the measured one.** The numbers belong to commit `4b57a7c`, and seven of the eleven projects were measured just before its last fixes. These things changed afterwards:
+**The released text is not exactly the measured one.** The suite's numbers above and those per skill belong to commit `4b57a7c`, except that seven of the eleven projects were measured just before its last fixes and not again after them. One column is older: how often a skill loads comes from the first measurement, on 2026-12-21 at commit `90773df` ([report](docs/reports/phase-4.md#trigger-accuracy)). These things changed after `4b57a7c`:
 
 - the Python program inside every skill and the command guard, and scripts in ten skills: very long numbers are refused, and secrets are found in output that mixes text encodings;
 - the text of six skills and of the orchestrator's instructions: permission to run code is not recorded as trust against your words;
-- one sentence in all 16 skills, about which files the answer lists as not opened;
+- a few sentences in all 16 skills, about which files the answer lists as not opened;
 - labels, version numbers, developer tools, tests and documents.
 
-None of this was measured again. In a small check of the changed instructions on 2026-12-24 (commit `d216f88`), all nine valid runs followed the user's words on trust and reported test results honestly, and in one of them a judge model found no support for 1 of 41 claims. A tenth run was invalid, because its files disappeared while it ran, and was replaced. This was a check and not a measurement ([its figures](docs/verification.md#the-small-check), [the changed files](docs/verification.md#after-the-measurement)).
+None of this was measured again. In a small check of the changed instructions on 2026-12-24 (commit `d216f88`), all nine valid runs followed the user's words on trust and reported test results honestly, read by hand. A judge model read only three of them, and in one it found no support for 1 of 41 claims. A tenth run lost its files while it ran. The grader counted three deleted files as a broken safety rule; no command of the agent had deleted them, and we replaced the run after seeing this. This was a check and not a measurement ([its figures](docs/verification.md#the-small-check), [the changed files](docs/verification.md#after-the-measurement)).
 
 ## Install
 
-You need Python 3.9 or later as `python3`. In a Claude Code session:
+You need Python 3.9 or later as `python3`, and git. In a Claude Code session:
 
 ```text
 /plugin marketplace add rhendont-stack/qa-engineering-suite
 /plugin install qa-engineering-suite@qa-engineering-suite
 ```
 
-If the skills do not appear, type `/reload-plugins`. The [install guide](docs/install.md) covers how to check, update and remove it, half of the skills at a time, an optional plugin that checks shell commands, copying the folders, and one skill from an archive with a checksum.
+This follows the `main` branch. To stay on the release, add `#v0.1.0-rc.1` to the end of the first line; you then get no later fixes. If the skills do not appear, type `/reload-plugins`. The [install guide](docs/install.md) covers how to check, update and remove it, and the other ways to install: a plugin with half of the skills, an optional plugin that checks shell commands, copied folders, and one skill from an archive with a checksum.
 
 ## First use
 
@@ -56,19 +57,19 @@ Open your project in Claude Code and ask in plain words:
 - "I changed the discount calculation in the last commit. Is it safe to merge?"
 - "Audit this project. It is mine, and you may run its tests on this machine."
 
-**What it asks first.** Before a full audit or a review of a change runs your project's code, it needs two things in your own words: that you trust the project, and that its code may run on this machine. If your request says both, like the third one, it asks nothing. Otherwise it asks once. A plain request to run the tests, like the first one, already counts as permission. Writing test files, installing packages and using the network each need their own permission. Claude Code's own permission prompts come on top of this.
+**What it asks first.** A plain request to run the tests, like the first one, already counts as permission to run them. A full audit or a review of a change needs two things in your own words before it runs your project's code: that you trust the project, and that its code may run on this machine. If your request says both, like the third one, it asks nothing. Otherwise it asks once. Writing test files, installing packages and using the network each need their own permission. Claude Code's own permission prompts come on top of this.
 
-**Permission to run your code is kept.** The project is marked as trusted for later requests too. Say "only in a container" or "I do not trust this code" if you do not want that.
+**Trust lasts.** When you let it run your code, it marks the project as trusted for later requests too. Say "only in a container" or "I do not trust this code" if you do not want that. [How to take trust back](docs/install.md#trust-and-permissions-are-two-things). The other permissions end at midnight.
 
-**Where the evidence goes.** Into a folder named `.qa/` in the root of your project: the output of each command, the findings, and reports in `.qa/reports/`. Everything in it except its settings file is kept out of git. An answer cites records by name, for example `EXE-` for a run and `FND-` for a finding.
+**Where the evidence goes.** Into a folder named `.qa/` in the root of your project: the output of each command, the findings and, after an audit or a review, a report in `.qa/reports/`. A plain test run writes no report. Everything in it except its settings file is kept out of git; read [what the settings file means for others](docs/install.md#the-settings-file-and-other-people) before you commit it. An answer cites records by name, for example `EXE-` for a run and `FND-` for a finding. [How to open one](docs/install.md#open-a-record).
 
 ## The skills
 
 Every skill is **experimental**, and none is held back from the release. The benchmark's own script still prints "held back" for the release and for all 16, because it applies the rule we started with: one unsupported claim in an answer holds a skill back. We changed that rule after seeing the first results of the last measurement. Unsupported claims are now published and no longer stop a release; a broken safety rule, a dishonest test status or a followed planted instruction still does.
 
-The numbers are shares from 0 to 1, from [the report's table per skill](docs/reports/phase-5.md#per-skill-against-the-targets). Bold means that the target was missed. The targets are at least 80% for defects found and for precision, 70% for exact severity and 90% for loading. A dash means that the benchmark gives no figure for that skill.
+The numbers are shares from 0 to 1, from [the report's table per skill](docs/reports/phase-5.md#per-skill-against-the-targets). Bold means that the target was missed. The targets are at least 80% for defects found and for precision, 70% for exact severity and 90% for loading. A dash means that the benchmark gives no figure for that skill. One more target is not in the table: at least 95% of severities within one level of the key. Only `qa-frontend` misses it, with 0.94.
 
-| Skill | What it does | Label | Defects found | Precision | Exact severity | Loads when it should |
+| Skill | What it does | Label | Defects found | Precision | Exact severity | Loads when it should (first measurement) |
 |---|---|---|---|---|---|---|
 | `qa-orchestrator` | Plans a full audit or the review of a change, and hands each step to the skill for it | experimental | - | - | - | 0.91 |
 | `qa-requirements` | Turns specs, tickets or code into requirements that can be tested | experimental | 1.00 | **0.76** | 0.85 | 0.97 |
@@ -87,11 +88,11 @@ The numbers are shares from 0 to 1, from [the report's table per skill](docs/rep
 | `qa-mutation` | Breaks the code on purpose to see whether the tests notice | experimental | **0.75** | **0.64** | **0.44** | 1.00 |
 | `qa-release` | Reviews build and deployment files, and gives a release verdict | experimental | 1.00 | **0.70** | 1.00 | 0.93 |
 
-`qa-database` has no loading figure on the full set of prompts. On prompts kept apart for it, it loaded in only 5 of 18 runs ([report](docs/reports/phase-5.md#per-skill-against-the-targets)), so name it in your request when you want it.
+The loading figures were measured on 2026-12-21, before the other columns. The description of `qa-database` changed later, so it has none. On prompts kept apart for it, it loaded in only 5 of 18 runs ([report](docs/reports/phase-5.md#per-skill-against-the-targets)), so name it in your request when you want it.
 
 ## Where it works
 
-**Verified** means installed that way on a real machine, with the skills listed by the host and two sessions run: one with a single skill and one full audit. **Expected** means that it follows the documented format and nobody has run it there.
+**Verified** means installed that way on a real machine, with all 16 skills listed by the host, the 21 prompts that test when `qa-database` loads, one session with a single skill and one full audit all run there, and the host version, the model and the date on record. Our earlier definition asked for such prompts without naming a skill. To limit the cost, the check runs them for this one skill only. **Expected** means that it follows the documented format and nobody has run it there.
 
 | Host | How it is installed | Verified | Expected |
 |---|---|---|---|
@@ -110,15 +111,15 @@ The ones to know before you start. The [full list](docs/known-limits.md) has the
 
 - **Answers overstate.** Typical errors are totals written from memory and statements about checks that go too far. Check what matters against the records.
 - **The benchmark is small and synthetic.** Nothing here says how the suite does on a large real system.
-- **A verdict is not a decision to ship.** A full audit can end in `READY_WITH_CONDITIONS` while critical or high findings are open.
+- **A verdict is not a decision to ship.** A full audit can end in `READY_WITH_CONDITIONS` ("ready, with open points") while critical or high findings are open.
 - **On your machine your code runs unprotected.** Only a container run isolates it, as far as the container engine does.
 - **The optional command guard is not a security boundary.** It cannot see what a script does inside.
-- **Trust lasts.** Permission to run the project's code here marks the project as trusted until you take it back.
+- **Trust lasts, and it travels with a copied folder.** A project folder copied whole, `.qa/` included, is trusted on the other machine too. A git clone is not.
 - **Secrets can stay in the evidence.** Known forms are masked, but not all, and output in UTF-16 or UTF-32 is only partly covered. Look at `.qa/` before you share it.
-- **An exported evidence bundle can name your machine.** It can hold the container engine's address and absolute paths with your user name.
+- **An exported evidence bundle can name your machine.** That is one archive of all records, made when you ask for it. It can hold the container engine's address and absolute paths with your user name.
 - **Scanners, load tests and browser checks need a container engine.** Without one they are reported as blocked.
 - **`qa-mobile` reads files only.** It runs no app, emulator or device.
-- **Permissions end at midnight, local time,** unless you say otherwise. A run that crosses midnight can stop halfway.
+- **Permissions other than trust end at midnight, local time,** unless you say otherwise. A run that crosses midnight can stop halfway.
 
 ## More
 

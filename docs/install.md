@@ -1,14 +1,14 @@
 # Install
 
-This page installs release `v0.1.0-rc.1` of the suite, checks it, updates it and removes it. The suite is experimental: [README](../README.md) says what was measured and what to expect.
+This page installs the suite, checks it, updates it and removes it. Its release is `v0.1.0-rc.1`; the marketplace gives you the newer `main` branch unless you [name the release](#the-full-suite-from-the-marketplace). The suite is experimental: [README](../README.md) says what was measured and what to expect.
 
-**What has been tried.** Before this page was written, an earlier version of each plugin of the marketplace had been installed with Claude Code 2.1.321 from a local copy of this repository, never from GitHub ([milestone 5a report](reports/milestone-5a.md)). The plugin commands below follow Claude Code's documentation as it was on 2026-12-24 ([installing plugins](https://code.claude.com/docs/en/plugins/install), [command reference](https://code.claude.com/docs/en/plugins/cli-reference), [skills](https://code.claude.com/docs/en/skills)). The steps to update and remove a plugin were not tried with this suite. The check of the marketplace install is in the [release notes](https://github.com/rhendont-stack/qa-engineering-suite/releases/tag/v0.1.0-rc.1). The shell commands for [copying the folders](#copy-the-skill-folders) and for [an archive](#one-skill-from-an-archive) are run by the project's tests, except the downloads.
+**What has been tried.** Before this page was written, an earlier version of each plugin of the marketplace had been installed with Claude Code 2.1.321 from a local copy of this repository, never from GitHub ([milestone 5a report](reports/milestone-5a.md)). The plugin commands below follow Claude Code's documentation as it was on 2026-12-24 ([installing plugins](https://code.claude.com/docs/en/plugins/install), [command reference](https://code.claude.com/docs/en/plugins/cli-reference), [skills](https://code.claude.com/docs/en/skills)). The steps to update and remove a plugin, and what they are said to print, come from there and were not tried with this suite. The check of the marketplace install is in the [release notes](https://github.com/rhendont-stack/qa-engineering-suite/releases/tag/v0.1.0-rc.1). The shell commands for [copying the folders](#copy-the-skill-folders) and for [an archive](#one-skill-from-an-archive) are run by the project's tests, except the downloads.
 
 ## What you need
 
 - Python 3.9 or later, reachable as `python3`. It needs no packages. `python3 --version` shows yours.
-- git. Without it the suite still runs, but it cannot tell which commit a result belongs to.
-- Claude Code for the plugin commands. Other hosts that read [Agent Skills](https://agentskills.io) can use the copied folders.
+- git. Claude Code uses it to fetch the marketplace, and the copied folders come from a clone. Only the archive installs without it. Without git the skills still run, but they cannot tell which commit a result belongs to.
+- Claude Code for the plugin commands. `claude --version` shows yours. Other hosts that read [Agent Skills](https://agentskills.io) can use the copied folders.
 - Optional: a container engine such as Docker. The scanners, the load test and the browser checks run only in containers. Without an engine those steps are reported as blocked, not as passed.
 
 macOS and Linux are where the suite's own tests run. **Windows** is best effort: nobody has tried it, and every skill calls `python3` by that name, which a Windows installation of Python may not provide. The Windows Subsystem for Linux is the better bet there; it is untested too.
@@ -19,13 +19,13 @@ macOS and Linux are where the suite's own tests run. **Windows** is best effort:
 |---|---|
 | All 16 skills and the 3 subagents (helper agents that run one step each with a fresh context) | [The full suite](#the-full-suite-from-the-marketplace) |
 | Half of the skills | [A bundle](#a-bundle) |
-| A check on every shell command the agent runs while a QA workspace is active | [The command guard](#the-command-guard), beside any of the others |
+| A check on each Bash command the agent runs in a project that has a `.qa/` folder | [The command guard](#the-command-guard), beside any of the others |
 | No plugin, or a host other than Claude Code | [Copy the skill folders](#copy-the-skill-folders) |
 | One skill, with a checksum | [An archive](#one-skill-from-an-archive) |
 
 Choose one way for the skills. Two ways at once put the same skill under two names.
 
-Lines that start with `/` are typed inside a Claude Code session. All other commands go in a terminal, in the root of your own project, one after another in the same window.
+Lines that start with `/` are typed inside a Claude Code session. All other commands go in a terminal, in the root of your own project.
 
 ## The full suite, from the marketplace
 
@@ -40,13 +40,13 @@ A marketplace is a list of plugins that Claude Code can install from. This repos
 
 From Claude Code 2.1.339 on, the second line installs for your user, in all your projects. An earlier version may open a panel first: choose the install for you (user scope). If the skills do not appear, type `/reload-plugins`.
 
-The first line follows the `main` branch. To stay on this release, name its tag instead:
+The first line follows the `main` branch, the only one that gets fixes. To stay on the release, name its tag in the first line instead. You then get no fixes until you change the tag:
 
 ```text
 /plugin marketplace add rhendont-stack/qa-engineering-suite#v0.1.0-rc.1
 ```
 
-From Claude Code 2.1.275 on, one line does both steps:
+From Claude Code 2.1.275 on, one line does both steps. The tag can go at its end in the same way:
 
 ```text
 /plugin install qa-engineering-suite --marketplace rhendont-stack/qa-engineering-suite
@@ -61,7 +61,9 @@ The plugin is a copy of the whole repository, about 28 MB, tests and synthetic p
 claude plugin details qa-engineering-suite@qa-engineering-suite
 ```
 
-**Update.** Claude Code does not update plugins of this marketplace by itself unless you turn that on. In a terminal:
+This counts the skills and does not run them. To see that they work on your machine, ask "Run the doctor check of the QA suite" in a session (we have not tried this request); the answer should name your Python version and the tools it found. `claude plugin list` shows the installed version.
+
+**Update.** Claude Code does not update plugins of this marketplace by itself. You can turn that on in `/plugin`, on the Marketplaces tab. To update by hand, in a terminal:
 
 <!-- not run here: it needs the `claude` command and the network -->
 ```bash
@@ -69,7 +71,18 @@ claude plugin marketplace update qa-engineering-suite
 claude plugin update qa-engineering-suite@qa-engineering-suite
 ```
 
-Then start a new session, or type `/reload-plugins`. The copy changes only when the version number changes, so later commits with the same version do not reach you. If you added the marketplace with a tag, remove it and add it again with the new tag.
+The second line names the new version, or says that the plugin is already at the latest one. Then start a new session, or type `/reload-plugins`. The copy changes only when the version number changes, so later commits with the same version do not reach you.
+
+If you added the marketplace with a tag, an update stays on that tag. To move to another one, remove the marketplace, add it with the new tag in place of this one, and install again:
+
+<!-- not run here: it needs the `claude` command and the network -->
+```bash
+claude plugin marketplace remove qa-engineering-suite
+claude plugin marketplace add rhendont-stack/qa-engineering-suite#v0.1.0-rc.1
+claude plugin install qa-engineering-suite@qa-engineering-suite
+```
+
+The first of these lines uninstalls every plugin that came from this marketplace, and lists them. Install each one again, the command guard included.
 
 **Remove.**
 
@@ -79,7 +92,7 @@ claude plugin uninstall qa-engineering-suite@qa-engineering-suite
 claude plugin marketplace remove qa-engineering-suite
 ```
 
-The second line also uninstalls every other plugin you installed from this marketplace. Leave it out to keep them. The records in your projects stay: see [What stays in your project](#what-stays-in-your-project).
+The second line also uninstalls every other plugin you installed from this marketplace. Leave it out to keep them. Afterwards `claude plugin list` no longer names the plugin. The records in your projects stay: see [What stays in your project](#what-stays-in-your-project).
 
 ## A bundle
 
@@ -90,11 +103,17 @@ Each bundle holds 8 of the 16 skills, and the two share none. Both also load the
 
 A bundle is not smaller on disk: each one is the same copy of the repository, with fewer skills loaded.
 
-**Install** one of them:
+**Install** one of them. For the first:
 
 ```text
 /plugin marketplace add rhendont-stack/qa-engineering-suite
 /plugin install qa-core@qa-engineering-suite
+```
+
+For the second:
+
+```text
+/plugin marketplace add rhendont-stack/qa-engineering-suite
 /plugin install qa-specialists@qa-engineering-suite
 ```
 
@@ -102,7 +121,7 @@ A bundle is not smaller on disk: each one is the same copy of the repository, wi
 
 ## The command guard
 
-`qa-command-guard` is a separate plugin with no skills. It checks every shell command that Claude Code is about to run, but only in a project where the suite has created its `.qa/` folder. It blocks or asks; it never allows by itself. It is one layer of protection and not a sandbox. Its [README](../plugins/qa-command-guard/README.md) gives the rules and limits.
+`qa-command-guard` is a separate plugin with no skills. It checks each Bash command that Claude Code is about to run, but only in a project where the suite has created its `.qa/` folder (its README calls that a QA workspace). It never checks other tools, such as file edits. It blocks or asks; it never allows by itself. It is one layer of protection and not a sandbox. Its [README](../plugins/qa-command-guard/README.md) gives the rules and limits.
 
 **Install.**
 
@@ -118,11 +137,12 @@ A bundle is not smaller on disk: each one is the same copy of the repository, wi
 claude plugin details qa-command-guard@qa-engineering-suite
 ```
 
-**Update** it together with the skills, never alone. With different versions it asks about the suite's own commands too:
+**Update** it together with the skills. With different versions it asks about the suite's own commands too. If you use a bundle, put its name in the second line; if you copied the skills, update those folders at the same time:
 
 <!-- not run here: it needs the `claude` command and the network -->
 ```bash
 claude plugin marketplace update qa-engineering-suite
+claude plugin update qa-engineering-suite@qa-engineering-suite
 claude plugin update qa-command-guard@qa-engineering-suite
 ```
 
@@ -151,9 +171,9 @@ mkdir -p ~/.claude/skills
 cp -R ../qa-engineering-suite/skills/qa-* ~/.claude/skills/
 ```
 
-For one project only, use `.claude/skills` in its root in place of `~/.claude/skills`. For another host, use the skills folder that the host documents, for example `.agents/skills/`. No host but Claude Code has been tried.
+For one project only, use `.claude/skills` in its root in place of `~/.claude/skills`, here and in the commands below. For another host, use the skills folder that the host documents, for example `.agents/skills/`. No host but Claude Code has been tried.
 
-**Check.** In Claude Code, `/skills` lists them. In a terminal:
+**Check.** In Claude Code, `/skills` lists them. A session that is already open should find them too; if not, type `/reload-skills`. In a terminal:
 
 ```bash
 python3 ~/.claude/skills/qa-orchestrator/scripts/qa.py init
@@ -190,7 +210,7 @@ python3 ../qa-engineering-suite/shared/launcher/qa.py init
 python3 ../qa-engineering-suite/shared/launcher/qa.py doctor
 ```
 
-A new project starts as `untrusted`. In that state the program's `run` command does not start anything on your machine: it records the command as not authorized. `run --container IMAGE@DIGEST` runs it instead in a container with no network, on a copy of the project, from an image that is already on the engine. The output of `run` says how to do either.
+A new project starts as `untrusted`. In that state the program's `run` command does not start anything on your machine: it records the command as not authorized. `run --container IMAGE@DIGEST` runs it instead in a container with no network, on a copy of the project, from an image that is already on the engine. The output of `run` says how to do either, and `run --help` lists every option.
 
 ## One skill from an archive
 
@@ -198,54 +218,124 @@ Each release has one zip file per skill, and `SHA256SUMS`, the list of their che
 
 The example uses `qa-security`. For another skill, change the name in every command. All files are on the [release page](https://github.com/rhendont-stack/qa-engineering-suite/releases/tag/v0.1.0-rc.1).
 
-**Install.** Download the archive and the checksums into a new folder:
+**Install.** Download the archive and the checksums into a folder beside your project. You stay in your project:
 
 ```bash
-mkdir ../qa-download
-cd ../qa-download
+mkdir -p ../qa-download
 ```
 
 <!-- not run here: it needs the network -->
 ```bash
-curl -fLO https://github.com/rhendont-stack/qa-engineering-suite/releases/download/v0.1.0-rc.1/qa-security-0.1.0-rc.1.zip
-curl -fLO https://github.com/rhendont-stack/qa-engineering-suite/releases/download/v0.1.0-rc.1/SHA256SUMS
+curl -fL -o ../qa-download/qa-security-0.1.0-rc.1.zip https://github.com/rhendont-stack/qa-engineering-suite/releases/download/v0.1.0-rc.1/qa-security-0.1.0-rc.1.zip
+curl -fL -o ../qa-download/SHA256SUMS https://github.com/rhendont-stack/qa-engineering-suite/releases/download/v0.1.0-rc.1/SHA256SUMS
 ```
 
 Compare the checksum. On macOS:
 
 ```bash
-grep qa-security-0.1.0-rc.1.zip SHA256SUMS | shasum -a 256 -c
+(cd ../qa-download && grep qa-security-0.1.0-rc.1.zip SHA256SUMS | shasum -a 256 -c)
 ```
 
 On Linux:
 
 ```bash
-grep qa-security-0.1.0-rc.1.zip SHA256SUMS | sha256sum -c
+(cd ../qa-download && grep qa-security-0.1.0-rc.1.zip SHA256SUMS | sha256sum -c)
 ```
 
-Go on only if it prints `qa-security-0.1.0-rc.1.zip: OK`. This finds a damaged download. It does not prove who made the file, because the list comes from the same page.
+Go on only if it prints `qa-security-0.1.0-rc.1.zip: OK`. Otherwise download both files again, and do not use the archive if the check fails a second time. This finds a damaged download. It does not prove who made the file, because the list comes from the same page.
 
-Unpack it into your skills folder. The archive holds one folder, `qa-security`, with the skill and the license. It is stored without compression, so any zip tool opens it; this uses the Python you already have:
+Unpack it into your skills folder. The archive holds one folder, `qa-security`, with the skill and the license. Any zip tool opens it; this uses the Python you already have:
 
 ```bash
 mkdir -p ~/.claude/skills
-python3 -m zipfile -e qa-security-0.1.0-rc.1.zip ~/.claude/skills/
+python3 -m zipfile -e ../qa-download/qa-security-0.1.0-rc.1.zip ~/.claude/skills/
 ```
 
-**Check.** In Claude Code, `/skills` lists `qa-security`. In a terminal, this prints the commands of the skill's program:
+**Check.** In Claude Code, `/skills` lists `qa-security`. A session that is already open should find it too; if not, type `/reload-skills`. In a terminal, this prints the commands of the skill's program:
 
 ```bash
 python3 ~/.claude/skills/qa-security/scripts/qa.py --help
 ```
 
-**Update.** Download and check the new archive, remove the old folder, then unpack.
+The scanners of `qa-security` need a container engine; without one it only reads the code.
+
+**Update.** Download and check the new archive with the commands above, with the new version in place of `0.1.0-rc.1` everywhere. The new `SHA256SUMS` replaces the old one. Then put the new folder in place of the old one, again with the new version in the name:
+
+```bash
+rm -r ~/.claude/skills/qa-security
+python3 -m zipfile -e ../qa-download/qa-security-0.1.0-rc.1.zip ~/.claude/skills/
+```
 
 **Remove.**
 
 ```bash
-rm -r ~/.claude/skills/qa-security
+rm -r ~/.claude/skills/qa-security ../qa-download
 ```
+
+## Records, trust and permissions
+
+This section uses the suite's program from a clone beside your project, as in [Copy the skill folders](#copy-the-skill-folders). If you copied the folders or unpacked an archive, the same program is `~/.claude/skills/<skill>/scripts/qa.py`. If you installed a plugin and have no clone, ask for the same thing in a session.
+
+### Open a record
+
+An answer cites a run as `EXE-` and a problem it found as `FND-`, each with a longer ID. What a run printed is in plain files, in the folder `.qa/evidence/` under the run's ID: `stdout.log`, `stderr.log`, and `command.json` with the exact command. A run that was refused has a record but no folder.
+
+```bash
+python3 ../qa-engineering-suite/shared/launcher/qa.py state show executions
+python3 ../qa-engineering-suite/shared/launcher/qa.py state show findings
+python3 ../qa-engineering-suite/shared/launcher/qa.py ledger verify
+```
+
+The first line lists every run with its command, its status and the reason for it. The second lists every finding. To check an answer, compare its status words with these. The third checks that nobody changed the records since they were written: it should say `"problems":[]`.
+
+A plain test run writes no report. A full audit or a review of a change writes one into `.qa/reports/`, and you can ask for one at any time.
+
+### Trust and permissions are two things
+
+- **Trust** is a setting of the project. `trusted` means that its code may run on this machine, outside a container. The suite sets it when you let it run the code, and it stays until you change it. Midnight does not end it.
+- **A permission** is for one kind of action, such as writing test files or installing packages. The records call it a *grant*. It ends at midnight, local time, unless you gave it another end.
+
+To take trust back, say in a session "Set the trust of this project back to untrusted". That request was not tried in a measured run. The command behind it is run by the project's tests:
+
+```bash
+python3 ../qa-engineering-suite/shared/launcher/qa.py config set project.trust untrusted --approval "I take my trust back"
+python3 ../qa-engineering-suite/shared/launcher/qa.py config show
+```
+
+The second line should show `"trust":"untrusted"`. From then on the suite's program refuses to run the project's code on this machine and records the attempt as `blocked`.
+
+### The settings file and other people
+
+Git sees two files of `.qa/`: `.gitignore` and the settings file, `config.json`, which holds the trust. What happens when someone else gets it:
+
+- **By git.** In a colleague's clone the file still says `trusted`, but it does not count there. The program refuses to run the project's code, with the reason `config_drift`, until that person accepts the settings in their own words. Accepting them accepts the trust too. To start as `untrusted` instead, delete `.qa/config.json` and run `init`. The same refusal appears on your machine when a `git pull` changes the file.
+- **By copying the whole folder** (a zip file, a backup, `rsync`). The copy brings the approvals with it, so the project is trusted on the other machine at once. **If you receive a project this way and did not make the copy yourself, delete its `.qa/` folder before you use the suite.**
+
+If you do not want to share the settings, do not commit `.qa/config.json`.
 
 ## What stays in your project
 
-The suite writes its records into the folder `.qa/` in the root of your project. Removing the skills does not remove that folder. It holds the evidence behind every report, and the settings you approved, in `.qa/config.json`. Delete it when you no longer need the evidence; that cannot be undone. A file inside it keeps everything but the settings out of git.
+Removing the skills removes nothing from your projects. The suite may have left:
+
+- **`.qa/`**, with the evidence behind every report and the settings you approved.
+- **Test files** it wrote with your permission. They are ordinary files of your project. The command below lists them; run it before you delete `.qa/`.
+- **Files your own tests leave** when they run, such as caches.
+- **Worktrees** (second checkouts of a commit) in `.qa/work/`. They go with the folder, but git keeps a note of each one until you prune it.
+- **The settings file in git**, if you committed it. After you delete `.qa/`, git shows it as deleted; commit that.
+
+```bash
+python3 ../qa-engineering-suite/shared/launcher/qa.py changes list
+```
+
+This deletes the evidence for good:
+
+```bash
+rm -r .qa
+git worktree prune
+```
+
+If you made a clone for this page, delete it last:
+
+```bash
+rm -rf ../qa-engineering-suite
+```

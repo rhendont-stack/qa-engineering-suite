@@ -69,14 +69,26 @@ def clone_stand_in(words, cwd, suite):
 
 
 def curl_stand_in(words, cwd, suite):
+    """``curl -fL -o FILE ADDRESS``"""
     prefix = "%s/releases/download/%s/" % (REPOSITORY, TAG)
-    urls = [word for word in words[1:] if not word.startswith("-")]
-    assert urls and all(url.startswith(prefix) for url in urls), words
-    for url in urls:
-        shutil.copy(str(suite["release"] / url[len(prefix):]), str(cwd))      # a name the release does not hold fails here
+    assert len(words) == 5 and words[2] == "-o" and words[4].startswith(prefix), words
+    name = words[4][len(prefix):]
+    assert words[3].endswith("/" + name), words
+    shutil.copy(str(suite["release"] / name), str(cwd / words[3]))            # a name the release does not hold fails here
 
 
-STAND_INS = {("git", "clone"): clone_stand_in, ("curl", "-fLO"): curl_stand_in}
+STAND_INS = {("git", "clone"): clone_stand_in, ("curl", "-fL"): curl_stand_in}
+
+
+def answers_problem(code, printed):
+    """The page says that each command of the suite's program prints one JSON object with ``"ok":true``."""
+    lines = [line for line in code.splitlines() if line.strip()]
+    if not all(line.startswith("python3 ") and "/qa.py " in line for line in lines):
+        return None                                                          # a block of other commands
+    answers = [json.loads(line) for line in printed.splitlines() if line.strip()]
+    if len(answers) != len(lines):
+        return "%d answers to %d commands" % (len(answers), len(lines))
+    return None if all(answer.get("ok") is True for answer in answers) else "an answer is not ok"
 
 
 def start(name, base, suite):
@@ -113,12 +125,55 @@ def test_every_documented_command_runs(name, suite, tmp_path, record_property):
             continue
         done = sh(["bash", "-e", "-c", block.code + 'pwd > "$QA_DOC_CWD"\n'], cwd, home, QA_DOC_CWD=str(here))
         assert done.returncode == 0, "%s exits %d:\n%s\n%s" % (at, done.returncode, block.code, done.stdout.decode("utf-8", "replace"))
+        assert answers_problem(block.code, done.stdout.decode("utf-8")) is None, (at, done.stdout)
         cwd, ran = type(cwd)(here.read_text(encoding="utf-8").strip()), ran + 1
     record_property("not_run", not_run)
     print("%s: %d block(s) ran, %d not run here" % (name, ran, len(not_run)))
     print("\n".join(not_run))
-    if name == "docs/install.md":                                    # the page installs by copy and from an archive, then removes both
-        assert ran >= 8 and list((home / ".claude" / "skills").iterdir()) == []
+    if name == "docs/install.md":                    # the page installs by copy and from an archive, then removes everything it made
+        assert ran >= 12 and list((home / ".claude" / "skills").iterdir()) == []
+        assert cwd == tmp_path.resolve() / "project" and sorted(p.name for p in cwd.iterdir()) == [".git", "test_app.py"]
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["cwd", "home", "project"]
+
+
+def test_the_answer_check_finds_a_refusal():
+    code = "python3 x/qa.py init\npython3 x/qa.py doctor\n"
+    assert answers_problem(code, '{"ok":true}\n\n{"ok":true}\n') is None
+    assert answers_problem(code, '{"ok":true}\n{"ok":false}\n') is not None
+    assert answers_problem(code, '{"ok":true}\n') is not None
+    assert answers_problem("rm -r x\n", "") is None
+
+
+@needs_git
+def test_the_install_guide_says_what_trust_does(suite, tmp_path):
+    """The page's statements on trust: taken back, a run is refused; a clone's ``trusted`` counts for nothing until it is accepted
+    there; a folder copied whole brings its trust along."""
+    project, home = start("docs/install.md", tmp_path, suite)
+    launcher = [sys.executable, suite["clone"] / "shared" / "launcher" / "qa.py"]
+
+    def qa(root, *args):
+        return json.loads(sh(launcher + list(args), root, home).stdout.decode("utf-8"))
+
+    def outcome(root):
+        answer = qa(root, "run", "--", sys.executable, "-c", "pass")
+        return answer["status"], answer["reason"]
+
+    qa(project, "init")
+    qa(project, "config", "set", "project.trust", "trusted", "--approval", "it is mine")
+    assert outcome(project)[0] != "blocked"
+    shutil.copytree(str(project), str(tmp_path / "copied"), symlinks=True)
+    assert outcome(tmp_path / "copied")[0] != "blocked"
+    for args in (["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "settings"],
+                 ["clone", "-q", ".", str(tmp_path / "clone")]):
+        assert sh(["git"] + args, project, home).returncode == 0
+    clone = tmp_path / "clone"
+    qa(clone, "init")
+    assert qa(clone, "config", "show")["config"]["project"]["trust"] == "trusted" and outcome(clone) == ("blocked", "config_drift")
+    (clone / ".qa" / "config.json").unlink()
+    qa(clone, "init")
+    assert outcome(clone) == ("blocked", "not_authorized")
+    assert qa(project, "config", "set", "project.trust", "untrusted", "--approval", "I take it back")["ok"]
+    assert qa(project, "config", "show")["config"]["project"]["trust"] == "untrusted" and outcome(project) == ("blocked", "not_authorized")
 
 
 def test_only_a_block_that_cannot_run_here_says_so():

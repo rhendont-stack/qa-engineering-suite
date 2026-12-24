@@ -10,7 +10,7 @@ Only test against systems you own or are authorized to test.
 
 ## Supported versions
 
-The only release is a pre-release, `v0.1.0-rc.1`. Only the `main` branch receives fixes.
+The only release is a pre-release, `v0.1.0-rc.1`. Only the `main` branch receives fixes; a copy pinned to the release tag does not.
 
 ## Scope
 

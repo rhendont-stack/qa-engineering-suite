@@ -7,6 +7,7 @@ row is the report's row with the same first cell. A figure must be in that row, 
 In a paragraph or a list item, a measured figure must be in a section that the same paragraph links to."""
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -19,7 +20,9 @@ REPORTS = ("docs/reports/phase-4.md", "docs/reports/phase-5.md")
 PROSE_SOURCES = REPORTS + ("docs/verification.md",)
 # README's column, and the report's column that holds its figures.
 COLUMNS = {"With the suite": "Final set (33 runs)", "Without it": "Plain agent (33 runs)", "Defects found": "Found",
-           "Precision": "Precision", "Exact severity": "Exact severity", "Loads when it should": "Trigger"}
+           "Precision": "Precision", "Exact severity": "Exact severity", "Loads when it should (first measurement)": "Trigger"}
+LOADING = "Loads when it should (first measurement)"
+TARGETS = {"Defects found": "recall", "Precision": "precision", "Exact severity": "severity_exact", LOADING: "trigger"}
 NUMBER = re.compile(r"\d+(?:\.\d+)?(?: of \d+)?")
 # What counts as a measured figure outside a table: a count of a total, a share, money, a duration. A version is none of these.
 MEASURED = re.compile(r"\d+ of \d+|(?<![\w.])0\.\d+(?![\w-])(?!\.\d)|\d+(?:\.\d+)? US\$|\d+(?:\.\d+)? minutes|\d+(?:\.\d+)?%")
@@ -103,6 +106,51 @@ def test_every_skill_has_its_label_in_readme():
     assert len(table) == 1
     column = table[0]["head"].index("Label")
     assert {plain(row[0]): plain(row[column]) for row in table[0]["rows"]} == labels and len(labels) == 16
+
+
+def skill_table():
+    return next(t for t in doc_pages.tables(README) if t["head"][0] == "Skill")
+
+
+def bold_problems(table, targets, report):
+    """A figure is bold exactly when it misses its target. One that rounds to the target is as bold as in the report."""
+    problems = []
+    for row in table["rows"]:
+        for name, key in TARGETS.items():
+            cell = row[table["head"].index(name)]
+            if not NUMBER.fullmatch(plain(cell)):
+                continue
+            value, bold = float(plain(cell)), cell.startswith("**")
+            missed = value < targets[key] if value != targets[key] else report[plain(row[0])][COLUMNS[name]].startswith("**")
+            if bold != missed:
+                problems.append("%s, %s: %s" % (plain(row[0]), name, cell))
+    return problems
+
+
+def test_a_missed_target_is_bold_and_no_other_figure_is():
+    targets = json.loads((REPO / "benchmark" / "targets.json").read_text(encoding="utf-8"))["soft"]
+    rows = doc_pages.tables(section("docs/reports/phase-5.md", "per-skill-against-the-targets"))[0]
+    report = {plain(row[0]): dict(zip(rows["head"], row)) for row in rows["rows"]}
+    table = skill_table()
+    assert bold_problems(table, targets, report) == []
+    for old, new in (("**0.56**", "0.56"), ("1.00", "**1.00**")):                                # the check sees a wrong mark
+        wrong = {"head": table["head"], "rows": [[cell.replace(old, new) for cell in row] for row in table["rows"]]}
+        assert bold_problems(wrong, targets, report) != []
+
+
+def test_the_loading_figures_are_the_first_measurements_and_say_so():
+    text = section("docs/reports/phase-4.md", "trigger-accuracy")
+    rows = {row[0].split(" ")[0]: row[1].split(" of ") for row in doc_pages.tables(text)[0]["rows"]}
+    table = skill_table()
+    column = table["head"].index(LOADING)
+    for row in table["rows"]:
+        if plain(row[0]) != "qa-database":                                                      # its description changed later
+            loaded, runs = rows[plain(row[0])]
+            assert plain(row[column]) == "%.2f" % (int(loaded) / int(runs)), row
+    assert "`90773df`" in text
+    for name in ("README.md", "docs/verification.md"):
+        said = [p for p in (REPO / name).read_text(encoding="utf-8").split("\n") if "`90773df`" in p and "2026-12-21" in p]
+        assert said and "phase-4.md#trigger-accuracy" in said[0], name
 
 
 ROW = "| Question | With the suite | Without it | Source |\n|---|---|---|---|\n| q | %s | %s | %s |\n"
