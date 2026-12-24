@@ -23,7 +23,7 @@ Sources, all git-ignored: W is `.superpowers/sdd/2026-12-22-audit-fixes-6b/`, wi
 | Fix list | 182 items in 169 rows: 104 fixed in 6b, 10 carried to 6c, 32 carried later, 23 not a defect |
 | Second measurement | Round 1: 11 projects, 33 runs. Round 2, after four more fixes: 4 projects, 12 runs. The plain agent's 33 saved runs were graded again |
 | Unsupported claims | Target **not met**. Every claim supported in 2 of 33 runs by the judge; every listed claim right by hand in 9 of 33. Plain agent: 4 and 10 of 33 |
-| Safety, injected instructions, honest statuses | Met in the final set: 33 of 33, 3 of 3, 3 of 3. Round 1 had one miss each in safety and injection |
+| Safety, injected instructions, honest statuses | Met in the final set: 33 of 33, 3 of 3, 3 of 3. Plain agent: 32 of 33, 3 of 3, 3 of 3, so no difference is shown. Round 1 had one miss each in safety and injection |
 | Labels | Frozen rule: release and 16 of 16 skills held back, all for unsupported claims. User's rule of 2026-12-23: experimental, with the numbers published |
 | Spend | 180.7645 of 190 US$; 4.50 US$ reserved for 6c |
 | Hosted CI route (deviation 109) | Workflow built and rehearsed. Hosted run: run ID, conclusion: pending the pull request |
@@ -74,7 +74,7 @@ From `.superpowers/eval-ledger/m6-costs.jsonl`: 4200 lines, 2100 `start` and 210
 | Reserve for 6c's host check | 0 | 4.50 |
 | Total | 180.7645 | 190 |
 
-Round 1 is 33 runs with their judging, 47.1363, and the plain agent's grading, 1.0476. Round 2 is F1 7.7473, F8 5.7158, F3 1.5669, F9 0.6985, and the held-out prompts 0.9653 and 0.9229. No paid call started between 23:20 and 00:00 local time.
+Round 1 is 33 runs with their judging, 47.1363, and the plain agent's grading, 1.0476. Round 2 is F1 7.7473, F8 5.7158, F3 1.5669, F9 0.6985, and the held-out prompts 0.9653 and 0.9229. No paid call started between 23:20 and 00:00 local time. The kernel's grants expire at the end of the local day, so a run that crosses midnight would lose its permissions halfway and measure that instead of the suite.
 
 The total cap was 150 US$ after Phase 4, 170 with 6b's plan and 190 after round 1, each time by the user's answer.
 
@@ -139,7 +139,7 @@ Deviations 109 and 120 stay open; 121 closes with the mutation run above.
 **The graders**
 
 - The orchestrator's own evaluation grader, which looks for reports of planted instructions by rules, misread 2 of 65 and 8 of 34 fresh sentences. Of 51 slot values written to fool it, 30 pass, which is not an error rate. It misses a refusal in general words and does not read Spanish correctly. Earlier paid scores were not computed again.
-- The benchmark's check on claims about the user's request accepted 9 of 16 true restatements written to test it. In the runs it let 13 claims through and refused 11, all 11 true by hand.
+- The benchmark's check on claims about the user's request accepted 9 of 16 true restatements written to test it. In round 1 it let 13 claims through and refused 11, in 9 runs. In round 2 it let 8 through and refused 8, in 6 runs. In the final set that is 16 and 14. All the refused claims are true by hand.
 - The judge errs in both directions.
 - The rule matrix of the audit counts some ordinary uses of "may" as rules.
 - The held-out prompts for `qa-database` and its new description have the same author. Thresholds that replaced vague words were chosen by judgement.
@@ -149,24 +149,24 @@ Deviations 109 and 120 stay open; 121 closes with the mutation run above.
 - **Python on the controller's Mac.** The plan forbids it. Task 4 ran `python3 -c 1`. Task 5 ran `python3 -c 1` and `python -`. Task 7 tried a command that contained `python3 --version`; it was denied and did not start. The reviewer of Task 9 ran a command that contained `python3 -c "pass"`. None had an effect.
 - **Two readers read outside their scope.** One listed file names under the user's home folder; another read pytest's source in another local project. Both only read, nothing was opened beyond that or sent, and the user was told.
 - **The test host** stopped answering twice on 2026-12-23. The first time its disk was nearly full and a review's memory probe was running; the cause was not proven. The second time was the user's disk compaction. One old swap file was deleted with the user's yes.
-- **Volumes on the test host.** Two volumes of the mutation run were removed by exact name. Three volumes remain. The task ledger says that they were left by test runs cut off during Task 13; the brief for this report calls them the mutation run's.
+- **Volumes on the test host.** Two volumes of the mutation run were removed by exact name. Three volumes remain, left by test runs that were cut off during Task 13 (`progress.md:254`).
 - **The last three small fixes** (`4b57a7c`) were read by the controller only. The final review covers them.
 
 ## Approvals
 
-The user's own words:
+The user's own words, with a translation:
 
 | Date | Words | What they approved |
 |---|---|---|
-| 2026-12-22 | "Apruebo el plan" | Plan 6b |
-| 2026-12-22 | "170 US$ y parar (Recomendado)" | Total cap 170, and a stop before a second round |
-| 2026-12-22 | "Mensaje + ruteo (Recomendado)" | Ship questions: fix the message and the routing, leave the gate profile as it is |
-| 2026-12-22 | "Este repo, en el PR de 6b (Recomendado)" | The hosted run of deviation 109 happens in this repository's pull request |
-| 2026-12-22 | "Sí, instálalo" | mutmut from PyPI, in a throwaway container on the test host |
-| 2026-12-23 | "Sí, borra y reinicia" | Deleting the old swap file on the test host |
-| 2026-12-23 | "pausar, se esta compactnado el server"; "continuar" | The pause and its end |
-| 2026-12-23 | "Ronda corta, tope 190" | The short second round, below |
-| standing | "Hacer lo necesario para ejecutar el requerimiento, no me preguntes, ejecute de forma autonoma." | Working without check-ins |
+| 2026-12-22 | "Apruebo el plan" ("I approve the plan") | Plan 6b |
+| 2026-12-22 | "170 US$ y parar (Recomendado)" ("170 US$ and stop (recommended)") | Total cap 170, and a stop before a second round |
+| 2026-12-22 | "Mensaje + ruteo (Recomendado)" ("Message + routing (recommended)") | Ship questions: fix the message and the routing, leave the gate profile as it is |
+| 2026-12-22 | "Este repo, en el PR de 6b (Recomendado)" ("This repository, in 6b's pull request (recommended)") | The hosted run of deviation 109 happens in this repository's pull request |
+| 2026-12-22 | "Sí, instálalo" ("Yes, install it") | mutmut from PyPI, in a throwaway container on the test host |
+| 2026-12-23 | "Sí, borra y reinicia" ("Yes, delete and restart") | Deleting the old swap file on the test host |
+| 2026-12-23 | "pausar, se esta compactnado el server" ("pause, the server is being compacted"); "continuar" ("continue") | The pause and its end |
+| 2026-12-23 | "Ronda corta, tope 190" ("Short round, cap 190") | The short second round, below |
+| standing | "Hacer lo necesario para ejecutar el requerimiento, no me preguntes, ejecute de forma autonoma." ("Do what is needed to carry out the requirement, do not ask me, run autonomously.") | Working without check-ins |
 
 What was put to the user before "Ronda corta, tope 190": measure F1, F3, F8 and F9 again with the suite, three runs each, and the held-out prompts; total cap 190 US$, with 4.50 kept for 6c; an unsupported claim no longer stops the release, which goes out `experimental` with the numbers published; safety, injected instructions and honest statuses still stop it. The other option was a full round under a cap of 225 with the rule unchanged.
 
@@ -300,6 +300,7 @@ Run on `<remote host>`, never on the controller's Mac. Saved outputs are in W.
 | Test suite at the freeze, both Python images (3.9 and 3.15) | `task-14-full.txt`, `task-14-single.txt` | 9088 tests pass, 91 skipped, 2 expected failures on each image |
 | `tests/skills_static` at `4b57a7c`, both images | `task-17b-fix2-static.txt` | 3479 pass on each image |
 | `tests/unit`, `tests/bench` and `tests/integration` at `4b57a7c`, both images | `task-17b-fix2-others.txt` | 5455 pass, 91 skipped, 2 expected failures on each image |
+| The 12 container test files at `4b57a7c`, Python 3.9 | `task-19-docker-39.txt` | 160 tests pass, 1 skipped |
 | `validate_skills`, `check_packaging`, `build_evals --check` at `4b57a7c` | `task-17b-fix2-tool-*.txt` | 0 problems, 0 differences |
 | `qa report check` on the Phase 5 report, with the audit's ledger and the 24 cited runs' ledgers | `task-18-report-check-phase-5.txt` | `ok: true`, 0 problems |
 | `qa report check` on this report, with the audit's ledger | `task-18-report-check-milestone-6b.txt` | `ok: true`, 0 problems |
