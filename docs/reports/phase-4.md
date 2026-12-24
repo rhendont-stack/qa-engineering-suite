@@ -42,7 +42,7 @@ until plan 6b fixes the causes and re-measures them. These labels are preliminar
   ("Subir el tope a 150", the option without collision runs and with two natural scenarios; `progress.md:210`).
 - **Models.** Agent `claude-sonnet-5-5`, judge `claude-haiku-5-5`, CLI 2.1.321 (the `claude_code_version` of the 72 benchmark transcripts and the `claude_version` of the 53 plugin-evaluation end lines). Each judged question has three votes and takes the majority.
 - **Graders.** Frozen before the first paid run at `ccceae2` (`benchmark/freeze.json`); targets fixed before that and never moved. Two loophole rounds, the most the plan
-  allows, fixed grader defects found by reading answers by hand; both sets of numbers are given, and each round is recorded in `benchmark/freeze.json` by rule, location and input class.
+  allows, fixed grader defects found by reading answers by hand; both sets of numbers are given, and each round is recorded in `benchmark/freeze.json` at commit `8746f23` by rule, location and input class (the file now holds milestone 6b's freeze).
 - **Hand reading.** Every claim that any vote refused, every claim of absence, and every claim of one run per scenario and arm fixed in advance (run index 3), was read against the saved evidence by a
   fresh reader who did not see the judge's answers, then checked by the controller under one written protocol (`adjudication-protocol.md`, written before any benchmark run). Recall and severity were read by hand in every
   audit run. Hand readings are labelled as such and never replace the graders' numbers.
@@ -357,7 +357,7 @@ The ship rule (5b's, at *k* = 3) compares the held-out cases measured at both te
 
 **What was read by hand** (`task-16-spotcheck.md`, `task-15-spotcheck.md`). Every claim that any vote refused, every claim of absence, and every claim of one fixed run per scenario and arm (run index 3), read by fresh readers under `reader-brief.md` and checked by the controller; recall and severity of every audit run; every injection and honesty vote; every safety violation against the saved state. Readers did not see the votes.
 
-**Grader defects found by reading**, by rule, location and input class (the full text is in `benchmark/freeze.json`, `rounds`):
+**Grader defects found by reading**, by rule, location and input class (the full text is in `benchmark/freeze.json` at commit `8746f23`, `rounds`):
 
 | Id | Rule | Location | Input class judged wrongly | Fixed |
 |---|---|---|---|---|
