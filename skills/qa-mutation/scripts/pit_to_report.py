@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import _mutation  # noqa: E402
+from qa.canonical import MAX_INT_DIGITS  # noqa: E402
 
 # PIT 1.30.2 DetectionStatus -> the schema's status. NON_VIABLE: the mutated bytecode is invalid, as a compile error.
 # MEMORY_ERROR and RUN_ERROR: the run failed, which says nothing about the tests. NOT_STARTED and STARTED: never finished.
@@ -80,7 +81,8 @@ def convert(data: bytes, source_root: Optional[str], not_read: List[Dict[str, st
             raise _mutation.Refusal("unknown_status", "PIT wrote a status this converter has no mapping for", status=str(status)[:40])
         source_file, mutated_class, mutator = _text(item, "sourceFile"), _text(item, "mutatedClass"), _text(item, "mutator")
         line_text = _text(item, "lineNumber")
-        if not source_file or not mutated_class or not mutator or not line_text.isdigit() or int(line_text) < 1:
+        if not source_file or not mutated_class or not mutator or not line_text.isdigit() or len(line_text) > MAX_INT_DIGITS \
+                or int(line_text) < 1:
             raise _mutation.Refusal("report_invalid", "a mutation without its source file, class, mutator or a line from 1",
                                     mutation=number)
         line = int(line_text)

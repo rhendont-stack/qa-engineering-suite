@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 from . import authority, ids, redact, resource_dir, schema
-from .canonical import dumps, hash_obj, loads
+from .canonical import bounded_int, dumps, hash_obj, loads
 from .errors import QaError
 from .workspace import Workspace, read_limited
 
@@ -285,5 +285,5 @@ def next_human_id(ws: Workspace, prefix: str) -> str:
         value = env["data"].get("id")
         m = pattern.fullmatch(value) if isinstance(value, str) else None
         if m:
-            highest = max(highest, int(m.group(1)))
+            highest = max(highest, bounded_int(m.group(1)))
     return format_human_id(prefix, highest + 1)

@@ -24,6 +24,7 @@ import copy
 from typing import Dict, List, Set, Tuple
 
 from . import ids, ledger, schema, state
+from .canonical import bounded_int
 from .errors import QaError
 from .workspace import Workspace
 
@@ -56,7 +57,7 @@ def _kind(kind: str) -> Tuple[str, str, str, str]:
 
 
 def _number(identifier: str) -> int:
-    return int(identifier.rsplit("-", 1)[1].split(".")[0])
+    return bounded_int(identifier.rsplit("-", 1)[1].split(".")[0])
 
 
 def _order(identifier: str) -> Tuple[int, int, str]:

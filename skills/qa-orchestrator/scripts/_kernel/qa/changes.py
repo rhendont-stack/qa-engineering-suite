@@ -41,7 +41,7 @@ import unicodedata
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import gitinfo, ids, integrity, ledger, state, vocab, worktree
-from .canonical import sha256_bytes
+from .canonical import bounded_int, sha256_bytes
 from .errors import QaError
 from .workspace import Workspace
 
@@ -155,7 +155,7 @@ def _glob_matches(glob: str, rel: str) -> bool:
 def _granting(st: dict, rel: str) -> Optional[str]:
     """The id of the first grant (by number) that covers writing ``rel`` now, else None."""
     now = ids.now_utc()
-    for grant in sorted(st["authorizations"].values(), key=lambda g: int(g["id"][len("AUTH-"):])):
+    for grant in sorted(st["authorizations"].values(), key=lambda g: bounded_int(g["id"][len("AUTH-"):])):
         if grant["revoked_at"] is not None or ACTIVITY not in grant["activities"]:
             continue
         try:

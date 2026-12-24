@@ -16,7 +16,7 @@ from string import Template
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 from .. import config, doctor, ledger, resource_dir, state
-from ..canonical import dumps, sha256_bytes
+from ..canonical import MAX_INT_DIGITS, dumps, sha256_bytes
 from ..errors import QaError
 from ..workspace import Workspace, _not_redirected, write_atomic
 from . import _rows
@@ -37,7 +37,7 @@ _HEADLINE_START = "**%s**" % _rows.HEADLINE_LABEL
 _STALE_START = "**%s**" % _rows.STALE_LABEL
 _VERDICT_START = "**%s**" % _rows.VERDICT_LABEL
 _HEADLINE_SHAPE = re.compile(
-    re.escape(_HEADLINE_START) + r" ledger verification found ([0-9]+) problems?"
+    re.escape(_HEADLINE_START) + r" ledger verification found ([0-9]{1,%d}) problems?" % MAX_INT_DIGITS +
     r"(?:; the state fold recorded [0-9]+ violations?)?(?:; the latest gate evaluation found test integrity NOT_MET)?; see Integrity\.")
 _LINE_BREAKS = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"  # every boundary str.splitlines honors
 _ESCAPES = (("\\", "\\\\"), ("|", "\\|"), ("`", "\\`"), ("*", "\\*"), ("_", "\\_"), ("[", "\\["), ("]", "\\]"),

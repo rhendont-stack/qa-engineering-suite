@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set
 HERE = Path(__file__).resolve().parent
 OUT = ".qa/work/frontend/wcag-table.json"
 MAX_REPORT = 16 * 1024 * 1024
+MAX_INT_DIGITS = 4300  # the kernel's bound (canonical.py), kept here: this script does not import the kernel
 EXECUTION = re.compile(r"EXE-[0-9A-Z]{26}")
 FINDING = re.compile(r"FND-[0-9]{3,}")
 AXE_TAG = re.compile(r"wcag([1-4])([0-9])([0-9]{1,2})")
@@ -73,6 +74,13 @@ VERDICT = ("None for the standard as a whole. This table records what checked ea
            "run decides part of some criteria at most, and every manual-only criterion needs a person's review.")
 
 
+def bounded_int(text: str) -> int:
+    """``int(text)`` with the kernel's bound on the digits (the sign does not count); ``ValueError`` past it."""
+    if len(text) - text.startswith(("-", "+")) > MAX_INT_DIGITS:
+        raise ValueError("an integer of more than %d digits" % MAX_INT_DIGITS)
+    return int(text)
+
+
 def _writer():
     """``static_ui_scan.write_new`` and ``Refused``, loaded from beside this file."""
     spec = importlib.util.spec_from_file_location("qa_frontend_static_ui_scan", str(HERE / "static_ui_scan.py"))
@@ -98,7 +106,7 @@ def read_report(text: str, refused) -> List[Dict[str, Any]]:
     if not stat.S_ISREG(mode) or os.lstat(str(here)).st_size > MAX_REPORT:
         raise refused("--axe-report is not a regular file of at most 16 MiB")
     try:
-        document = json.loads(here.read_bytes().decode("utf-8"))
+        document = json.loads(here.read_bytes().decode("utf-8"), parse_int=bounded_int)
     except (UnicodeDecodeError, ValueError):
         raise refused("--axe-report is not JSON") from None
     runs = document if isinstance(document, list) else [document]

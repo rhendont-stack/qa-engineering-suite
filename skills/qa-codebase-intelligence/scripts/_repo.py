@@ -26,6 +26,7 @@ if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
     del sys.modules["qa"]  # the launcher module, not the package
 
 from qa import gitinfo  # noqa: E402
+from qa.canonical import bounded_int  # noqa: E402
 
 SKIPPED_DIRS = frozenset({".git", ".qa", ".claude", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", "target", "build",
                           "dist", ".tox", ".gradle", ".idea", ".pytest_cache", ".mypy_cache", "vendor"})
@@ -149,7 +150,7 @@ def read_manifest(root: Path, rel: str, limitations: List[str]) -> Any:
         limitations.append("%s: not read (binary or larger than %d bytes)" % (rel, MAX_FILE_BYTES))
         return None
     try:
-        return json.loads(text)
+        return json.loads(text, parse_int=bounded_int)
     except PARSE_ERRORS as exc:
         limitations.append("%s: not parsed (%s)" % (rel, type(exc).__name__))
         return None

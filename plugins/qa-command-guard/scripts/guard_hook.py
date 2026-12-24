@@ -42,10 +42,10 @@ sys.path.insert(0, str(HERE / "_kernel"))  # -I ignores PYTHONPATH; this is the 
 
 try:
     from qa import config, guard, integrity, workspace
-    from qa.canonical import loads
+    from qa.canonical import bounded_int, loads
     _IMPORT_ERROR: Optional[str] = None
 except Exception as exc:  # the hook must still answer, so the failure is reported as an ask
-    config = guard = integrity = workspace = loads = None  # type: ignore[assignment]
+    config = guard = integrity = workspace = loads = bounded_int = None  # type: ignore[assignment]
     _IMPORT_ERROR = type(exc).__name__
 
 ACTIVITY = "static-analysis"
@@ -284,7 +284,7 @@ def main(stdin: Any = sys.stdin, stdout: TextIO = sys.stdout) -> int:
                 "InputTooLarge (over %d bytes; the limit is %d)" % (MAX_INPUT_BYTES, MAX_INPUT_BYTES))
         else:
             try:
-                payload = json.loads(data.decode("utf-8"))
+                payload = json.loads(data.decode("utf-8"), parse_int=bounded_int)
             except ValueError:  # includes UnicodeDecodeError
                 payload = None
             out = decide(payload) if isinstance(payload, dict) else could_not_check("InvalidInput")

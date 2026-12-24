@@ -38,6 +38,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import _change  # noqa: E402
 from _change import ChangeError, is_test_file, language_of, parse_diff, python_module, test_function_ranges  # noqa: E402
+from qa.canonical import bounded_int  # noqa: E402
 
 SOURCE = "named by the fix's findings"
 RUN_FROM = "Run from the project root:"
@@ -208,7 +209,7 @@ def read_state(launcher: str) -> Dict[str, Any]:
     except (OSError, subprocess.SubprocessError) as exc:
         raise ChangeError("state_unavailable", "the launcher could not run: %s" % exc)
     try:
-        reply = json.loads(done.stdout.decode("utf-8", "replace"))
+        reply = json.loads(done.stdout.decode("utf-8", "replace"), parse_int=bounded_int)
     except ValueError:
         raise ChangeError("state_unavailable", "the launcher's reply is not JSON")
     if not reply.get("ok") or not isinstance(reply.get("state"), dict):

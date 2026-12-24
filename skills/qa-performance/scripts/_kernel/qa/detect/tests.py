@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
 
+from ..canonical import bounded_int
 from . import stack
 
 KINDS = ("ci", "documented", "inferred")
@@ -45,7 +46,7 @@ def _candidate(framework: str, command: str, kind: str, path: str, line: Optiona
 
 def _package_scripts(root: Path) -> Dict[str, str]:
     try:
-        data = json.loads(stack.read(root, "package.json").decode("utf-8"))
+        data = json.loads(stack.read(root, "package.json").decode("utf-8"), parse_int=bounded_int)
     except (OSError, ValueError):
         return {}
     scripts = data.get("scripts") if isinstance(data, dict) else None
@@ -130,7 +131,7 @@ def _inferred(root: Path) -> Iterator[dict]:
             yield _candidate("pytest", "python -m pytest", "inferred", name, None)
     if has("package.json"):
         try:
-            data = json.loads(text("package.json"))
+            data = json.loads(text("package.json"), parse_int=bounded_int)
         except ValueError:
             data = {}
         declared = {}

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from . import SCHEMA_VERSION, schema
-from .canonical import loads
+from .canonical import MAX_INT_DIGITS, loads
 from .errors import QaError
 from .ids import new_id
 
@@ -29,7 +29,7 @@ SUBDIRS = ("ledger", "evidence", "state", "reports", "work")
 AUTHORITY_KEY_FILE = "authority.key"
 GITIGNORE = "*\n!.gitignore\n!config.json\n"
 _POLL_S = 0.05
-_VERSION_RE = re.compile(r"[0-9]+(\.[0-9]+)*")
+_VERSION_RE = re.compile(r"[0-9]{1,%d}(\.[0-9]{1,%d})*" % (MAX_INT_DIGITS, MAX_INT_DIGITS))
 MAX_CONFIG_BYTES = 1 << 20
 _MAX_SESSION_BYTES = 256
 

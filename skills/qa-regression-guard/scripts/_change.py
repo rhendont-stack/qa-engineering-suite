@@ -25,6 +25,7 @@ if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
     del sys.modules["qa"]  # the launcher module, not the package
 
 from qa import gitinfo, workspace  # noqa: E402,F401
+from qa.canonical import MAX_INT_DIGITS  # noqa: E402
 
 PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)  # all that ast.parse raises on a source it cannot read
 LAUNCHER = os.path.join(HERE, "qa.py")
@@ -174,7 +175,7 @@ def _side_path(text: str) -> Optional[str]:
     return path[2:] if path[:2] in ("a/", "b/") else path
 
 
-_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_HUNK = re.compile(r"^@@ -(\d{1,%d})(?:,(\d{1,%d}))? \+(\d{1,%d})(?:,(\d{1,%d}))? @@" % ((MAX_INT_DIGITS,) * 4))
 
 
 def parse_diff(text: str) -> List[Dict[str, Any]]:

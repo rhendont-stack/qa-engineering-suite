@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
+from .canonical import bounded_int
 from .errors import QaError
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -88,4 +89,4 @@ def ac_id(requirement_id: str, ordinal: int) -> str:
 def split_ac_id(value: str) -> Optional[Tuple[str, int]]:
     """``("REQ-001", 2)`` for ``AC-001.2``; None for anything else."""
     match = _AC_RE.fullmatch(value) if isinstance(value, str) else None
-    return None if match is None else ("REQ-" + match.group(1), int(match.group(2)))
+    return None if match is None else ("REQ-" + match.group(1), bounded_int(match.group(2)))

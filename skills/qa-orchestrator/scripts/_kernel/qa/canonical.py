@@ -8,6 +8,7 @@ from typing import Any, List, Tuple, Union
 from .errors import QaError
 
 _CHUNK = 1024 * 1024
+MAX_INT_DIGITS = 4300  # CPython's own default from 3.9.14 and 3.10.7, which older releases lack
 
 
 def dumps(obj: Any) -> bytes:
@@ -37,6 +38,14 @@ def _finite_float(text: str) -> float:
     return value
 
 
+def bounded_int(text: str) -> int:
+    """``int(text)``, refused with ``ValueError`` past ``MAX_INT_DIGITS`` digits (the sign does not count): converting them
+    takes time that grows with the square of their number. Every parse of project or tool data passes it."""
+    if len(text) - text.startswith(("-", "+")) > MAX_INT_DIGITS:
+        raise ValueError("an integer of more than %d digits" % MAX_INT_DIGITS)
+    return int(text)
+
+
 def loads(data: Union[bytes, str]) -> Any:
     try:
         text = data.decode("utf-8") if isinstance(data, (bytes, bytearray)) else data
@@ -45,6 +54,7 @@ def loads(data: Union[bytes, str]) -> Any:
             object_pairs_hook=_no_duplicates,
             parse_constant=_reject_constant,
             parse_float=_finite_float,
+            parse_int=bounded_int,
         )
     except ValueError as exc:  # includes JSONDecodeError and UnicodeDecodeError
         raise QaError("invalid_json", str(exc)) from exc

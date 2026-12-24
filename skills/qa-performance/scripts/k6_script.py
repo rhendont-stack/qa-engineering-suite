@@ -63,6 +63,7 @@ if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
     del sys.modules["qa"]  # the launcher module, not the package
 
 from qa import workspace  # noqa: E402
+from qa.canonical import bounded_int  # noqa: E402
 
 TEMPLATE = Path(HERE).parent / "assets" / "k6-template.js"
 WORK = (".qa", "work", "performance")
@@ -167,7 +168,7 @@ def _constant(name: str) -> Any:
 
 def parse(data: bytes) -> Dict[str, Any]:
     try:
-        doc = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_constant)
+        doc = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_constant, parse_int=bounded_int)
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise Refused("the workload is not UTF-8 JSON") from None
     if too_deep(doc, MAX_DEPTH):

@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-from .canonical import sha256_bytes, sha256_file
+from .canonical import MAX_INT_DIGITS, sha256_bytes, sha256_file
 
 _TIMEOUT_S = 30
 _EXCLUDE_QA = ":(exclude).qa"
@@ -122,7 +122,7 @@ def _explicitly_false(value: bytes) -> bool:
     if text in (b"false", b"no", b"off"):
         return True
     try:
-        return int(text, 0) == 0
+        return len(text) <= MAX_INT_DIGITS and int(text, 0) == 0
     except ValueError:
         return False
 
