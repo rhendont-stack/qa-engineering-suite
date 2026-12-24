@@ -28,7 +28,8 @@ VERSION = json.loads((REPO / MARKETPLACE).read_text(encoding="utf-8"))["plugins"
 # The archives of ``repo``. They hold no compressed data and nothing of the machine, so every Python must make these bytes.
 PINNED = {"qa-one-1.2.3-rc.4.zip": "cd9a4b050c96b28a6b9a2a4064d47a6acc71681a50e67c98d5fda0c7ffc074d6",
           "qa-two-1.2.3-rc.4.zip": "bae16ff74e5b03bab100150463797915e825853f5af7e802e71941c337fa4c8d"}
-# Runs a script as ``python3 <script> <arguments>`` does, and stops it if it opens any file of the repository in argv[1].
+# Runs a script as ``python3 <script> <arguments>`` does, and stops it with exit 97 if it opens any file of the repository in
+# argv[1]. It sees this process only, not one that the script starts.
 GUARDED = ("import os, runpy, sys\n"
            "forbidden = os.path.realpath(sys.argv[1]) + os.sep\n"
            "def hook(event, args):\n"
@@ -141,6 +142,7 @@ def suite(tmp_path_factory):
 def test_archives_are_byte_identical_on_every_build(repo, tmp_path):
     first = build(repo, tmp_path / "a")
     second = build(repo, tmp_path / "b", rev=first["commit"], TZ="Asia/Tokyo", LC_ALL="C", SOURCE_DATE_EPOCH="1700000000")
+    assert sorted(first) == ["commit", "files", "held_back", "ok", "version"]
     assert first == second and first["commit"] == git(repo, "rev-parse", "HEAD")
     assert (tmp_path / "a" / "SHA256SUMS").read_bytes() == (tmp_path / "b" / "SHA256SUMS").read_bytes()
     assert hashes(tmp_path / "a") == hashes(tmp_path / "b") == PINNED
@@ -183,6 +185,13 @@ def test_a_skill_from_its_archive_runs_alone(suite, tmp_path, skill):
             assert done.returncode == 0, (verb, done.stdout, done.stderr)
         report = json.loads(done.stdout)
         assert report["kernel"]["status"] == "ok" and report["kernel"]["source_checkout"] is False, report["kernel"]
+
+
+def test_the_guard_of_the_test_above_fires(tmp_path):
+    for opened, code in ((REPO / "LICENSE", 97), (write(tmp_path, "own.txt", "x"), 0)):
+        script = write(tmp_path, "opens.py", "open(%r).close()\n" % str(opened))
+        done = subprocess.run([sys.executable, "-c", GUARDED, str(REPO), str(script)], cwd=str(tmp_path), stderr=subprocess.PIPE)
+        assert done.returncode == code, done.stderr
 
 
 def test_checksums_match(suite):
@@ -257,30 +266,53 @@ def test_a_held_back_skill_gets_no_archive(repo, tmp_path):
     assert sorted(os.listdir(str(tmp_path / "out"))) == ["SHA256SUMS", "qa-one-1.2.3-rc.4.zip"]
 
 
-def test_a_skills_own_licence_is_kept_and_reported(repo, tmp_path):
+def test_a_skills_own_licence_is_kept(repo, tmp_path):
     write(repo, "skills/qa-one/LICENSE", "Its own.\n")
     commit(repo)
-    assert build(repo, tmp_path / "out")["own_licence"] == ["qa-one"]
+    build(repo, tmp_path / "out")
     assert members(tmp_path / "out", "qa-one-1.2.3-rc.4.zip")["qa-one/LICENSE"] == b"Its own.\n"
     assert members(tmp_path / "out", "qa-two-1.2.3-rc.4.zip")["qa-two/LICENSE"] == b"The licence.\n"
 
 
 # --------------------------------------------------------------------------- what is refused
 
-@pytest.mark.parametrize("rev", ["no-such-branch", "0" * 40, "HEAD:LICENSE", "HEAD^{tree}", ""])
+@pytest.mark.parametrize("rev", ["no-such-branch", "0" * 40, "HEAD:LICENSE", "HEAD^{tree}", "^HEAD", ""])
 def test_an_unknown_commit_is_refused(repo, tmp_path, rev):
     assert refused(repo, tmp_path / "out", rev) == "unknown_commit"
 
 
-def test_a_directory_that_is_no_repository_is_refused(tmp_path):
-    (tmp_path / "plain").mkdir()
-    assert refused(tmp_path / "plain", tmp_path / "out") == "unknown_commit"
+@pytest.mark.parametrize("how", ["missing", "plain", "bad_configuration", pytest.param("another_user", marks=pytest.mark.skipif(
+    os.getuid() != 0, reason="only root can give a repository to another user"))])
+def test_a_repository_git_does_not_read_is_no_unknown_commit(repo, tmp_path, how):
+    root = repo if how in ("bad_configuration", "another_user") else tmp_path / how
+    if how == "plain":
+        root.mkdir()
+    elif how == "bad_configuration":
+        write(repo, ".git/config", "[\n")
+    elif how == "another_user":
+        for path in [repo] + list(repo.rglob("*")):
+            os.chown(str(path), 4242, 4242)
+    assert refused(root, tmp_path / "out") == "unreadable_repository"
 
 
 @pytest.mark.parametrize("args", [[], ["--commit", "HEAD"], ["--commit", "HEAD", "--out", "x", "more"], ["--commit", "--all", "--out", "x"]])
 def test_bad_usage_is_one_json_object(args):
     done = subprocess.run([sys.executable, "-I", str(TOOL)] + args, stdout=subprocess.PIPE, universal_newlines=True)
     assert done.returncode == 2 and json.loads(done.stdout)["ok"] is False and json.loads(done.stdout)["error"] == "usage"
+
+
+@pytest.mark.parametrize("how", ["link", "file", "submodule"])
+def test_a_skills_entry_that_is_no_folder_is_refused(repo, tmp_path, how):
+    shutil.rmtree(str(repo / "skills"))
+    if how == "link":
+        (repo / "skills").symlink_to("LICENSE")
+    elif how == "file":
+        write(repo, "skills", "x\n")
+    old = commit(repo)
+    if how == "submodule":
+        git(repo, "update-index", "--add", "--cacheinfo", "160000,%s,skills" % old)
+        git(repo, "commit", "-q", "-m", "c")
+    assert refused(repo, tmp_path / "out") == "not_a_folder"
 
 
 @pytest.mark.parametrize("name", ["scripts/link.py", "evals"])
@@ -315,9 +347,12 @@ def test_a_path_that_is_not_plain_is_refused(repo, tmp_path, name):
     assert refused(repo, tmp_path / "out", git(repo, "commit-tree", top, "-m", "c")) == "unsafe_path"
 
 
-def test_two_paths_one_file_system_would_merge_are_refused(repo, tmp_path):
-    blob = git(repo, "rev-parse", "HEAD:LICENSE")
-    git(repo, "update-index", "--add", "--cacheinfo", "100644,%s,skills/qa-one/skill.md" % blob)
+@pytest.mark.parametrize("names", [["qa-one/skill.md"], ["qa-one/Notes", "qa-one/notes/a.md"], ["qa-one/Docs/a.md", "qa-one/docs/b.md"],
+                                   ["qa-one/LICENSE/a.md"], ["qa-one/license"], ["QA-one/SKILL.md"]])
+def test_names_one_file_system_would_merge_are_refused(repo, tmp_path, names):
+    """In one archive, with the licence it is given, and between two archives. Only the index holds them: a checkout may not."""
+    for name in names:
+        git(repo, "update-index", "--add", "--cacheinfo", "100644,%s,skills/%s" % (git(repo, "rev-parse", "HEAD:skills/qa-one/SKILL.md"), name))
     git(repo, "commit", "-q", "-m", "c")
     assert refused(repo, tmp_path / "out") == "unsafe_path"
 
@@ -329,7 +364,7 @@ def test_compiled_code_in_a_skill_is_refused(repo, tmp_path, name):
     assert refused(repo, tmp_path / "out") == "compiled_file"
 
 
-@pytest.mark.parametrize("versions", [("1.2.3", "1.2.4"), (), ("../1.2.3",), (None,), ("1.2.3", None)])
+@pytest.mark.parametrize("versions", [("1.2.3", "1.2.4"), (), ("../1.2.3",), (None,), ("1.2.3", None), ("\u0661.2.3",), (["1.2.3"],)])
 def test_a_marketplace_without_one_version_is_refused(repo, tmp_path, versions):
     write_versions(repo, *versions)
     commit(repo)
@@ -337,9 +372,10 @@ def test_a_marketplace_without_one_version_is_refused(repo, tmp_path, versions):
 
 
 @pytest.mark.parametrize("relative, text, error", [
-    (MARKETPLACE, "[", "bad_version"), (MARKETPLACE, None, "bad_version"), ("LICENSE", None, "no_licence"),
-    ("skills/qa-two/SKILL.md", None, "bad_skill"), ("skills/qa-two/SKILL.md", "no frontmatter\n", "bad_skill"),
-    ("skills/qa-two/SKILL.md", "---\nname: qa-two\nmetadata:\n  maturity: \"later\"\n---\n", "bad_skill")])
+    (MARKETPLACE, "[", "bad_version"), (MARKETPLACE, "[" * 200000, "bad_version"), (MARKETPLACE, None, "bad_version"),
+    ("LICENSE", None, "no_licence"), ("skills/qa-two/SKILL.md", None, "bad_skill"), ("skills/qa-two/SKILL.md", "no frontmatter\n", "bad_skill"),
+    ("skills/qa-two/SKILL.md", "---\nname: qa-two\nmetadata:\n  maturity: \"later\"\n---\n", "bad_skill")],
+    ids=["cut", "deep", "no_marketplace", "no_licence", "no_skill_md", "no_frontmatter", "unknown_label"])
 def test_a_commit_that_cannot_be_released_is_refused(repo, tmp_path, relative, text, error):
     write(repo, "skills/qa-two/notes.md", "keeps the folder\n")
     (repo / relative).unlink()

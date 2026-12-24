@@ -4,20 +4,25 @@ Usage: python3 -I tools/build_release.py --commit REV --out DIR [--root REPO]
 
 Everything comes from the git objects of ``REV``, never from the working tree. A skill is released unless its
 ``metadata.maturity`` is ``held-back``. Its archive, ``<skill>-<version>.zip``, holds one folder named after the skill, with every
-file of ``skills/<skill>/`` except ``evals/``, and the repository's ``LICENSE`` (a skill's own ``LICENSE`` is kept instead, and
-the skill is named in ``own_licence``). The version is the one all entries of the commit's marketplace share.
+file of ``skills/<skill>/`` except ``evals/``, and the repository's ``LICENSE`` unless the skill has its own. The version is the
+one all entries of the commit's marketplace share.
 
 The same commit gives the same bytes on every machine and Python: members are sorted and stored uncompressed, with one fixed
 date and the mode git records (0755 or 0644). The files are read with ``git ls-tree`` and ``git cat-file``, because ``git
 archive`` applies attributes that a clone can set for itself. No git configuration but the repository's own is read, and git
 starts no fetch.
 
-Refused before anything is written: a link, a submodule, compiled code or a path that is not plain in a released skill, and an
-output directory that already holds a file this would write. ``SHA256SUMS`` appears only when every archive is complete. Nothing
-is ever overwritten or deleted, so a build that failed half way needs a new output directory.
+Refused before anything is written: in a released skill, a link, a submodule, compiled code, a name with a character other than
+ASCII letters, digits, ``.``, ``_`` and ``-``, and the names ``.``, ``..`` and ``.git``; two names, in one archive or of two
+skills, that are equal without regard to case; a name that is both a file and a folder; and an output directory that already
+holds a file this would write. Names that Windows reserves, or that end in a dot, are not refused.
 
-Prints one JSON object: ``ok``, ``commit``, ``version``, ``files`` (each archive with its skill, size and sha256),
-``held_back`` and ``own_licence``; or ``ok: false`` with ``error`` and ``detail``. Exit 0 built, 2 usage, 3 refused.
+An archive never replaces a file. The last step renames the finished list to ``SHA256SUMS``, so that name appears only when every
+archive is complete; the rename would replace a ``SHA256SUMS`` that another process made during the build. Nothing is deleted, so
+a build that failed half way needs a new output directory.
+
+Prints one JSON object: ``ok``, ``commit``, ``version``, ``files`` (each archive with its skill, size and sha256) and
+``held_back``; or ``ok: false`` with ``error`` and ``detail``. Exit 0 built, 2 usage, 3 refused.
 """
 from __future__ import annotations
 
@@ -46,8 +51,9 @@ PARTIAL = SUMS + ".partial"
 RELEASED, HELD_BACK = ("experimental", "stable"), "held-back"
 MODES = {"100644": 0o100644, "100755": 0o100755}    # the regular files of a git tree, as zip members record them
 DATE = (1980, 1, 1, 0, 0, 0)    # the earliest a zip can hold
-VERSION = re.compile(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?")
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
 PLAIN = re.compile(r"[A-Za-z0-9._-]+")
+COMMIT = re.compile(r"[0-9a-f]{40,64}")
 TIMEOUT = 300
 
 
@@ -75,7 +81,7 @@ def git(root: Path, *args: str, stdin: bytes = b"") -> "subprocess.CompletedProc
                GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
     try:
         return subprocess.run(["git", "-C", str(root)] + list(args), env=env, input=stdin, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=TIMEOUT)
+                              stderr=subprocess.PIPE, timeout=TIMEOUT)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         raise Refused("git_failed", "git %s could not run: %s" % (args[0], type(exc).__name__))
 
@@ -83,10 +89,15 @@ def git(root: Path, *args: str, stdin: bytes = b"") -> "subprocess.CompletedProc
 def resolve(root: Path, rev: str) -> str:
     if rev.startswith("-"):
         raise Refused("usage", "--commit takes a revision, not an option", 2)
+    opened = git(root, "rev-parse", "--git-dir")
+    if opened.returncode != 0:    # no repository, one that belongs to another user, or a damaged configuration: git says which
+        said = opened.stderr.decode("utf-8", "replace").strip().split("\n")[0]
+        raise Refused("unreadable_repository", "git does not read %s as a repository: %s" % (root, said))
     found = git(root, "rev-parse", "--verify", "--quiet", rev + "^{commit}")
-    if found.returncode != 0:
+    commit = found.stdout.decode("ascii", "replace").strip()
+    if found.returncode != 0 or not COMMIT.fullmatch(commit):    # a negated revision resolves to ``^<commit>``
         raise Refused("unknown_commit", "%r names no commit of %s" % (rev, root))
-    return found.stdout.decode("ascii").strip()
+    return commit
 
 
 def listing(root: Path, commit: str) -> Dict[str, Entry]:
@@ -123,17 +134,21 @@ def contents(root: Path, blobs: Set[str]) -> Dict[str, bytes]:
 def release_version(data: bytes) -> str:
     try:
         versions = [entry["version"] for entry in json.loads(data.decode("utf-8"))["plugins"]]
-    except (ValueError, KeyError, TypeError):
-        raise Refused("bad_version", "%s does not give every entry a version" % MARKETPLACE)
-    if not versions or any(v != versions[0] for v in versions):
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise Refused("bad_version", "%s is not JSON that gives every entry a version" % MARKETPLACE)
+    if not versions or any(not isinstance(v, str) for v in versions):
+        raise Refused("bad_version", "%s has no entry, or one whose version is not text" % MARKETPLACE)
+    if len(set(versions)) != 1:
         raise Refused("bad_version", "the entries of %s do not share one version: %s" % (MARKETPLACE, json.dumps(versions)))
-    if not isinstance(versions[0], str) or not VERSION.fullmatch(versions[0]):
+    if not VERSION.fullmatch(versions[0]):
         raise Refused("bad_version", "%s is not a version" % json.dumps(versions[0]))
     return versions[0]
 
 
 def skill_folders(entries: Dict[str, Entry]) -> Dict[str, Dict[str, Entry]]:
     """``{skill: {path inside its folder: entry}}``, without ``evals/``. A plain file directly in ``skills/`` is in no skill."""
+    if "skills" in entries:
+        raise Refused("not_a_folder", "the commit's skills is a file, a link or a submodule")
     skills: Dict[str, Dict[str, Entry]] = {}
     for path, entry in entries.items():
         parts = path.split("/", 2)
@@ -156,19 +171,30 @@ def maturity(skill: str, text: bytes) -> str:
 
 
 def check_paths(skill: str, files: Dict[str, Entry]) -> None:
-    """Every member is a regular file whose path is plain on every system, so it unpacks inside the skill's folder."""
-    seen = set()
+    """Every member is a regular file, not compiled code, and its path holds only the names the module's docstring allows, so it
+    unpacks inside the skill's folder."""
     for path, entry in sorted(files.items()):
         shown, parts = "skills/%s/%s" % (skill, path), [skill] + path.split("/")
         if entry.mode not in MODES:
             raise Refused("not_a_regular_file", "%s is a link or a submodule" % json.dumps(shown))
         if any(not PLAIN.fullmatch(part) or part.lower() in (".", "..", ".git") for part in parts):
             raise Refused("unsafe_path", "%s holds a name that is not plain" % json.dumps(shown))
-        if path.lower() in seen:
-            raise Refused("unsafe_path", "%s differs from another path only in case" % json.dumps(shown))
         if "__pycache__" in parts or path.endswith((".pyc", ".pyo")):
             raise Refused("compiled_file", "%s is compiled code" % json.dumps(shown))
-        seen.add(path.lower())
+
+
+def check_distinct(paths: List[str]) -> None:
+    """No two files or folders among ``<skill>/<path>`` have one name without regard to case, and none is both. The skill's folder
+    is the first name, so this holds for the archives' own names too."""
+    seen: Dict[str, str] = {}
+    for path in paths:
+        parts = path.split("/")
+        for depth in range(1, len(parts) + 1):
+            name = "/".join(parts[:depth])
+            exact = name if depth == len(parts) else name + "/"
+            other = seen.setdefault(name.lower(), exact)
+            if other != exact:
+                raise Refused("unsafe_path", "skills/%s and skills/%s have one name on some file systems" % (other, exact))
 
 
 def archive(skill: str, files: Dict[str, Entry], blobs: Dict[str, bytes]) -> bytes:
@@ -189,7 +215,7 @@ def write_new(path: Path, data: bytes) -> None:
         handle.write(data)
 
 
-def write_release(out: Path, archives: List[Tuple[str, bytes]], sums: str) -> None:
+def write_release(out: Path, archives: List[Tuple[str, bytes]], sums: bytes) -> None:
     """The archives, then the list under another name, which becomes ``SHA256SUMS`` in one step."""
     present = [name for name in [name for name, _ in archives] + [SUMS, PARTIAL] if os.path.lexists(str(out / name))]
     if present:
@@ -198,7 +224,7 @@ def write_release(out: Path, archives: List[Tuple[str, bytes]], sums: str) -> No
         out.mkdir(parents=True, exist_ok=True)
         for name, data in archives:
             write_new(out / name, data)
-        write_new(out / PARTIAL, sums.encode("ascii"))
+        write_new(out / PARTIAL, sums)
         os.rename(str(out / PARTIAL), str(out / SUMS))
     except OSError as exc:
         raise Refused("write_failed", "%s: the build in %s is incomplete" % (exc.strerror or type(exc).__name__, out))
@@ -220,10 +246,10 @@ def build(root: Path, rev: str, out: Path) -> Dict[str, object]:
     released = sorted(set(skills) - set(held))
     if not released:
         raise Refused("no_skills", "the commit releases no skill")
-    own = [skill for skill in released if LICENCE in skills[skill]]
     for skill in released:
         skills[skill].setdefault(LICENCE, entries[LICENCE])
         check_paths(skill, skills[skill])
+    check_distinct(["%s/%s" % (skill, path) for skill in released for path in sorted(skills[skill])])
     blobs = contents(root, {entry.blob for skill in released for entry in skills[skill].values()})
     archives, listed = [], []
     for skill in released:
@@ -232,8 +258,8 @@ def build(root: Path, rev: str, out: Path) -> Dict[str, object]:
         archives.append((name, data))
         listed.append({"name": name, "skill": skill, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
     listed.sort(key=lambda item: str(item["name"]))
-    write_release(out, archives, "".join("%s  %s\n" % (item["sha256"], item["name"]) for item in listed))
-    return {"ok": True, "commit": commit, "version": version, "files": listed, "held_back": held, "own_licence": own}
+    write_release(out, archives, "".join("%s  %s\n" % (item["sha256"], item["name"]) for item in listed).encode("ascii"))
+    return {"ok": True, "commit": commit, "version": version, "files": listed, "held_back": held}
 
 
 def main(argv: List[str]) -> int:
