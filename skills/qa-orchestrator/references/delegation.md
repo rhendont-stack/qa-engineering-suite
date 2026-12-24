@@ -32,7 +32,7 @@ A skill you run in your own context runs under its own role flag and its own lau
 - Back to the root: a `cd` lasts from one Bash call to the next. After any call that went into a worktree, the next call from the root, the skill's or your own (`plan status`, `plan update`, the next step), is written `cd <root> && ` followed by that call, with `<root>` the absolute project root. Never leave a step with the shell inside a worktree, least of all one that has been removed.
 - Writes: only the files the skill's own text names, and nothing else. JSON input files, the skill's own check files (such as `qa-api-testing`'s contract checks or `qa-database`'s race test), patches and mutants under `.qa/work/`; for `qa-mutation`, the tool's configuration inside its suite worktree; for `qa-test-generation`, test files only inside the paths of the `write-tests` grant the user gave.
 
-In a plan only the coordinator sets `project.trust`. A step's skill reads it, never changes it, and reports `blocked` when the project is untrusted.
+In a plan only the coordinator sets `project.trust`. A step's skill reads it, never changes it, and reports `blocked` for a run that is refused because the project is untrusted.
 
 ## Foreground only
 

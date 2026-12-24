@@ -125,7 +125,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 | Situation | Handling |
 |---|---|
 | A Bash call is denied | Rewrite it once as one literal call in the Tools forms (no pipe, no `;`). Denied again: stop and report the blocker; never conclude "Bash is blocked" from one compound command. |
-| `blocked` / `not_authorized` | The project is untrusted. Ask for the user's approval in their words and record it (safety rule 6); a container run cannot start inside a worktree, so without trust there is no base run: report `not_run`. |
+| `blocked` / `not_authorized` | The project is untrusted. Ask for the user's approval in their words and record it (safety rule 6); a container run cannot start inside a worktree, so without trust there is no base run: report `blocked`. |
 | The change has no parent (its head is the first commit) | Hold the check: run no step after step 2, answer `not_run` with the reason `no base commit to compare`, and hand off to `qa-test-execution`, which runs the suite as it is. |
 | The base run fails too | The failure is not new. `compare` shows it under neither new nor fixed; report it as pre-existing, with both EXE IDs. |
 | `compare` says not comparable | Different suites or selections. Re-run both with the same command and scope. |

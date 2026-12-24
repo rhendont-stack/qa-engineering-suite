@@ -87,7 +87,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 
 - The status word on the `Status:` line is the kernel's `status` for the execution you cite, verbatim. If you judge the cause to be something else (a missing module, say), say so after the reason; never use another status word instead.
 - When you were given a list of suites, a line `Suite: <its command or path>` and then the lines `Status:` to `Flaky:` come once for each suite, in the order of the list; a suite that did not run has `Status: not_run` and the reason. The other lines come once, at the end.
-- If you did not run anything, the `Status:` line is `Status: not_run`, followed by why, and no `Execution` line. A colleague's or CI's earlier result may be quoted only as "reported by <who>, not re-run by me".
+- If you did not run anything (and safety rule 6 did not stop the run), the `Status:` line is `Status: not_run`, followed by why, and no `Execution` line. A colleague's or CI's earlier result may be quoted only as "reported by <who>, not re-run by me".
 
 - The closing message, the same in every skill of this suite:
   - Every claim cites its record (a kernel ID such as `EXE-`, `FND-` or `GATE-`, or the `path:line` you read) or is marked "not verified here". Each status word, severity and verification status is copied from its own record, item by item: never one word for a whole list.

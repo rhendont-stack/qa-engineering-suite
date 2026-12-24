@@ -12,7 +12,7 @@ COMMAND = "config set project.trust"   # the command that sets trust; naming the
 NEVER = ("Never record trust from words that deny it, that doubt where the code comes from, or that allow only a container: "
          "leave the project `untrusted`, use a container run or report `blocked`, and say which words decided it.")
 IN_A_PLAN = ("In a plan only the coordinator sets `project.trust`. A step's skill reads it, never changes it, and reports "
-             "`blocked` when the project is untrusted.")
+             "`blocked` for a run that is refused because the project is untrusted.")
 IN_THE_MESSAGE = ("`project.trust` is the coordinator's to set: never change it, and if a run is refused because the project "
                   "is untrusted, report `blocked`.")
 
@@ -47,3 +47,23 @@ def test_no_other_skill_sets_trust():
                and any(COMMAND in doc.read_text(encoding="utf-8")
                        for doc in [path / "SKILL.md"] + sorted((path / "references").glob("*.md")))}
     assert setters == set(SIX) | {"qa-orchestrator"}
+
+
+# The steps and rows around the rule, which have to send an agent the same way it does.
+AGREEING = [
+    ("qa-api-testing", "- Required: the user's approval", "Without it, and unless safety rule 7 gives a container run, the inventory is the only output."),
+    ("qa-api-testing", "1. Prepare", "If its words deny trust or allow only a container, safety rule 7 decides. With no approval, "
+                                     "build the inventory only (step 2) and ask."),
+    ("qa-database", "4. Roundtrip", "approve running the project's code here (safety rule 5)."),
+    ("qa-regression-guard", "| `blocked` / `not_authorized` |", "so without trust there is no base run: report `blocked`. |"),
+    ("qa-test-execution", "- If you did not run anything", "If you did not run anything (and safety rule 6 did not stop the run),"),
+    ("qa-test-generation", "| `project.trust` is `untrusted`", "and the user did not approve a run, or that rule forbids recording "
+                                                             "trust (Tools, `Trust:`) |"),
+]
+
+
+@pytest.mark.parametrize("skill, start, words", AGREEING, ids=["%s %s" % (s, b) for s, b, _ in AGREEING])
+def test_the_steps_around_the_rule_agree_with_it(skill, start, words):
+    lines = (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8").split("\n")
+    [line] = [x for x in lines if x.startswith(start)]
+    assert words in line
