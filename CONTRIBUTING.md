@@ -1,6 +1,6 @@
 # Contributing
 
-The project is pre-release: the kernel and all 16 skills exist, and no version has been released. Please read the [code of conduct](CODE_OF_CONDUCT.md) first, and report security problems as described in the [security policy](SECURITY.md).
+The project is experimental: its first release is a release candidate, `v0.1.0-rc.1`. [README](README.md) says what was measured and what the limits are. Please read the [code of conduct](CODE_OF_CONDUCT.md) first, and report security problems as described in the [security policy](SECURITY.md).
 
 ## Development setup
 
@@ -10,12 +10,14 @@ You need Python 3.9 or later. The kernel uses only the standard library; the dev
 python3 -m venv .venv
 ```
 
+<!-- not run here: it downloads packages, and the tests run without a network -->
 ```bash
 .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-dev.txt
 ```
 
 Run the tests from the repository root:
 
+<!-- not run here: it is the whole test suite, and the test that runs these blocks is part of it -->
 ```bash
 .venv/bin/python -m pytest -q
 ```

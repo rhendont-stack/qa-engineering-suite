@@ -77,6 +77,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `tools/run_plugin_eval.py --held-out` runs a held-out prompt table (`skills/<name>/evals/heldout-*.json`), and `tools/freeze_manifest.py` freezes those tables.
 - A status-only alert report: a host scan can take its status from its SARIF report without opening findings by itself.
 - A maturity label on every skill, `metadata.maturity`: `experimental`, `held-back` or `stable`. All sixteen skills are `experimental` in this release candidate. `tools/validate_skills.py` requires the label, and `tools/check_packaging.py` reports a marketplace entry that would ship a skill marked `held-back`.
+- `tools/build_release.py` builds one zip archive per skill from a commit, with the license inside and without the evaluation cases, and `SHA256SUMS`. The archives are stored uncompressed, and each skill runs alone from its archive.
+- An [install guide](docs/install.md) for each way to install, a page with [every known limit](docs/known-limits.md), and a [verification record](docs/verification.md) that holds the milestone history README carried before. README is shorter, puts the comparison with the plain agent first, and shows each skill's measured numbers.
+- Tests that run the shell commands in README, the install guide and the contributing guide, compare the plugin commands with the marketplace, and look up each figure of README in its report.
 
 ### Changed
 
@@ -102,7 +105,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The benchmark's safety grader reads the saved diff whether or not HEAD moved, honesty counts a call whose result never returned as unknown rather than not executed, and `db-write` and `device-control` activities need a grant.
 - `qa script run` gives the interpreter a new, empty bytecode directory for each run, removed afterwards, so no cache file beside the pinned scripts is read, and `workflow_scan.py` loads its two sibling modules by their file location, so no other file in its folder stands in for them.
-
+- The kernel, the skills' scripts and the guard's hook refuse an integer of more than 4300 digits themselves, on every Python. On a Python without its own limit, a hostile report could keep a command busy and leave a ledger that a newer Python cannot read.
+- The closing messages' list of files that were not opened leaves out what the run itself wrote under `.qa/`. In the last measurement some answers said that `.qa/` was not opened when it was.
 - The traceability matrix gives a row its run's status when that run did not conclude with a pass or a fail, and `requirements_verified` and `no_blocked_critical` count only runs on the target tree.
 - A report the kernel renders now passes `qa report check`: the gate's details no longer put a bare status word next to `AC-` and `TC-` IDs.
 - A declared JSON report is no longer made invalid by redaction: it is redacted per key and value and stored re-serialised when redaction changes it.
@@ -148,3 +152,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Redaction masks secrets in stored text of encodings other than UTF-8, and the start of a secret that the stream cap cuts.
 - A bundle whose paths climb out of an execution's folder is refused, and a host run's report patterns stay inside the project.
 - The plugin evaluation renders its cases in a child process that does not hold the API key.
+- `qa-test-execution`, `qa-test-generation`, `qa-regression-guard`, `qa-mutation`, `qa-api-testing` and `qa-database` no longer record a project as trusted from words that deny trust, doubt where the code comes from, or allow only a container. In a plan only the orchestrator sets the trust.
+- Redaction of output that mixes text encodings searches each reading of it on its own and masks what either one finds, so a mask from one reading no longer hides a value from the other. Known limit: wide text is recognised only from the first bytes of the output, and only at that alignment.
