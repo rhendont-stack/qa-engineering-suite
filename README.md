@@ -114,7 +114,7 @@ The ones to know before you start. The [longer list](docs/known-limits.md) has t
 - **A verdict is not a decision to ship.** A full audit can end in `READY_WITH_CONDITIONS` ("ready, with open points") while critical or high findings are open.
 - **A release check cannot end in `READY` today.** It asks for a rollback rehearsal on record, and no command can record one yet. Without an exception that you accept, its best verdict is `INSUFFICIENT_EVIDENCE` ([detail](docs/known-limits.md#records-findings-and-verdicts)).
 - **On your machine your code runs unprotected.** Only a container run isolates it, as far as the container engine does.
-- **The optional command guard is not a security boundary.** It cannot see what a script does inside. If it cannot start or runs out of time, the command goes on without its check.
+- **The optional command guard is not a security boundary.** It cannot see what a script does inside. If it cannot start, or takes longer than 10 seconds, the command goes on without its check.
 - **Trust lasts, and it travels with a copied folder.** A project folder copied whole, `.qa/` included, is trusted on the other machine too, so its code can run there without a question. **If someone sends you a project folder, delete its `.qa/` before you use the suite.** A git clone is not trusted.
 - **Secrets can stay in the evidence.** Known forms are masked, but not all, and output in UTF-16 or UTF-32 is only partly covered. Look at `.qa/` before you share it.
 - **An exported evidence bundle can name your machine.** That is one archive of all records, made when you ask for it. It can hold the container engine's address and absolute paths with your user name.

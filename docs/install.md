@@ -121,7 +121,7 @@ For the second:
 
 ## The command guard
 
-`qa-command-guard` is a separate plugin with no skills. It checks each Bash command that Claude Code is about to run, but only in a project where the suite has created its `.qa/` folder (its README calls that a QA workspace). It never checks other tools, such as file edits. It blocks or asks; it never allows by itself. It is one layer of protection and not a sandbox. If the check cannot start or runs out of time, the command goes on with Claude Code's normal permissions and only a notice in the transcript. That is what Claude Code's documentation says; we have not tried it. The suite's `doctor` command reports one cause, a `python3` that is not found. Its [README](../plugins/qa-command-guard/README.md) gives the rules and limits.
+`qa-command-guard` is a separate plugin with no skills. It checks each Bash command that Claude Code is about to run, but only in a project where the suite has created its `.qa/` folder (its README calls that a QA workspace). It never checks other tools, such as file edits. It blocks or asks; it never allows by itself. It is one layer of protection and not a sandbox. If the check cannot start, or takes longer than the 10 seconds it is given, the command goes on with Claude Code's normal permissions and only a notice in the transcript. That is what Claude Code's documentation says; we have not tried it. The suite's `doctor` command reports one cause, a `python3` that is not found. Its [README](../plugins/qa-command-guard/README.md) gives the rules and limits.
 
 **Install.**
 
