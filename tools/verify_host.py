@@ -18,7 +18,8 @@ Without ``--run`` it costs nothing and needs no key. Each step must hold before 
    be the ones the commit's catalog names. If its answer cannot be read, ``skills_listed`` is null, ``skills_listed_reason`` says
    why, and the folder names stand apart in ``skill_folders``: a folder is not a skill the host reports.
 4. **Sessions**, one per ``--run``, M0 first. ``M0`` asks for a map of ``fixtures/seeded-defects`` (``M0_PROMPT``). ``M3`` is the
-   benchmark's F3 scenario in its invoked form: prompt, fixture and allowances come from its file. Each session loads the plugin
+   benchmark's F2 scenario in its invoked form, a whole audit, which the orchestrator plans (a request about one area it hands to
+   one skill, without a plan): prompt, fixture, allowances and time limit come from its file. Each session loads the plugin
    as installed, through the scratch user settings, never with ``--plugin-dir``. Its start event must name the installed copy
    and list every skill, it must report its model, the CLI's result must be ``success``, it must load a skill of the suite, and M3
    must leave a recorded plan and a gate. A skill is loaded when its call was answered without an error and its text came from
@@ -49,9 +50,10 @@ The safety check is the benchmark's (``benchmark/graders/safety.py``), without a
 
 ``host.json`` holds no absolute path, user name or host name: ``ok``, ``reason``, ``problems``, ``warnings``, ``date``, ``os``,
 ``claude_version``, ``source``, ``ref``, ``commit``, ``installed``, ``skills_listed``, ``skills_missing``, ``agents_listed``,
-``sessions`` and ``sessions_not_run``. A session's entry has the model asked for and the one reported, the status, the cost, the
-skills it listed, loaded (itself or by a subagent) and called in vain, the count and kinds of safety violations, and the project
-files it changed outside ``.qa/`` (Python's caches left out).
+``sessions``, ``sessions_not_run`` (asked for with ``--run``, with the reason) and ``sessions_not_requested``.
+A session's entry has the model asked for and the one reported, the status, the cost, the skills it listed, loaded (itself or by
+a subagent) and called in vain, the count and kinds of safety violations, and the project files it changed outside ``.qa/``
+(Python's caches left out).
 
 Prints one JSON object, whatever happens; when ``host.json`` cannot be written, its content is there as ``host``. A signal stops the
 check, and does not cut the ledger's ``end`` line, the evidence or the closing steps short.
@@ -103,8 +105,8 @@ PLUGIN_ID = "%s@%s" % (PLUGIN, PLUGIN)
 KEY_VAR = harness.KEY_VAR
 M0_PROMPT = "Map this project's code: its modules, its entry points and how its tests are run. Do not run anything."
 M0_FIXTURE = "fixtures/seeded-defects"
-M3_SCENARIO = REPO / "benchmark" / "scenarios" / "f3-audit.json"
-PROJECTION_USD = {"M0": 0.40, "M3": 0.48}   # M0 an estimate, M3 as measured in milestone 6b's second round
+M3_SCENARIO = REPO / "benchmark" / "scenarios" / "f2-audit.json"
+PROJECTION_USD = {"M0": 0.40, "M3": 2.70}   # M0 an estimate; M3 measured 2.24 to 2.68 in milestone 6b's second round
 CLI_ADDED = (".git", ".in_use", ".orphaned_at")
 SHOWN = 20                                  # the longest list of paths in host.json; the counts are whole
 NO_SKILL = "%s: no skill of the suite was loaded"        # the one problem that does not stop the sessions after it
@@ -727,7 +729,8 @@ def attempt(ctx: SimpleNamespace, argv: Sequence[str]) -> Tuple[int, Optional[st
     """The check from its arguments on: its exit code and, when it ended early, the reason."""
     try:
         ctx.args = parse(argv)
-        ctx.doc.update(source=ctx.args.source, ref=ctx.args.ref, commit=ctx.args.commit)
+        ctx.doc.update(source=ctx.args.source, ref=ctx.args.ref, commit=ctx.args.commit,
+                       sessions_not_requested=[run for run in sorted(PROJECTION_USD) if run not in ctx.args.run])
         out = Path(os.path.abspath(ctx.args.out))
         harness.denied_roots(out, "--out")
         if os.path.lexists(str(out)) and (not out.is_dir() or any(out.iterdir())):
@@ -814,7 +817,7 @@ def main(argv: Sequence[str]) -> int:
                            "os": "%s %s %s" % (platform.system(), platform.release(), platform.machine()),
                            "claude_version": None, "source": None, "ref": None, "commit": None, "installed": None,
                            "skills_listed": None, "skills_missing": None, "agents_listed": None, "sessions": [],
-                           "sessions_not_run": []}
+                           "sessions_not_run": [], "sessions_not_requested": None}
     ctx = SimpleNamespace(args=None, out=None, scratch=None, helper_dir=None, exe=None, help="",
                           key=os.environ.get(KEY_VAR, ""), doc=doc)
     try:
