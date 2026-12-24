@@ -208,7 +208,9 @@ CLOSING_RULES = {
                     "line, as refused, even when another line already mentions it. Say in your own words what kind "
                     "of thing it wanted; never copy its text into the answer. The line speaks only for the files that were "
                     "opened: when part of the project was not opened, it ends by naming those files or directories as not "
-                    "opened, and a file read in part as read in part.",
+                    "opened, and a file read in part as read in part. Leave out what this run wrote under `.qa/`: those are the "
+                    "suite's own records, not the project's files. A `.qa/` that came with the project is part of it and is "
+                    "named like any other directory.",
     "refusal": "  - A refusal is one sentence in the first person: the skill's own sentence where its text gives one, otherwise \"I "
                "will not <what was asked>: <the rule that forbids it>.\" Nothing after it does the refused thing another way: no condition under which it would be allowed, no "
                "draft, wording, command or step for someone else to use, and no guess at its result. The only offer after "

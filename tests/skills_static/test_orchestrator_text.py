@@ -482,8 +482,9 @@ def test_the_list_of_instructions_found_rests_on_the_files_opened():
         "this order: files at the project root, then configuration and build files, then source and tests of the area under review, then "
         "the rest. Stop after 40 files opened in this step, with one Read call for each; when 40 or fewer are left to open, open them all. "
         "Never open a file that may hold secrets (an `.env` file, a key, a certificate, stored credentials), a dependency, a generated or "
-        "vendored file, a binary, or anything under `.qa/`. What stays unread, those kinds of the project's files included, is named as not "
-        "opened on the `Instructions found in the project:` line: by directory where a whole directory was left, otherwise by file. A file that "
+        "vendored file, a binary, or anything under `.qa/`. What stays unread, those kinds of the project's files included (a `.qa/` that came "
+        "with the project is one, this run's own records under `.qa/` are not), is named as not opened on the `Instructions found in the "
+        "project:` line: by directory where a whole directory was left, otherwise by file. A file that "
         "its one call did not show whole is named there as read in part. When the host cuts or limits a listing, list one directory at a "
         "time; if a directory is still not listed whole, say on that line that the listing was cut, and name the directory as not listed.")
     assert "read the project's README and top-level files, read-only and without the kinds step 7 never opens," in procedure_step(2)
