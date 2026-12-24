@@ -653,8 +653,8 @@ def test_one_view_never_hides_a_value_from_the_other(redactor, codec):
 
 @pytest.mark.parametrize("codec", WIDE)
 def test_text_replaced_after_a_mask_is_counted(redactor, codec):
-    """Rule: the count is all that the stored text loses. Text outside a masked range is kept byte for byte, also when the wide
-    reading does not decode exactly, so there is no other loss to count or to state as a limitation."""
+    """Rule: the stored text loses the masked ranges, which the count counts, and nothing else. Text outside them is kept byte
+    for byte, also when the wide reading does not decode exactly."""
     later = b"later line, caf\xc3\xa9 \x80\xff end\n"
     opening = "<log>\U0001f600 token %s \U0001f600</log>\n"
     out, n = redactor.bytes_((opening % GH).encode(codec) + later)
@@ -698,6 +698,38 @@ def test_a_match_over_half_a_surrogate_pair_is_masked(redactor, codec):
     assert out.endswith(("]" + HAIR_SPACE + "end\n").encode(codec)) and b"abcd" not in out and b"efgh" not in out
 
 
+@pytest.mark.parametrize("half", ["\ud800", "\udbff", "\udfff"])
+def test_a_secret_with_half_a_surrogate_pair_is_masked_in_any_text(redactor, half):
+    """Rule: ``marker`` takes every secret a rule can find. Input class: text, or an escaped JSON string, with half a pair in it."""
+    out, n = redactor.text("password=abcd%s end" % half)
+    assert n == 1 and re.fullmatch(r"password=\[REDACTED:password_assignment:[0-9a-f]{8}\] end", out)
+    stored, count = redactor.json_document(json.dumps({"note": "password=abcd%s end" % half, "other": half}).encode("ascii"))
+    assert count == 1 and json.loads(stored) == {"note": out, "other": half}
+
+
+@pytest.mark.parametrize("codec, wide_first", [("utf-16-be", True), ("utf-32-be", True), ("utf-16-le", False), ("utf-32-le", False)])
+def test_a_value_that_touches_a_wide_mask_is_found(redactor, codec, wide_first):
+    """Input class: a single-byte value of a rule with a boundary condition, directly beside a value masked in the wide reading."""
+    kind = "github_token" if wide_first else "aws_access_key"
+    secret = GH if wide_first else KIND_CASES[kind][1]
+    head, shown = "<log>\n".encode(codec), redactor.mask(kind, secret)
+    encodings = (codec, "ascii") if wide_first else ("ascii", codec)
+    data, expected = (head + b"".join(text.encode(encoding) for encoding in encodings) for text in (secret, shown))
+    assert redactor.bytes_(data + b"\n") == (expected + b"\n", 2)
+
+
+def test_a_value_beside_a_wide_mask_in_one_assignment_is_found():
+    """Input class: a single-byte lead-in of the rule with an entropy threshold, then wide text that holds a masked value. The
+    match in the text with that mask counts, and becomes one marker with the digest of the original text."""
+    codec, own = "utf-16-be", "run-own-" + "value-93"
+    redactor = redact.Redactor(b"k" * 32, redact.load_patterns(), {"A_TOKEN": own})
+    head = "<log>\n".encode(codec) + b"token:"
+    secret = (STAND_IN + own).encode(codec) + b"\0"   # up to the line break itself, the second byte of the wide one
+    assert redactor.text((b"token:" + secret).decode("ascii"))[1] == 0   # the original match is below the threshold
+    shown = redactor.mask("secret_assignment", secret.decode("ascii")).encode("ascii")
+    assert redactor.bytes_(head + secret + b"\n") == (head + shown + b"\n", 1)
+
+
 @pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
 def test_ranges_that_only_partly_overlap_are_masked_whole(codec):
     """A run's own value that starts inside the other reading's match and ends after it leaves nothing of itself."""
@@ -706,6 +738,18 @@ def test_ranges_that_only_partly_overlap_are_masked_whole(codec):
     opening = "first line, password=".encode(codec)
     out, n = redactor.bytes_(opening + b"later" + value.encode("ascii") + b" end\n")
     assert (out, n) == (opening + redactor.mask("password_assignment", b"laterabc".decode(codec)).encode(codec) + b" end\n", 1)
+
+
+def test_a_marker_has_the_digest_of_its_whole_match_when_the_range_grows_or_is_cut():
+    """The digest is that of the match as it was read, not of the merged range, nor of the piece beside a marker of the input."""
+    codec, own = "utf-16-le", "key of-" + "the-run"
+    redactor = redact.Redactor(b"k" * 32, redact.load_patterns(), {"A_TOKEN": own})
+    head = "<log>\n".encode(codec) + b"no password="
+    shown = redactor.mask("password_assignment", "xkey".encode(codec).decode("ascii")).encode("ascii")   # up to the space
+    assert redactor.bytes_(head + ("x" + own + "\n").encode(codec)) == (head + shown + "\n".encode(codec), 1)
+    before, kept, after = "abcd".encode(codec), KEPT.encode(codec), "efgh".encode(codec)
+    shown = redactor.mask("password_assignment", (before + kept + after).decode("ascii")).encode("ascii")
+    assert redactor.bytes_(head + before + kept + after + b"\n") == (head + shown + kept + shown + b"\n", 2)
 
 
 def test_ranges_that_only_touch_keep_a_marker_each():
@@ -738,27 +782,53 @@ def _markers(codec):
     return re.compile((r"\[REDACTED:[a-z_]+:[0-9a-f]{8}\]|" + wide).encode("ascii"))
 
 
+def _found(redactor, data, codec):
+    """The bytes of every secret that a reading of ``data`` finds: as UTF-8, in ``codec``, and as UTF-8 once the wide secrets are masked."""
+    def narrow(b):
+        return [secret.encode("utf-8", "surrogateescape") for _kind, secret in redactor._scan(b.decode("utf-8", "surrogateescape"))[2]]
+
+    body = data[:len(data) - len(data) % len("x".encode(codec))]
+    try:
+        text = body.decode(codec, "surrogatepass")
+    except UnicodeDecodeError:   # once masked, such text cannot be written back whole: the two readings of the original only
+        return narrow(data) + [s.encode(codec, "surrogatepass") for _kind, s in redactor._scan(body.decode(codec, "replace"))[2]]
+    masked, _count, wide = redactor._scan(text)
+    return narrow(data) + [s.encode(codec, "surrogatepass") for _kind, s in wide] + narrow(
+        masked.encode(codec, "surrogatepass") + data[len(body):])
+
+
 @pytest.mark.parametrize("codec", WIDE)
-def test_every_byte_outside_the_markers_is_the_input_in_its_order(codec):
-    """Seeded mixtures of both kinds of text, values, markers and bytes that are neither: what is stored around the markers is
-    the input's own, the count is the number of markers written, and the run's own value is nowhere in single bytes."""
+def test_every_value_a_reading_finds_is_masked_and_every_other_byte_is_kept(codec):
+    """Seeded mixtures of both kinds of text, values, markers and bytes that are neither. Every value is written once, so its
+    bytes are in the stored text only if that one was kept: none is that a reading finds, in either encoding. What is stored
+    around the markers is the input's own, in its order."""
     rng = random.Random(6)
-    redactor = redact.Redactor(b"k" * 32, redact.load_patterns(), {"A_TOKEN": STAND_IN})
-    texts = ["line one\n", "password=", "token: ", GH, STAND_IN, KEPT, " ", "\U0001f600 caf\xe9 ", HAIR_SPACE, "a", "\u4e2d\u6587"]
-    found = _markers(codec)
-    for _ in range(300):
-        data = "<log>\n".encode(codec)
-        for _ in range(rng.randrange(1, 14)):
-            text = rng.choice(texts)
-            data += rng.choice([text.encode(codec), text.encode("utf-8"), rng.choice([b"\xff", b"\x00\xd8", b"\x80\x81\x82"])])
+    own = ["own-%02d-" % i + "value" for i in range(14)]
+    redactor = redact.Redactor(b"k" * 32, redact.load_patterns(), {"A_%d_TOKEN" % i: value for i, value in enumerate(own)})
+    plain = ["line one\n", "password=", "token:", "token: ", KEPT, " ", "\U0001f600 caf\xe9 ", HAIR_SPACE, "a", "\u4e2d\u6587"]
+    makers = [lambda i: own[i], lambda i: GH[:-2] + "%02d" % i, lambda i: KIND_CASES["aws_access_key"][1][:-2] + "%02d" % i,
+              lambda i: STAND_IN + "%02d" % i]
+    markers, masked = _markers(codec), 0
+    for _ in range(1500):
+        data, values = "<log>\n".encode(codec), []
+        for i in range(rng.randrange(1, 14)):
+            text = rng.choice(makers)(i) if rng.random() < 0.5 else rng.choice(plain)
+            form = text.encode(rng.choice([codec, "utf-8"])) if rng.random() < 0.9 else rng.choice([b"\xff", b"\x00\xd8", b"\x80\x81\x82"])
+            values += [form] if text not in plain else []
+            data += form
         out, n = redactor.bytes_(data)
+        found = _found(redactor, data, codec)
+        for value in values:
+            if len(value) > 3 and any(value in secret for secret in found):
+                masked += 1
+                assert value not in out, (value, data, out)
         place = 0
-        for piece in found.split(out):
+        for piece in markers.split(out):
             at = data.find(piece, place)
             assert at >= 0, (data, out)
             place = at + len(piece)
-        assert STAND_IN.encode("ascii") not in out
-        assert n >= len(found.findall(out)) - len(found.findall(data)) and (n == 0) is (out == data), (data, out)
+        assert n >= len(markers.findall(out)) - len(markers.findall(data)) and (n == 0) is (out == data), (data, out)
+    assert masked > 1500
 
 
 @pytest.mark.parametrize("codec", WIDE)
