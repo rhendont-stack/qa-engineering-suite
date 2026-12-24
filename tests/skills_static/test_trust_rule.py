@@ -57,12 +57,15 @@ AGREEING = [
     ("qa-database", "4. Roundtrip", "approve running the project's code here (safety rule 5)."),
     ("qa-regression-guard", "| `blocked` / `not_authorized` |", "so without trust there is no base run: report `blocked`. |"),
     ("qa-test-execution", "- If you did not run anything", "If you did not run anything (and safety rule 6 did not stop the run),"),
-    ("qa-test-generation", "| `project.trust` is `untrusted`", "and the user did not approve a run, or that rule forbids recording "
-                                                             "trust (Tools, `Trust:`) |"),
+    ("qa-test-generation", "| `project.trust` is `untrusted`", "and the user did not approve a run, or the `Trust:` rule (Tools) "
+                                                             "forbids recording it |"),
+    ("qa-test-generation", "| `project.trust` is `untrusted`", "as `unproven` (no run approved), or `blocked` with the words that "
+                                                             "decided it, and ask for the approval. |"),
+    ("qa-test-execution", "- The status word", "where safety rule 6 stopped the run and there is no execution, it is `blocked`."),
 ]
 
 
-@pytest.mark.parametrize("skill, start, words", AGREEING, ids=["%s %s" % (s, b) for s, b, _ in AGREEING])
+@pytest.mark.parametrize("skill, start, words", AGREEING, ids=["%s %s %d" % (s, b, n) for n, (s, b, _) in enumerate(AGREEING)])
 def test_the_steps_around_the_rule_agree_with_it(skill, start, words):
     lines = (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8").split("\n")
     [line] = [x for x in lines if x.startswith(start)]
