@@ -189,6 +189,35 @@ def test_only_a_block_that_cannot_run_here_says_so():
                 assert not CANNOT_RUN.search(block.code), at + " needs the network, a host or this test suite: say so above it"
 
 
+@needs_git
+def test_the_install_guide_says_what_a_ledger_check_finds(suite, tmp_path):
+    """An edited record or output file is found; a record cut off the end is not. The page says both."""
+    project, home = start("docs/install.md", tmp_path, suite)
+    launcher = [sys.executable, suite["clone"] / "shared" / "launcher" / "qa.py"]
+    for args in (["init"], ["config", "set", "project.trust", "trusted", "--approval", "it is mine"], ["run", "--", sys.executable, "-c", "print(1)"]):
+        assert sh(launcher + args, project, home).returncode == 0
+
+    def verified(change):
+        copy = tmp_path / change.__name__
+        shutil.copytree(str(project), str(copy), symlinks=True)
+        change(next((copy / ".qa" / "ledger").glob("*.jsonl")), next((copy / ".qa" / "evidence").glob("*/stdout.log")))
+        return json.loads(sh(launcher + ["ledger", "verify"], copy, home).stdout.decode("utf-8"))["problems"] == []
+
+    def nothing(ledger, output):
+        pass
+
+    def edited_record(ledger, output):
+        ledger.write_bytes(ledger.read_bytes().replace(b'"passed"', b'"failed"'))
+
+    def edited_output(ledger, output):
+        output.write_bytes(b"2\n")
+
+    def last_record_deleted(ledger, output):
+        ledger.write_bytes(b"".join(ledger.read_bytes().splitlines(True)[:-1]))
+
+    assert [verified(change) for change in (nothing, edited_record, edited_output, last_record_deleted)] == [True, False, False, True]
+
+
 # ------------------------------------------------------------------------------------------- plugin commands
 
 def plugin_problem(line):
@@ -197,7 +226,7 @@ def plugin_problem(line):
     shell = words[0] == "claude"
     rest = words[2:] if shell else words[1:]
     qualified = {"%s@%s" % (entry, MARKETPLACE["name"]) for entry in ENTRIES}
-    if rest in ([], ["list"], ["marketplace", "list"]) or (shell and rest == ["eval"]):      # the last names a feature of the CLI
+    if rest in ([], ["list"], ["marketplace", "list"]) or (shell and rest in (["eval"], ["list", "--json"])):      # the last names a feature of the CLI
         return None
     if rest[0] == "marketplace" and len(rest) == 3:
         known = {"add": {SOURCE, "%s#%s" % (SOURCE, TAG)}, "update": {MARKETPLACE["name"]}, "remove": {MARKETPLACE["name"]}}

@@ -2,7 +2,7 @@
 
 This page installs the suite, checks it, updates it and removes it. Its release is `v0.1.0-rc.1`; the marketplace gives you the newer `main` branch unless you [name the release](#the-full-suite-from-the-marketplace). The suite is experimental: [README](../README.md) says what was measured and what to expect.
 
-**What has been tried.** Before this page was written, an earlier version of each plugin of the marketplace had been installed with Claude Code 2.1.321 from a local copy of this repository, never from GitHub ([milestone 5a report](reports/milestone-5a.md)). The plugin commands below follow Claude Code's documentation as it was on 2026-12-24 ([installing plugins](https://code.claude.com/docs/en/plugins/install), [command reference](https://code.claude.com/docs/en/plugins/cli-reference), [skills](https://code.claude.com/docs/en/skills)). The steps to update and remove a plugin, and what they are said to print, come from there and were not tried with this suite. The check of the marketplace install is in the [release notes](https://github.com/rhendont-stack/qa-engineering-suite/releases/tag/v0.1.0-rc.1). The shell commands for [copying the folders](#copy-the-skill-folders) and for [an archive](#one-skill-from-an-archive) are run by the project's tests, except the downloads.
+**What has been tried.** On 2026-12-24, with Claude Code 2.1.321 on macOS and before the release existed, we ran the plugin commands of this page in a terminal, from GitHub. We added the marketplace with and without a `#` reference, installed the full suite, each bundle and the guard, listed them, asked for updates when there was no newer version, uninstalled, and removed the marketplace. All of it worked as this page says. **Not tried:** the `/plugin` lines inside a session, the one-line install, an update to a newer version, automatic updates, and any session with the suite installed this way. For those, the page follows Claude Code's documentation as it was on 2026-12-24 ([installing plugins](https://code.claude.com/docs/en/plugins/install), [command reference](https://code.claude.com/docs/en/plugins/cli-reference), [skills](https://code.claude.com/docs/en/skills)). The check of the marketplace install is in the [release notes](https://github.com/rhendont-stack/qa-engineering-suite/releases/tag/v0.1.0-rc.1). The shell commands for [copying the folders](#copy-the-skill-folders) and for [an archive](#one-skill-from-an-archive) are run by the project's tests, except the downloads.
 
 ## What you need
 
@@ -71,7 +71,7 @@ claude plugin marketplace update qa-engineering-suite
 claude plugin update qa-engineering-suite@qa-engineering-suite
 ```
 
-The second line names the new version, or says that the plugin is already at the latest one. Then start a new session, or type `/reload-plugins`. The copy changes only when the version number changes, so later commits with the same version do not reach you.
+Then start a new session, or type `/reload-plugins`. `claude plugin list` shows the version you now have. The copy changes only when the version number changes, so later commits with the same version do not reach you.
 
 If you added the marketplace with a tag, an update stays on that tag. To move to another one, remove the marketplace, add it with the new tag in place of this one, and install again:
 
@@ -274,7 +274,7 @@ rm -r ~/.claude/skills/qa-security ../qa-download
 
 ## Records, trust and permissions
 
-This section uses the suite's program from a clone beside your project, as in [Copy the skill folders](#copy-the-skill-folders). If you copied the folders or unpacked an archive, the same program is `~/.claude/skills/<skill>/scripts/qa.py`. If you installed a plugin and have no clone, ask for the same thing in a session.
+This section uses the suite's program from a clone beside your project, as in [Copy the skill folders](#copy-the-skill-folders). If you copied the folders or unpacked an archive, the same program is `~/.claude/skills/<skill>/scripts/qa.py`. If you installed the full suite or a bundle, it is `shared/launcher/qa.py` inside the plugin's folder, which `claude plugin list --json` gives as `installPath` (we have not run it from there).
 
 ### Open a record
 
@@ -286,7 +286,7 @@ python3 ../qa-engineering-suite/shared/launcher/qa.py state show findings
 python3 ../qa-engineering-suite/shared/launcher/qa.py ledger verify
 ```
 
-The first line lists every run with its command, its status and the reason for it. The second lists every finding. To check an answer, compare its status words with these. The third checks that nobody changed the records since they were written: it should say `"problems":[]`.
+The first line lists every run with its command, its status and the reason for it. The second lists every finding. To check an answer, compare its status words with these. The third finds records and output files that were damaged or edited; when it finds none it says `"problems":[]`. It cannot find records that were deleted from the end, a deleted record file, or a careful rewrite by someone who can write to `.qa/`, and the agent can. So a clean result means that the records fit together, not that they are complete or true.
 
 A plain test run writes no report. A full audit or a review of a change writes one into `.qa/reports/`, and you can ask for one at any time.
 
@@ -322,6 +322,8 @@ Removing the skills removes nothing from your projects. The suite may have left:
 - **Files your own tests leave** when they run, such as caches.
 - **Worktrees** (second checkouts of a commit) in `.qa/work/`. They go with the folder, but git keeps a note of each one until you prune it.
 - **The settings file in git**, if you committed it. After you delete `.qa/`, git shows it as deleted; commit that.
+
+Without a clone, the program is where [the section above](#records-trust-and-permissions) says:
 
 ```bash
 python3 ../qa-engineering-suite/shared/launcher/qa.py changes list
