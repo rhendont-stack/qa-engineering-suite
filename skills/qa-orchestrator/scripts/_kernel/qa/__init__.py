@@ -4,7 +4,7 @@ from pathlib import Path
 
 from .errors import QaError
 
-KERNEL_VERSION = "0.1.0-dev"
+KERNEL_VERSION = "0.1.0-rc.1"
 SCHEMA_VERSION = "1"
 
 

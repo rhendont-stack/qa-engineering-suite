@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
+from .canonical import MAX_INT_DIGITS, bounded_int
 from .errors import QaError
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -72,6 +73,17 @@ def ev_id(sha256: str) -> str:
     return "EV-" + sha256[len("sha256:"):][:12]
 
 
+def ledger_number(digits: str, prefix: str, max_digits: int = MAX_INT_DIGITS) -> int:
+    """The number of an ID read from the ledger; ``ledger_corrupt``, which names the prefix and never the ID, when it has more
+    than ``max_digits`` digits or is no number. The ledger is data: its ID patterns set no upper length."""
+    if len(digits) <= max_digits:
+        try:
+            return bounded_int(digits)
+        except ValueError:
+            pass
+    raise QaError("ledger_corrupt", "an id in the ledger holds no usable number", prefix=prefix)
+
+
 # Human-facing IDs of the analysis records (§9.1). An acceptance criterion's ID carries its requirement's number.
 _AC_RE = re.compile(r"AC-([0-9]{3,})\.([0-9]+)")
 _REQ_RE = re.compile(r"REQ-([0-9]{3,})")
@@ -88,4 +100,7 @@ def ac_id(requirement_id: str, ordinal: int) -> str:
 def split_ac_id(value: str) -> Optional[Tuple[str, int]]:
     """``("REQ-001", 2)`` for ``AC-001.2``; None for anything else."""
     match = _AC_RE.fullmatch(value) if isinstance(value, str) else None
-    return None if match is None else ("REQ-" + match.group(1), int(match.group(2)))
+    if match is None:
+        return None
+    ledger_number(match.group(1), "AC")
+    return "REQ-" + match.group(1), ledger_number(match.group(2), "AC", MAX_INT_DIGITS - 1)  # room for the next

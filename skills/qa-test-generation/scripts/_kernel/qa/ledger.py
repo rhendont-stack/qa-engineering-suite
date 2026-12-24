@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 from . import authority, ids, redact, resource_dir, schema
-from .canonical import dumps, hash_obj, loads
+from .canonical import MAX_INT_DIGITS, dumps, hash_obj, loads
 from .errors import QaError
 from .workspace import Workspace, read_limited
 
@@ -52,6 +52,9 @@ def _session_file(ws: Workspace, session: str) -> Path:
     return _ledger_dir(ws) / (validate_session_id(session) + ".jsonl")
 
 
+_SEQ_LIMIT = 10 ** (MAX_INT_DIGITS - 1)  # the next append adds one to the last seq, which must still be written and read
+
+
 def _parse_envelope(raw: bytes) -> Optional[dict]:
     """The module's one "valid envelope" predicate: a JSON object that fits envelope.schema.json."""
     try:
@@ -59,7 +62,7 @@ def _parse_envelope(raw: bytes) -> Optional[dict]:
         schema.validate(obj, _ENVELOPE)
     except QaError:
         return None
-    return obj
+    return obj if obj["seq"] < _SEQ_LIMIT else None
 
 
 def _read_lines(path: Path) -> List[Tuple[int, Optional[dict]]]:
@@ -162,6 +165,8 @@ def append(ws: Workspace, actor: Actor, type: str, data: dict) -> dict:
             if head is None:
                 raise QaError("ledger_corrupt", "last ledger line is not a valid envelope", file=path.name)
             seq, prev = head["seq"] + 1, head["hash"]
+            if seq >= _SEQ_LIMIT:  # never write a line this module would not read back
+                raise QaError("ledger_corrupt", "the last ledger line leaves no sequence number for another", file=path.name)
         envelope = {
             "v": 1,
             "seq": seq,
@@ -285,5 +290,5 @@ def next_human_id(ws: Workspace, prefix: str) -> str:
         value = env["data"].get("id")
         m = pattern.fullmatch(value) if isinstance(value, str) else None
         if m:
-            highest = max(highest, int(m.group(1)))
+            highest = max(highest, ids.ledger_number(m.group(1), prefix, MAX_INT_DIGITS - 1))  # room for the next
     return format_human_id(prefix, highest + 1)

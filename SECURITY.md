@@ -10,7 +10,7 @@ Only test against systems you own or are authorized to test.
 
 ## Supported versions
 
-No version has been released. Only the `main` branch receives fixes.
+The only release is a pre-release, `v0.1.0-rc.1`. Only the `main` branch receives fixes; a copy pinned to the release tag does not.
 
 ## Scope
 
@@ -27,3 +27,5 @@ No version has been released. Only the `main` branch receives fixes.
 ## Known limits
 
 The command guard is defense in depth, not a security boundary. The classes of commands it does not cover are listed under "Limitations" in the [milestone 1 report](docs/reports/milestone-1.md). A case inside one of those classes is a known limit. A way around a class the guard claims to cover is a vulnerability, so please report it privately.
+
+The limits of trust, permissions, the ledger check and redaction are listed in [known limits](docs/known-limits.md#safety-and-privacy). A case that the page describes is a known limit. Anything that goes further is worth a private report.

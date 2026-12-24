@@ -81,6 +81,7 @@ WORK_DIR = ".qa/work/mobile"
 EVIDENCE_DIR = "/qa-evidence"
 MAX_BYTES = 1024 * 1024
 MAX_DEPTH = 256
+MAX_INT_DIGITS = 4300  # the kernel's bound (canonical.py), kept here: this script does not import the kernel
 KEY_DEPTH = 4  # the deepest key path a rule reads: NSAppTransportSecurity, NSExceptionDomains, a domain, its key
 APPLE_PUBLIC_ID = "-//Apple//DTD PLIST 1.0//EN"
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
@@ -351,12 +352,36 @@ def plist_key_lines(root: Node) -> Dict[Tuple[Any, ...], int]:
     return found
 
 
+def long_integer(data: bytes) -> bool:
+    """Whether an ``integer`` element of an XML property list holds more than ``MAX_INT_DIGITS`` digits, which ``plistlib``
+    would convert itself. Read as ``plistlib`` reads it: element names as written, no namespace resolved, and the text since
+    the last element started. ``data`` has passed ``parse_xml``, which refuses entity declarations."""
+    parser = expat.ParserCreate()
+    text: List[str] = []
+    found: List[str] = []
+
+    def start(_name_: str, _attrs: Dict[str, str]) -> None:
+        text.clear()
+
+    def end(name: str) -> None:
+        if name == "integer" and not found and len("".join(text).strip().lstrip("+-")) > MAX_INT_DIGITS:
+            found.append(name)
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = text.append
+    parser.Parse(data, True)
+    return bool(found)
+
+
 def read_plist(data: bytes) -> Tuple[Dict[str, Any], Dict[Tuple[Any, ...], int], bool]:
     """``(values, key lines, binary)`` of a property list; ``Unreadable`` when it is refused or not a dictionary list."""
     binary = data.startswith(b"bplist00")
     lines: Dict[Tuple[Any, ...], int] = {}
     if not binary:
         lines = plist_key_lines(parse_xml(data, plist=True))
+        if long_integer(data):
+            raise Unreadable("an integer of more than %d digits" % MAX_INT_DIGITS)
     try:
         values = plistlib.loads(data)
     except Exception as exc:  # plistlib raises several types for a malformed list

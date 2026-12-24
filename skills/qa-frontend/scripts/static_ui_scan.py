@@ -56,6 +56,7 @@ DRIVER = "qa-frontend-static-ui-scan"
 WORK_DIR = ".qa/work/frontend"
 EVIDENCE_DIR = "/qa-evidence"
 MAX_BYTES = 1024 * 1024
+MAX_INT_DIGITS = 4300  # the kernel's bound (canonical.py), kept here: this script does not import the kernel
 PHONE_WIDTH = 375
 SKIP_DIRS = {".git", ".qa", ".qa-input", ".claude", "node_modules", "__pycache__", "vendor", ".venv", "venv", "dist", "build",
              "coverage", ".next", ".nuxt", "target", "bower_components"}
@@ -313,7 +314,8 @@ class Page(HTMLParser):
         if "onclick" in attrs and not self._interactive(tag, attrs):
             missing = []
             try:
-                reachable = int(str(attrs.get("tabindex")).strip()) >= 0
+                tabindex = str(attrs.get("tabindex")).strip()
+                reachable = len(tabindex) <= MAX_INT_DIGITS and int(tabindex) >= 0
             except ValueError:
                 reachable = False
             if not reachable:

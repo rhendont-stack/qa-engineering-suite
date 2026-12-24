@@ -55,6 +55,7 @@ if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
     del sys.modules["qa"]  # the launcher module, not the package
 
 from qa import workspace  # noqa: E402
+from qa.canonical import bounded_int  # noqa: E402
 
 LAUNCHER = os.path.join(HERE, "qa.py")
 EXE = re.compile(r"EXE-[0-9A-Z]{26}")
@@ -89,7 +90,7 @@ def executions(root: Path) -> Dict[str, Any]:
     done = subprocess.run([sys.executable, "-I", "-B", str(LAUNCHER), "--role", "verifier", "--skill", "qa-performance", "state", "show",
                            "executions"], cwd=str(root), capture_output=True, timeout=120)
     try:
-        answer = json.loads(done.stdout.decode("utf-8"))
+        answer = json.loads(done.stdout.decode("utf-8"), parse_int=bounded_int)
         found = answer["state"]
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
         raise Refused("the kernel's state show executions gave no readable answer (exit %d)" % done.returncode) from None
@@ -127,7 +128,7 @@ def summary_of(data: Optional[bytes]) -> Optional[Dict[str, Any]]:
     if data is None:
         return None
     try:
-        doc = json.loads(data.decode("utf-8"), parse_constant=lambda _name: None)
+        doc = json.loads(data.decode("utf-8"), parse_constant=lambda _name: None, parse_int=bounded_int)
     except (ValueError, UnicodeDecodeError, RecursionError):
         return None
     return doc if isinstance(doc, dict) and isinstance(doc.get("metrics"), dict) else None

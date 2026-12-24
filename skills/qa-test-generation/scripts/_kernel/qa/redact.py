@@ -7,7 +7,9 @@ import json
 import math
 import os
 import re
+from bisect import bisect_left, bisect_right
 from collections import Counter, namedtuple
+from operator import itemgetter
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 from . import resource_dir, schema, vocab
@@ -30,8 +32,13 @@ _MARKER_RE = re.compile(r"\[REDACTED:[a-z_]+:[0-9a-f]{8}\]")
 _PATTERNS: Optional[List[RedactionPattern]] = None
 _COMPILED: Dict[str, "re.Pattern[str]"] = {}
 
-# A text is a list of (chunk, is_marker). Markers are never scanned again.
-_Parts = List[Tuple[str, bool]]
+# A text is a list of (chunk, mask), its chunks as they were: joined, they are the text. ``mask`` is None for what may still
+# be scanned, ``_KEPT`` for a marker the text already held (or a span the caller keeps), or the kind of a secret to mask.
+_Parts = List[Tuple[str, Optional[str]]]
+_KEPT = ""
+# What one reading of some bytes masks: (start, rank of the reading, end, kind, secret), where start and end count bytes. The
+# secret of the UTF-8 reading, rank 1, is None while it is what the bytes hold in that range: output can have very many of them.
+_Mask = Tuple[int, int, int, str, Optional[str]]
 # Where a report format writes its own counts: given the parsed document, the path of each (keys and list indexes).
 CountPaths = Callable[[Any], Iterable[Tuple]]
 _COUNT_KIND = "password_assignment"  # the one rule that the names of these counts can meet ("passes", "passed")
@@ -69,7 +76,11 @@ def _wide_codec(b: bytes) -> Optional[str]:
 
 
 def marker(kind: str, secret: str, key: bytes) -> str:
-    digest = hmac.new(key, secret.encode("utf-8", "surrogateescape"), hashlib.sha256).hexdigest()
+    try:
+        data = secret.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:  # half a surrogate pair, which stands for no byte: every half as its three bytes instead
+        data = secret.encode("utf-8", "surrogatepass")
+    digest = hmac.new(key, data, hashlib.sha256).hexdigest()
     return "[REDACTED:%s:%s]" % (kind, digest[:8])
 
 
@@ -133,47 +144,105 @@ class Redactor:
 
         ``literals`` are further ``(kind, value)`` pairs replaced wherever they are still in the clear, after the patterns.
         ``skip`` are spans of ``s`` outside any marker that are kept as they are and never scanned."""
+        parts, found = self._parts(s, literals, skip)
+        return "".join(marker(mask, chunk, self._key) if mask else chunk for chunk, mask in parts), len(found), found
+
+    def _parts(self, s: str, literals: List[Tuple[str, str]] = (),
+               skip: List[Tuple[int, int]] = ()) -> Tuple[_Parts, List[Tuple[str, str]]]:
+        """What ``_scan`` replaces, before it is replaced: the parts of ``s``, and each ``(kind, secret)`` in the order found."""
         parts: _Parts = []
         last = 0
         for start, end in sorted([m.span() for m in _MARKER_RE.finditer(s)] + list(skip)):
             if start > last:
-                parts.append((s[last:start], False))
-            parts.append((s[start:end], True))
+                parts.append((s[last:start], None))
+            parts.append((s[start:end], _KEPT))
             last = end
         if last < len(s):
-            parts.append((s[last:], False))
-        count = 0
+            parts.append((s[last:], None))
         found: List[Tuple[str, str]] = []
         for value in self._env:
-            parts, n = self._replace_literal(parts, value, "env_value", found)
-            count += n
+            parts = self._replace_literal(parts, value, "env_value", found)
         for p in self._patterns:
-            parts, n = self._replace_pattern(parts, p, found)
-            count += n
+            parts = self._replace_pattern(parts, p, found)
         for kind, value in literals:
-            parts, n = self._replace_literal(parts, value, kind, found)
-            count += n
-        return "".join(chunk for chunk, _ in parts), count, found
+            parts = self._replace_literal(parts, value, kind, found)
+        return parts, found
 
     def bytes_(self, b: bytes) -> Tuple[bytes, int]:
-        """``b`` redacted in its own encoding: UTF-8 (bytes it cannot decode kept as they were), or, when its first bytes
-        say so, one of the wide encodings the report parsers also accept (FND-051), kept in that encoding. The UTF-8 pass
-        runs in both cases, after the wide one, so a wide opening never takes away the masking of single-byte text that
-        follows it (fix round 1, I3)."""
+        """``b`` redacted, and the number of ranges replaced. Read as UTF-8 (bytes it cannot decode kept as they were) and,
+        when its first bytes say so, also in one of the wide encodings the report parsers accept (FND-051).
+
+        Both readings look at ``b`` itself, so neither hides a value from the other. The UTF-8 reading is then repeated with the
+        wide masks written, because a rule can find a value only once the wide one beside it is gone. All that is found is
+        masked: ranges that overlap are merged, and each merged range becomes one marker, with the kind, the digest and the
+        encoding of the match that starts first, because it follows the text that match was read in; at the same start, those of
+        the wide one. A marker that ``b`` already holds, in either reading, is kept, and splits a match that runs across it into
+        ranges of their own.
+
+        The count is of ranges, not of bytes or of values. A match can run on over later text, up to the next delimiter its
+        reading can see, and that text goes with it as part of the one range. Every byte outside the ranges is kept as it was,
+        also where the wide reading does not decode."""
         codec = _wide_codec(b)
         if codec is None:
             return self._narrow(b)
-        unit = 4 if codec.startswith("utf-32") else 2
-        body, rest = b[:len(b) - len(b) % unit], b[len(b) - len(b) % unit:]  # a stray last byte, as a cut may leave
+        masks, kept = self._read(b[:len(b) - len(b) % (4 if codec.startswith("utf-32") else 2)], codec, 0)
+        narrow, more = self._read(b, "utf-8", 1)
+        kept += more
+        if masks:
+            narrow += self._read_again(b, masks, narrow, codec)
+        out, places = self._write(b, _merged(b, _outside(b, masks + narrow, kept)), codec)
+        return out, len(places)
+
+    def _read(self, b: bytes, codec: str, rank: int) -> Tuple[List[_Mask], List[Tuple[int, int]]]:
+        """What the reading of ``b`` in ``codec`` finds, and where it shows a marker, both in order."""
+        errors = "surrogateescape" if codec == "utf-8" else "surrogatepass"
         try:
-            text, exact = body.decode(codec, "surrogatepass"), True
-        except UnicodeDecodeError:  # not text in that encoding after all: its readable parts are still redacted
-            text, exact = body.decode(codec, "replace"), False
-        out, n = self.text(text)
-        if not exact and n == 0:  # nothing to mask in the wide view, which cannot be written back as it was
-            return self._narrow(b)
-        narrow, m = self._narrow(out.encode(codec, "surrogatepass") + rest)
-        return narrow, n + m
+            text = b.decode(codec, errors)
+        except UnicodeDecodeError:  # not all text in that encoding: each unit it cannot read is one U+FFFD, a unit wide too
+            text = b.decode(codec, "replace")
+        masks: List[_Mask] = []
+        kept: List[Tuple[int, int]] = []
+        end = 0
+        for chunk, mask in self._parts(text)[0]:
+            start, end = end, end + len(chunk.encode(codec, errors))  # each chunk once, so in proportion to ``b``
+            if mask:
+                masks.append((start, rank, end, mask, None if rank else chunk))
+            elif mask is not None:
+                kept.append((start, end))
+        return masks, kept
+
+    def _read_again(self, b: bytes, wide: List[_Mask], narrow: List[_Mask], codec: str) -> List[_Mask]:
+        """What the UTF-8 reading finds once the ``wide`` masks are written, as ranges of ``b``, without those in ``narrow``. A
+        place inside a written marker stands for the whole range that marker replaced."""
+        once, places = self._write(b, wide, codec)
+        starts = [start for start, _end in places]
+        out: List[_Mask] = []
+        for start, rank, end, kind, secret in self._read(once, "utf-8", 1)[0]:
+            i, j = bisect_right(starts, start) - 1, bisect_left(starts, end) - 1  # the last marker that starts before each
+            if i >= 0:
+                start = wide[i][0] if start < places[i][1] else wide[i][2] + start - places[i][1]
+            if j >= 0:
+                end = wide[j][2] + max(end - places[j][1], 0)
+            mask = (start, rank, end, kind, secret)
+            same = bisect_left(narrow, mask)
+            if same == len(narrow) or narrow[same] != mask:
+                out.append(mask)
+        return out
+
+    def _write(self, b: bytes, masks: List[_Mask], codec: str) -> Tuple[bytes, List[Tuple[int, int]]]:
+        """``b`` with a marker for each of ``masks``, which are in order and apart, and where each marker is in the result."""
+        out: List[bytes] = []
+        places: List[Tuple[int, int]] = []
+        last = size = 0
+        for start, rank, end, kind, secret in masks:
+            shown = marker(kind, _secret(b, start, end, secret), self._key).encode("utf-8" if rank else codec)
+            size += start - last
+            places.append((size, size + len(shown)))
+            size += len(shown)
+            out += (b[last:start], shown)
+            last = end
+        out.append(b[last:])
+        return b"".join(out), places
 
     def _narrow(self, b: bytes) -> Tuple[bytes, int]:
         out, n = self.text(b.decode("utf-8", "surrogateescape"))
@@ -194,30 +263,27 @@ class Redactor:
             return type(o)(i for i, _ in items), sum(n for _, n in items)
         return o, 0
 
-    def _replace_literal(self, parts: _Parts, value: str, kind: str, found: List[Tuple[str, str]]) -> Tuple[_Parts, int]:
+    def _replace_literal(self, parts: _Parts, value: str, kind: str, found: List[Tuple[str, str]]) -> _Parts:
         out: _Parts = []
-        count = 0
-        for chunk, is_marker in parts:
-            if is_marker or value not in chunk:
-                out.append((chunk, is_marker))
+        for chunk, mask in parts:
+            if mask is not None or value not in chunk:
+                out.append((chunk, mask))
                 continue
             pieces = chunk.split(value)
             for i, piece in enumerate(pieces):
                 if i:
-                    out.append((marker(kind, value, self._key), True))
+                    out.append((value, kind))
                     found.append((kind, value))
-                    count += 1
                 if piece:
-                    out.append((piece, False))
-        return out, count
+                    out.append((piece, None))
+        return out
 
-    def _replace_pattern(self, parts: _Parts, p: RedactionPattern, found: List[Tuple[str, str]]) -> Tuple[_Parts, int]:
+    def _replace_pattern(self, parts: _Parts, p: RedactionPattern, found: List[Tuple[str, str]]) -> _Parts:
         rx = _compile(p.regex)
         out: _Parts = []
-        count = 0
-        for chunk, is_marker in parts:
-            if is_marker:
-                out.append((chunk, True))
+        for chunk, mask in parts:
+            if mask is not None:
+                out.append((chunk, mask))
                 continue
             last = 0
             for m in rx.finditer(chunk):
@@ -228,15 +294,13 @@ class Redactor:
                     continue
                 start, end = m.span(p.group)
                 if start > last:
-                    out.append((chunk[last:start], False))
-                out.append((marker(p.kind, secret, self._key), True))
+                    out.append((chunk[last:start], None))
+                out.append((secret, p.kind))
                 found.append((p.kind, secret))
-                count += 1
                 last = end
             if last < len(chunk):
-                out.append((chunk[last:], False))
-        return out, count
-
+                out.append((chunk[last:], None))
+        return out
 
     def json_document(self, data: bytes, counts: Optional[CountPaths] = None) -> Optional[Tuple[bytes, int]]:
         """A JSON document redacted value by value and serialised again, with the number of replacements; ``None`` when
@@ -324,6 +388,46 @@ class Redactor:
                 state["count"] += 1
                 return marker(kind, value, self._key)
         return node
+
+
+def _secret(b: bytes, start: int, end: int, secret: Optional[str]) -> str:
+    """The secret of a ``_Mask``. Take it before a change to the range: the digest is that of the whole match."""
+    return b[start:end].decode("utf-8", "surrogateescape") if secret is None else secret
+
+
+def _outside(b: bytes, masks: List[_Mask], kept: List[Tuple[int, int]]) -> Iterator[_Mask]:
+    """``masks`` without the ranges in ``kept``, which cut a mask in pieces. Two readings never show one marker in the same bytes,
+    so ``kept`` does not overlap. A piece of zero bytes alone is the rest of a wide character, not of a value: it is left."""
+    kept.sort()
+    starts = [start for start, _end in kept]
+    for start, rank, end, kind, secret in masks:
+        i = max(bisect_right(starts, start) - 1, 0)
+        cut = False
+        while i < len(kept) and kept[i][0] < end:
+            stop, resume = kept[i]
+            i += 1
+            if resume <= start:
+                continue
+            cut, secret = True, _secret(b, start, end, secret)
+            if stop > start and b[start:stop].strip(b"\0"):
+                yield start, rank, stop, kind, secret
+            start = resume
+        if start < end and not (cut and not b[start:end].strip(b"\0")):
+            yield start, rank, end, kind, secret
+
+
+def _merged(b: bytes, masks: Iterable[_Mask]) -> List[_Mask]:
+    """``masks`` in order, those that overlap made one with the kind, secret and reading of the first (at the same start, of
+    the wide reading, whose rank is lower, and then of the shorter match). Masks that only touch stay apart."""
+    out: List[_Mask] = []
+    for mask in sorted(masks, key=itemgetter(0, 1, 2)):
+        if out and mask[0] < out[-1][2]:
+            start, rank, end, kind, secret = out[-1]
+            if mask[2] > end:
+                out[-1] = (start, rank, mask[2], kind, _secret(b, start, end, secret))
+        else:
+            out.append(mask)
+    return out
 
 
 _COLLISION = object()

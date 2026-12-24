@@ -56,6 +56,7 @@ REDACTION = HERE / "_kernel" / "policies" / "redaction.json"
 IMAGES = HERE / "_kernel" / "policies" / "container-images.json"
 LAUNCHER = HERE / "qa.py"
 MAX_BYTES = 32 << 20
+MAX_INT_DIGITS = 4300  # the kernel's bound (canonical.py), kept here: this script does not import the kernel
 CWE_TEXT = re.compile(r"(?i)\bcwe[-/ _]?([0-9]{1,5})(?![0-9])")
 DESCRIBED_CWE = re.compile(r"\(CWE-([0-9]{1,5})\)")
 CWE_ID = re.compile(r"[0-9]{1,5}")
@@ -63,6 +64,13 @@ LONG_TOKEN = re.compile(r"[A-Za-z0-9_\-+/=]{20,}")
 EXECUTION_ID = re.compile(r"EXE-[0-9A-Z]{26}")
 PATH_WORD = re.compile(r"[A-Za-z0-9]?[a-z0-9_-]*")
 WEB = re.compile(r"(?i)^https?://")
+
+
+def bounded_int(text: str) -> int:
+    """``int(text)`` with the kernel's bound on the digits (the sign does not count); ``ValueError`` past it."""
+    if len(text) - text.startswith(("-", "+")) > MAX_INT_DIGITS:
+        raise ValueError("an integer of more than %d digits" % MAX_INT_DIGITS)
+    return int(text)
 
 
 def _writer():
@@ -162,7 +170,7 @@ def read_report(root: Path, text: str, refused) -> Dict[str, Any]:
     if len(data) > MAX_BYTES:
         raise refused("the report is larger than 32 MiB")
     try:
-        report = json.loads(data.decode("utf-8", "replace"))
+        report = json.loads(data.decode("utf-8", "replace"), parse_int=bounded_int)
     except ValueError:
         raise refused("the report is not JSON") from None
     except RecursionError:
@@ -261,7 +269,7 @@ def recorded_executions(root: Path) -> Tuple[Dict[str, Any], Optional[str]]:
     try:
         done = subprocess.run([sys.executable, "-I", "-B", str(LAUNCHER), "--role", "verifier", "--skill", "qa-security", "state", "show",
                                "executions"], cwd=str(root), capture_output=True, timeout=120)
-        answer = json.loads(done.stdout.decode("utf-8"))
+        answer = json.loads(done.stdout.decode("utf-8"), parse_int=bounded_int)
         if answer.get("ok") is True and isinstance(answer.get("state"), dict):
             return answer["state"], None
         code = answer["error"]["code"]

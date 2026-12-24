@@ -32,6 +32,7 @@ if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
     del sys.modules["qa"]  # the launcher module, not the package
 
 from qa import workspace  # noqa: E402
+from qa.canonical import bounded_int  # noqa: E402
 
 SQUAWK_VERSION = "2.72.0"
 MAX_BYTES = 8 << 20  # as actionlint_to_sarif.py reads of its tool's report
@@ -60,7 +61,7 @@ def read_input(path: Path) -> List[Dict[str, Any]]:
     except workspace.FileTooLarge:
         raise Refused("the input is over 8 MiB") from None
     try:
-        data = json.loads(text) if text else []
+        data = json.loads(text, parse_int=bounded_int) if text else []
     except ValueError:
         raise Refused("the input is not JSON: run squawk with --reporter json")
     except RecursionError:

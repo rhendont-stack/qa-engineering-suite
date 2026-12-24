@@ -155,7 +155,7 @@ def _glob_matches(glob: str, rel: str) -> bool:
 def _granting(st: dict, rel: str) -> Optional[str]:
     """The id of the first grant (by number) that covers writing ``rel`` now, else None."""
     now = ids.now_utc()
-    for grant in sorted(st["authorizations"].values(), key=lambda g: int(g["id"][len("AUTH-"):])):
+    for grant in sorted(st["authorizations"].values(), key=lambda g: ids.ledger_number(g["id"][len("AUTH-"):], "AUTH")):
         if grant["revoked_at"] is not None or ACTIVITY not in grant["activities"]:
             continue
         try:

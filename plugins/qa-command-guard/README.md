@@ -40,10 +40,12 @@ The guard's time on a command grows faster than the command's length, and the ho
 end to end on the two test interpreters, commands made of many short units took about 0.9 s at 4 KiB, 2.7 s at 8 KiB and
 10 s or more at 16 KiB, so the hook checks commands of at most 4096 bytes (counted in bytes) and asks for a larger one,
 naming its size. Where the platform has `SIGALRM`, the check also runs under a 5 second deadline and asks with the reason
-`deadline` when it expires. Where it does not (Windows), the size limit alone applies.
+`deadline` when it expires. Where it does not (Windows), the size limit alone applies. If the hook still runs past the
+host's 10 seconds, the host stops waiting and the command goes on unchecked, as when the hook cannot start (see
+[Install](#install)).
 
-If the hook cannot read its input, the workspace config or the guard's policy, or hits any other error, it asks
-(`qa-command-guard could not check this command: <error class>`). It always exits 0.
+If the hook starts but cannot read its input, the workspace config or the guard's policy, or hits any other error, it asks
+(`qa-command-guard could not check this command: <error class>`). When it runs to its end, it always exits 0.
 
 ## Install
 
@@ -56,3 +58,11 @@ From the marketplace:
 
 Python 3.9 or newer, standard library only. The kernel is vendored in `scripts/_kernel/` and kept current by
 `tools/vendor_kernel.py`; the hook never imports from anywhere else.
+
+**If the hook cannot start, the command goes through unchecked.** This is so when `python3` is not found, and for any other
+cause. Claude Code then continues with its normal permission flow and shows only a notice in the transcript. The same
+holds when the hook runs out of the host's time. This is what Claude Code's hook documentation says; we have not tried it.
+The suite's `qa doctor` reports a `python3` that is not found.
+
+On 2026-12-24 the guard was installed from GitHub with Claude Code 2.1.321 on macOS, from the terminal, and the CLI listed
+its one hook. No session ran with it installed that way.

@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Tuple
 
+from qa.canonical import bounded_int
 from qa.workspace import read_limited
 
 MAX_FILE_BYTES = 1 << 20
@@ -27,7 +28,7 @@ def _text(data: bytes) -> str:
 
 
 def _json_object(data: bytes) -> None:
-    if not isinstance(json.loads(_text(data)), dict):
+    if not isinstance(json.loads(_text(data), parse_int=bounded_int), dict):
         raise ValueError("not a JSON object")
 
 

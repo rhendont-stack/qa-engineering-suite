@@ -188,10 +188,10 @@ def test_benchmark_readme_states_k3_ranges_beside_figures():
     assert "tools/audit/variance_report.py" in text
 
 
-def test_readme_and_changelog_name_the_audit_tools():
+def test_verification_record_and_changelog_name_the_audit_tools():
     tools = sorted(p.name for p in AUDIT.glob("*.py") if not p.name.startswith("_"))
     assert tools == ["rule_matrix.py", "section_similarity.py", "variance_report.py"]
-    for name in ("README.md", "CHANGELOG.md"):
+    for name in ("docs/verification.md", "CHANGELOG.md"):
         lines = [line for line in (REPO / name).read_text(encoding="utf-8").splitlines() if "tools/audit/" in line]
         assert len(lines) == 1 and [tool for tool in tools if tool not in lines[0]] == [], name
 

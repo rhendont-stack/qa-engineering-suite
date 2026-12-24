@@ -52,6 +52,7 @@ import inventory_tests  # noqa: E402
 # kernel goes in front only after they are imported.
 sys.path.insert(0, KERNEL)
 from qa import ids, schema, workspace  # noqa: E402
+from qa.canonical import bounded_int  # noqa: E402
 
 SCHEMA = "codebase-map.schema.json"
 MAP_DIR = os.path.join(".qa", "map")
@@ -85,7 +86,7 @@ def load_map(root: Path) -> Optional[Dict[str, Any]]:
     """The saved map, None when there is none, or an empty object for one over the limit, not a regular file or nested too
     deeply: it is there, and no reader can use it."""
     try:
-        doc = json.loads(workspace.read_limited(map_path(root), MAX_MAP_BYTES).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
+        doc = json.loads(workspace.read_limited(map_path(root), MAX_MAP_BYTES).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"), parse_int=bounded_int)
     except (workspace.FileRefused, RecursionError):
         return {}
     except (OSError, ValueError):
@@ -214,7 +215,7 @@ def recorded_executions(root: Path) -> Optional[Dict[str, Any]]:
     try:
         done = subprocess.run([sys.executable, "-I", "-B", LAUNCHER, "--role", "auditor", "--skill", "qa-codebase-intelligence",
                                "state", "show", "executions"], cwd=str(root), capture_output=True, timeout=120)
-        answer = json.loads(done.stdout.decode("utf-8"))
+        answer = json.loads(done.stdout.decode("utf-8"), parse_int=bounded_int)
         if answer.get("ok") is True and isinstance(answer.get("state"), dict):
             return answer["state"]
         code = answer["error"]["code"]
@@ -406,7 +407,7 @@ def read_draft(source: str) -> Dict[str, Any]:
                 raise MapError("bad_draft", "the draft is over 16 MiB")
         else:
             data = workspace.read_limited(Path(source), MAX_MAP_BYTES, follow=True)
-        doc = json.loads(data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
+        doc = json.loads(data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"), parse_int=bounded_int)
     except workspace.FileTooLarge:
         raise MapError("bad_draft", "the draft is over 16 MiB") from None
     except workspace.FileRefused:

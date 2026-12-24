@@ -34,6 +34,7 @@ if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
     del sys.modules["qa"]  # the launcher module, not the package
 
 from qa import workspace  # noqa: E402
+from qa.canonical import bounded_int  # noqa: E402
 
 ACTIONLINT_VERSION = "1.7.12"
 CATEGORY = "pipeline"
@@ -63,7 +64,7 @@ def read_input(path: Path) -> List[Dict[str, Any]]:
         raise Refused("the input is over 8 MiB") from None
     text = data.decode("utf-8", errors="replace").strip()
     try:
-        parsed = json.loads(text) if text else []
+        parsed = json.loads(text, parse_int=bounded_int) if text else []
     except ValueError:
         raise Refused("the input is not JSON: run actionlint with -format '{{json .}}'")
     except RecursionError:

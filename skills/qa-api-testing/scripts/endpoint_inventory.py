@@ -58,6 +58,7 @@ if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
     del sys.modules["qa"]  # the launcher module, not the package
 
 from qa import workspace  # noqa: E402
+from qa.canonical import bounded_int  # noqa: E402
 
 METHODS = ("get", "put", "post", "delete", "patch", "head", "options", "trace")
 EXE = re.compile(r"^EXE-[0-9A-Z]{26}$")
@@ -246,7 +247,7 @@ class BlockYaml:
             if text[0] == "'":
                 return text[1:-1].replace("''", "'")
             try:
-                return json.loads(text)
+                return json.loads(text)  # a quoted key: a JSON string or nothing
             except ValueError:                          # an escape JSON does not have: the key as written
                 return text[1:-1]
         return text
@@ -266,13 +267,13 @@ class BlockYaml:
             return [self.scalar(part, line) for part in inner.split(",") if part.strip()]
         if text.startswith("{"):
             try:
-                return json.loads(text)
+                return json.loads(text, parse_int=bounded_int)
             except PARSE_ERRORS:
                 self.bad(line, "a flow mapping that is not JSON, or is nested too deeply")
                 return None
         if len(text) >= 2 and text[0] == text[-1] == '"':
             try:
-                return json.loads(text)
+                return json.loads(text)  # a quoted scalar: a JSON string or nothing
             except ValueError:
                 return text[1:-1]
         if len(text) >= 2 and text[0] == text[-1] == "'":
@@ -283,8 +284,8 @@ class BlockYaml:
             return None
         if re.fullmatch(r"-?\d+", text):
             try:
-                return int(text)
-            except ValueError:                          # more digits than the interpreter converts
+                return bounded_int(text)
+            except ValueError:                          # more digits than the kernel converts: the text as written
                 return text
         return text
 
@@ -307,7 +308,7 @@ def read_contract(path: Path, shown: str = "") -> Tuple[Optional[Dict[str, Any]]
         return None, "unread", [{"file": shown or str(path), "reason": reason}]
     if text.lstrip().startswith("{"):
         try:
-            document = json.loads(text)
+            document = json.loads(text, parse_int=bounded_int)
         except ValueError as exc:
             line = getattr(exc, "lineno", 1)
             return None, "json", [{"line": line, "text": "", "why": "not valid JSON: %s" % exc}]
@@ -593,7 +594,7 @@ def execution_problem(execution: str, status: str) -> Optional[str]:
     try:
         done = subprocess.run([sys.executable, "-I", "-B", LAUNCHER, "--role", "verifier", "--skill", "qa-api-testing", "state", "show",
                                "executions"], capture_output=True, timeout=120)
-        answer = json.loads(done.stdout.decode("utf-8"))
+        answer = json.loads(done.stdout.decode("utf-8"), parse_int=bounded_int)
         if answer.get("ok") is not True:
             code = answer["error"]["code"]
             if code == "no_workspace":
@@ -617,7 +618,7 @@ def read_inventory(path: Path) -> Optional[Dict[str, Any]]:
     """The inventory ``scan`` wrote, or None when it is not one: over ``MAX_INVENTORY``, not JSON, or without its operations."""
     text, _ = read_text(path, MAX_INVENTORY)
     try:
-        inventory = json.loads(text or "")
+        inventory = json.loads(text or "", parse_int=bounded_int)
         operations = inventory["operations"]
         good = isinstance(operations, list) and all(isinstance(o["operation"], str) and " " in o["operation"] for o in operations)
     except PARSE_ERRORS + (KeyError, TypeError):

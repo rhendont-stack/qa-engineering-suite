@@ -56,7 +56,7 @@ def _kind(kind: str) -> Tuple[str, str, str, str]:
 
 
 def _number(identifier: str) -> int:
-    return int(identifier.rsplit("-", 1)[1].split(".")[0])
+    return ids.ledger_number(identifier.rsplit("-", 1)[1].split(".")[0], identifier.split("-", 1)[0][:8])
 
 
 def _order(identifier: str) -> Tuple[int, int, str]:

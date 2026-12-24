@@ -8,8 +8,10 @@ never overlap), and ``qa-command-guard`` (a separate plugin under ``plugins/``).
 PreToolUse command hook on ``Bash`` (``hooks/hooks.json``), ``scripts/guard_hook.py``, the vendored ``scripts/_kernel/`` with
 its manifest, ``scripts/launcher.sha256`` (the hash of ``shared/launcher/qa.py``, the one launcher the hook passes through, then those of
 the skills' helper scripts, the only modules it lets sit beside one),
-and a ``README.md``. Every entry and the guard's ``plugin.json`` share one version: the skills' common ``metadata.suite-version``, optionally followed by ``-<pre-release>``. The repository
-root holds no ``.claude-plugin/plugin.json``, ``hooks/hooks.json``, ``bin/`` or ``CLAUDE.md``, and no name is reserved.
+and a ``README.md``. Every entry and the guard's ``plugin.json`` share one version: the skills' common
+``metadata.suite-version``, optionally followed by ``-<pre-release>``. A skill whose ``metadata.maturity`` is ``held-back`` is in
+no entry: no bundle lists it, and the full suite, which loads every folder of ``skills/``, is reported while the skill is there.
+The repository root holds no ``.claude-plugin/plugin.json``, ``hooks/hooks.json``, ``bin/`` or ``CLAUDE.md``, and no name is reserved.
 
 Prints one line per problem, ``<path>: <kind>: <detail>``, sorted, then a count. Exit 0 ok, 1 problems, 2 usage.
 """
@@ -20,7 +22,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Set
 
 # ``-I`` ignores PYTHONPATH: use the kernel of the repository this script belongs to, whichever root it checks.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared" / "kernel"))
@@ -52,6 +54,7 @@ RESERVED_NAMES = {
     "claude-plugins-community", "healthcare", "anthropic-plugin-directory", "claude-plugin-directory", "inline",
     "builtin", "skills-dir", "synced", "claude-plugin-test"}
 COMPONENT_FIELDS = ("skills", "agents", "commands", "hooks", "outputStyles", "themes", "strict")
+HELD_BACK, HELD_BACK_KIND = "held-back", "held_back_skill"    # the maturity label, and the problem of shipping it
 Problem = str
 
 
@@ -78,13 +81,14 @@ def load(root: Path, relative: str, out: List[Problem]) -> Optional[dict]:
     return doc
 
 
-def suite_versions(root: Path) -> List[str]:
-    found = set()
+def skill_metadata(root: Path) -> Dict[str, dict]:
+    """The ``metadata`` of every skill's frontmatter, by folder name; empty for a skill that has none."""
+    found = {}
     for skill in sorted((root / "skills").glob("*/SKILL.md")):
         front = catalog.parse_frontmatter(skill.read_text(encoding="utf-8", errors="replace")) or {}
         meta = front.get("metadata")
-        found.add(meta.get("suite-version", "") if isinstance(meta, dict) else "")
-    return sorted(found)
+        found[skill.parent.name] = meta if isinstance(meta, dict) else {}
+    return found
 
 
 def listed_skills(root: Path) -> List[str]:
@@ -105,7 +109,8 @@ def check_metadata(where: str, item: dict, out: List[Problem]) -> None:
         out.append(problem(where, "bad_metadata", "description is empty"))
 
 
-def check_bundle(root: Path, name: str, item: dict, universe: List[str], seen: Dict[str, List[str]], out: List[Problem]) -> None:
+def check_bundle(root: Path, name: str, item: dict, universe: List[str], held: Set[str], seen: Dict[str, List[str]],
+                 out: List[Problem]) -> None:
     where = "%s[%s]" % (MARKETPLACE, name)
     if item.get("strict") is not False:
         out.append(problem(where, "wrong_entries", "a bundle must set strict to false"))
@@ -123,12 +128,14 @@ def check_bundle(root: Path, name: str, item: dict, universe: List[str], seen: D
             out.append(problem(where, "unknown_skill", "%s is not in catalog.json" % base))
         if not (root / path / "SKILL.md").is_file():
             out.append(problem(where, "missing_path", "%s has no SKILL.md" % path))
+        if base in held:
+            out.append(problem(where, HELD_BACK_KIND, "%s is held back, so no bundle may list it" % base))
         seen.setdefault(base, []).append(name)
     if len(set(names)) != len(names):
         out.append(problem(where, "wrong_entries", "a skill is listed twice"))
-    if set(names) != set(BUNDLES[name]) and not any(n not in universe for n in names):
-        out.append(problem(where, "wrong_entries", "the skills differ from the %s bundle: %s" % (
-            name, ", ".join(sorted(set(names) ^ set(BUNDLES[name]))))))
+    differ = (set(names) ^ set(BUNDLES[name])) - held
+    if differ and not any(n not in universe for n in names):
+        out.append(problem(where, "wrong_entries", "the skills differ from the %s bundle: %s" % (name, ", ".join(sorted(differ)))))
     agents = item.get("agents")
     if name == "qa-core":
         have = sorted(p.name for p in (root / "agents").glob("*.md"))
@@ -210,6 +217,8 @@ def check(root: Path) -> List[Problem]:
         out.append(problem(MARKETPLACE, "wrong_entries", "entries must be %s, in that order" % ", ".join(ENTRIES)))
     by_name = {p.get("name"): p for p in plugins}
     universe = listed_skills(root)
+    metadata = skill_metadata(root)
+    held = {name for name, meta in metadata.items() if meta.get("maturity") == HELD_BACK}
     versions: Dict[str, str] = {}
     for name in ENTRIES:
         item = by_name.get(name)
@@ -226,15 +235,18 @@ def check(root: Path) -> List[Problem]:
     full = by_name.get("qa-engineering-suite", {})
     if any(key in full for key in COMPONENT_FIELDS):
         out.append(problem(MARKETPLACE, "wrong_entries", "qa-engineering-suite must name no component field"))
+    if full:
+        out.extend(problem("%s[qa-engineering-suite]" % MARKETPLACE, HELD_BACK_KIND,
+                           "%s is held back, but this entry loads every folder of skills/" % name) for name in sorted(held))
     seen: Dict[str, List[str]] = {}
     for name in BUNDLES:
         if name in by_name:
-            check_bundle(root, name, by_name[name], universe, seen, out)
+            check_bundle(root, name, by_name[name], universe, held, seen, out)
     for skill, bundles in sorted(seen.items()):
         if len(bundles) > 1:
             out.append(problem(MARKETPLACE, "bundle_overlap", "%s is in %s" % (skill, " and ".join(bundles))))
     if all(name in by_name for name in BUNDLES):
-        for skill in sorted(set(universe) - set(seen)):
+        for skill in sorted(set(universe) - set(seen) - held):
             out.append(problem(MARKETPLACE, "bundle_gap", "%s is in neither bundle" % skill))
     guard = load(root, GUARD_MANIFEST, out)
     if guard is not None:
@@ -243,7 +255,7 @@ def check(root: Path) -> List[Problem]:
         check_metadata(GUARD_MANIFEST, guard, out)
         versions["plugin.json"] = guard.get("version") if isinstance(guard.get("version"), str) else ""
     check_guard_plugin(root, out)
-    suite = suite_versions(root)
+    suite = sorted({meta.get("suite-version", "") for meta in metadata.values()})
     if len(suite) > 1:
         out.append(problem("skills", "version_mismatch", "the skills disagree on suite-version: %s" % ", ".join(suite)))
     elif suite:

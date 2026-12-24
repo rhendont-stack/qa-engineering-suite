@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from qa import ledger, state
+from helpers import base
+from qa import config, ledger, state, workspace
 
 INIT = {"kernel_version": "0.1.0-dev", "schema_version": "1", "config_hash": "sha256:" + "0" * 64}
 
@@ -157,3 +158,39 @@ def test_initialized_after_ci_begun_keeps_the_pinned_hash():
         assert st["config"]["accepted_hash"] is None and st["config"]["history"][1]["ignored"] == "ci_pinned"
     plain = state.fold([initialized])  # no pin: initialization accepts the file as before
     assert plain["config"]["accepted_hash"] == default and "ignored" not in plain["config"]["history"][0]
+
+
+# --------------------------------------------------------------------------- a workspace of the previous kernel (milestone 6c)
+
+def test_a_workspace_of_the_previous_kernel_still_opens(tmp_path, qa_cli):
+    """``workspace-0.1.0-dev.json`` holds the files of a workspace that the kernel of d216f88 (``0.1.0-dev``) made through a
+    skill's launcher: trust, one passing run, a finding and a gate verdict, with the state hash that kernel computed. Its two
+    keys were 32 zero bytes, so no key file is stored, and what it signed still counts here."""
+    saved = json.loads((Path(__file__).parent / "workspace-0.1.0-dev.json").read_text(encoding="utf-8"))
+    ws = workspace.Workspace(root=tmp_path, qa_dir=tmp_path / ".qa")
+    for name in workspace.SUBDIRS:
+        ws.path(name).mkdir(parents=True)
+    for name, text in saved["files"].items():
+        ws.path(name).parent.mkdir(parents=True, exist_ok=True)
+        ws.path(name).write_bytes(text.encode("utf-8"))
+    for name in ("authority.key", "redaction.key"):
+        ws.path(name).write_bytes(bytes(32))
+    before = list(ledger.iter_all_events(ws))
+    assert before[0]["data"]["kernel_version"] == saved["kernel_version"] == "0.1.0-dev"
+
+    code, out = qa_cli("ledger", "verify", workspace=tmp_path)
+    assert (code, out["problems"]) == (0, [])
+    st = state.load(ws)
+    assert state.state_hash(st) == saved["state_hash"] and st["violations"] == []
+    assert st["config"]["accepted_hash"] == config.current_hash(ws)      # the approval the old kernel signed still counts
+    assert (len(st["executions"]), list(st["findings"]), list(st["gates"])) == (1, ["FND-001"], ["GATE-001"])
+
+    (tmp_path / "f.json").write_text(json.dumps(base(refs=dict(base()["refs"], location="app/other.py"))))
+    code, out = qa_cli("finding", "add", "--json", tmp_path / "f.json", workspace=tmp_path)
+    assert (code, out["ok"]) == (0, True)
+    assert qa_cli("config", "set", "defaults.flaky_reruns", "2", "--approval", "two are enough", workspace=tmp_path)[0] == 0      # signed
+    after = list(ledger.iter_all_events(ws))
+    assert after[:len(before)] == before and [e["type"] for e in after[len(before):]] == ["finding.opened", "config.changed"]
+    assert after[len(before)]["prev"] == before[-1]["hash"]
+    code, out = qa_cli("ledger", "verify", workspace=tmp_path)
+    assert (code, out["problems"]) == (0, [])

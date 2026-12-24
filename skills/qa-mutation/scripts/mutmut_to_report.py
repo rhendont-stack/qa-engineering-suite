@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import _mutation  # noqa: E402
+from qa.canonical import MAX_INT_DIGITS, bounded_int  # noqa: E402
 
 # mutmut 3.8.1 ``status_by_exit_code``: exit code of the test run against the mutant -> mutmut's status. Any other code is
 # "suspicious", as mutmut's own defaultdict says.
@@ -56,7 +57,7 @@ def schema_status(exit_code: Optional[int]) -> str:
 
 def _natural(name: str) -> Tuple[str, int]:
     head, _, number = name.rpartition("__mutmut_")
-    return (head, int(number)) if number.isdigit() else (name, -1)
+    return (head, int(number)) if number.isdigit() and len(number) <= MAX_INT_DIGITS else (name, -1)
 
 
 def _functions(tree: ast.AST) -> Dict[str, ast.AST]:
@@ -132,7 +133,7 @@ def convert(root: Path, mutants_dir: Path) -> Dict[str, Dict[str, Any]]:
         relative = PurePosixPath(meta_path.relative_to(mutants_dir).as_posix())
         source_rel = str(relative)[:-len(".meta")]
         try:
-            codes = json.loads(_text(mutants_dir, str(relative), _mutation.MAX_TOOL_FILE)).get("exit_code_by_key", {})
+            codes = json.loads(_text(mutants_dir, str(relative), _mutation.MAX_TOOL_FILE), parse_int=bounded_int).get("exit_code_by_key", {})
         except (OSError, ValueError, AttributeError, RecursionError):
             raise _mutation.Refusal("no_mutation_data", "a mutmut meta file is not readable JSON", file=str(meta_path))
         if not isinstance(codes, dict) or not codes:

@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from . import gitinfo, ledger, records, schema, state
+from .canonical import MAX_INT_DIGITS
 from .canonical import loads as canonical_loads
 from .errors import QaError
 from .workspace import Workspace, config_bytes, write_atomic
@@ -61,7 +62,7 @@ GAP_KINDS = ("req_without_ac", "ac_without_tc", "tc_not_automated", "tc_never_ex
 _OPEN_FINDINGS = ("open", "reopened", "fix_submitted")
 _NEEDS_FIX = ("open", "reopened")
 
-_TAG = re.compile(r"(?<![A-Za-z0-9])TC[-_]?([0-9]{3,})(?![0-9])")
+_TAG = re.compile(r"(?<![A-Za-z0-9])TC[-_]?([0-9]{3,%d})(?![0-9])" % MAX_INT_DIGITS)  # a longer run of digits is no tag
 _FULL_COMMIT = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _MAX_FILE = 1024 * 1024
 _MAX_FILES = 20000
@@ -89,7 +90,7 @@ def tags_in(text: str) -> List[str]:
 def _order(identifier: str) -> Tuple[int, int, str]:
     try:
         return records._order(identifier)
-    except (ValueError, IndexError):
+    except (ValueError, IndexError, QaError):
         return (0, 0, identifier)
 
 

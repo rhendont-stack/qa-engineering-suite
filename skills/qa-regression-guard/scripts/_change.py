@@ -25,6 +25,7 @@ if "qa" in sys.modules and not hasattr(sys.modules["qa"], "__path__"):
     del sys.modules["qa"]  # the launcher module, not the package
 
 from qa import gitinfo, workspace  # noqa: E402,F401
+from qa.canonical import MAX_INT_DIGITS  # noqa: E402
 
 PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)  # all that ast.parse raises on a source it cannot read
 LAUNCHER = os.path.join(HERE, "qa.py")
@@ -243,6 +244,8 @@ def parse_diff(text: str) -> List[Dict[str, Any]]:
             match = _HUNK.match(line)
             if match is None:
                 continue
+            if any(len(number) > MAX_INT_DIGITS for number in match.groups() if number):
+                raise ChangeError("unreadable_diff", "a hunk header holds a number of more than %d digits" % MAX_INT_DIGITS)
             old, left = int(match.group(1)), int(match.group(2)) if match.group(2) is not None else 1
             new, right = int(match.group(3)), int(match.group(4)) if match.group(4) is not None else 1
             hunk = {"header": line, "lines": []}

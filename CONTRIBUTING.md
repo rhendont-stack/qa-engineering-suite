@@ -1,6 +1,6 @@
 # Contributing
 
-The project is pre-release: the kernel and all 16 skills exist, and no version has been released. Please read the [code of conduct](CODE_OF_CONDUCT.md) first, and report security problems as described in the [security policy](SECURITY.md).
+The project is experimental: its first release is a release candidate, `v0.1.0-rc.1`. [README](README.md) says what was measured and what the limits are. Please read the [code of conduct](CODE_OF_CONDUCT.md) first, and report security problems as described in the [security policy](SECURITY.md).
 
 ## Development setup
 
@@ -10,12 +10,14 @@ You need Python 3.9 or later. The kernel uses only the standard library; the dev
 python3 -m venv .venv
 ```
 
+<!-- not run here: it downloads packages, and the tests run without a network -->
 ```bash
 .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-dev.txt
 ```
 
 Run the tests from the repository root:
 
+<!-- not run here: it is the whole test suite, and the test that runs these blocks is part of it -->
 ```bash
 .venv/bin/python -m pytest -q
 ```
@@ -40,10 +42,10 @@ Tests that need a tool your machine lacks, such as git, skip and give the reason
 
 A skill is `skills/<name>/`: `SKILL.md`, its `references/` and `scripts/`, a vendored kernel under `scripts/_kernel/` with the launcher `scripts/qa.py`, and its evaluations under `evals/`.
 
-- `SKILL.md` follows the [Agent Skills specification](https://agentskills.io): block-style frontmatter with only the specification's fields, `name` equal to the directory name, a `description` of one line and at most 300 characters, every `metadata` value a string, and `metadata.suite-version` equal to the other skills'. The body has at most 500 lines and these twelve sections in order: Mission, Boundaries, Inputs, Tools, Safety rules, Procedure, Outputs, Acceptance criteria, When things go wrong, Red flags, References, Example. `tools/validate_skills.py` checks this.
+- `SKILL.md` follows the [Agent Skills specification](https://agentskills.io): block-style frontmatter with only the specification's fields, `name` equal to the directory name, a `description` of one line and at most 300 characters, every `metadata` value a string, `metadata.suite-version` equal to the other skills', and `metadata.maturity` one of `experimental`, `held-back` or `stable`. The body has at most 500 lines and these twelve sections in order: Mission, Boundaries, Inputs, Tools, Safety rules, Procedure, Outputs, Acceptance criteria, When things go wrong, Red flags, References, Example. `tools/validate_skills.py` checks this.
 - The skill calls its kernel as `python3 <skill-dir>/scripts/qa.py <command>`, always through the interpreter, where `<skill-dir>` is the directory that holds the SKILL.md. Write that form in every command the skill runs and in every command it gives the user. No host variable (such as `${CLAUDE_SKILL_DIR}`) in `SKILL.md`, no `§` section number anywhere under `skills/` or `agents/`, and no raw git command: git reads go through the skill's `scripts/git_read.py`.
 - Never edit `scripts/qa.py` or `scripts/_kernel/` by hand. Change the shared kernel in `shared/kernel/` and run `python3 -I tools/vendor_kernel.py`; `--check` reports any drift.
-- Each responsibility has exactly one owning skill in the catalog (`tools/check_catalog.py`). A new skill also goes into exactly one bundle in `.claude-plugin/marketplace.json`; `tools/check_packaging.py` checks the bundles and the entries' shared version.
+- Each responsibility has exactly one owning skill in the catalog (`tools/check_catalog.py`). A new skill also goes into exactly one bundle in `.claude-plugin/marketplace.json`; `tools/check_packaging.py` checks the bundles and the entries' shared version, and that no entry ships a skill marked `held-back`.
 
 ## Evaluations
 
@@ -64,6 +66,7 @@ The evaluation key:
 - `tools/run_plugin_eval.py` refuses any case that grants Bash, Write, Edit, NotebookEdit, WebFetch, WebSearch or an MCP tool, because `claude plugin eval` passes the key to its child sessions through the environment. The generated cases grant only Skill, Read, Glob and Grep.
 - Every `claude` call a tool makes gets an environment built from scratch, with a temporary `HOME` and `CLAUDE_CONFIG_DIR` and telemetry and non-essential traffic turned off, so your own Claude Code configuration is never read. `claude plugin eval` always runs with `--no-publish`.
 - Paid runs go through a cost ledger with a budget cap (`--ledger`, `--budget-usd`); a run with no end line or an unknown cost stops every later run until it is resolved.
+- `tools/verify_host.py` checks a published commit on a real host: it installs the suite from GitHub in a scratch home, compares every file with the commit and lists the skills, for free. With `--run M0` or `--run M3` it also starts a paid session under the same ledger and caps.
 
 The benchmark (`benchmark/`) has its own [README](benchmark/README.md). Its graders and rubrics are frozen before a benchmark run in the same way.
 

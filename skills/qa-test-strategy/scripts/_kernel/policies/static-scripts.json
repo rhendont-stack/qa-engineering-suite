@@ -5,7 +5,7 @@
       "skill": "qa-frontend",
       "name": "static_ui_scan.py",
       "files": {
-        "static_ui_scan.py": "sha256:1132da460bcaabf2641f362916716967bdf4a423d43f2b2ea0005ee05e1f4dd3"
+        "static_ui_scan.py": "sha256:0769fbdbb320fb54352507f6266eb444bf93386100dd5001b5dcbb0c87d5a76e"
       },
       "path_options": [
         "--root"
@@ -19,8 +19,8 @@
       "skill": "qa-frontend",
       "name": "wcag_table.py",
       "files": {
-        "wcag_table.py": "sha256:c5e17a157693f1bd5dc9677988a02f2f80bbf9add26d607c866bf8f6fd3e2fc3",
-        "static_ui_scan.py": "sha256:1132da460bcaabf2641f362916716967bdf4a423d43f2b2ea0005ee05e1f4dd3"
+        "wcag_table.py": "sha256:e849a8995dc243d0a5fa43371536ddf2455837cb398771b9bb2b25b28ae3b94b",
+        "static_ui_scan.py": "sha256:0769fbdbb320fb54352507f6266eb444bf93386100dd5001b5dcbb0c87d5a76e"
       },
       "path_options": [
         "--axe-report"
@@ -64,7 +64,7 @@
       "skill": "qa-mobile",
       "name": "mobile_static.py",
       "files": {
-        "mobile_static.py": "sha256:86aefa3bfb959a2c56045bd14e67fda121336c8ba5743331b54311fdbf07875e"
+        "mobile_static.py": "sha256:3456f39e3a78e5f0df222bb40f6064da0aac209d4960fe3e5447e09b2833c3b6"
       },
       "path_options": [
         "--root"

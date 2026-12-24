@@ -267,7 +267,7 @@ def check(st: dict, cfg: dict, *, activity: str, environment: dict, hosts: Tuple
         if standing["environment"] == env_id and activity in standing["activities"]:
             return _allow("standing:%s" % env_id, "standing authorization in config.json")
     names = [_host_name(h) for h in hosts]
-    for grant in sorted(st["authorizations"].values(), key=lambda g: int(g["id"][len("AUTH-"):])):
+    for grant in sorted(st["authorizations"].values(), key=lambda g: ids.ledger_number(g["id"][len("AUTH-"):], "AUTH")):
         if _covers(grant, env_id, activity, names, now):
             return _allow(grant["id"], "%s, valid until %s" % (grant["id"], grant["expires_at"]))
     scope = " for %s" % ", ".join(hosts) if hosts else ""
