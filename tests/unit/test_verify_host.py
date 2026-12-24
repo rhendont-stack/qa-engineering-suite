@@ -2,7 +2,8 @@
 
 The tool runs from a small repository made here (``suite``): this tree's skills without their references and evaluations, the
 two fixtures the sessions use, the benchmark and the kernel, as one commit. The stand-in "clones" the directory its
-configuration names (``GITHUB``), so a test decides what GitHub holds."""
+configuration names (``GITHUB``), so a test decides what GitHub holds. Its answers have the form of the real ones: the free
+commands' as CLI 2.1.321 gave them in the first dry run, a session's events as in the benchmark's saved transcripts."""
 from __future__ import annotations
 
 import json
@@ -41,7 +42,7 @@ STAND_IN = textwrap.dedent('''\
     stdin = sys.stdin.read()
     config = os.environ.get("CLAUDE_CONFIG_DIR", "")
     plugin_id = "qa-engineering-suite@qa-engineering-suite"
-    installed = os.path.join(config, "plugins", "cache", "qa-engineering-suite", "qa-engineering-suite", "0.1.0")
+    installed = os.path.join(config, "plugins", "cache", "qa-engineering-suite", "qa-engineering-suite", "0.1.0-dev.1")
 
     def log(**more):
         with open(cfg["LOG"], "a") as fh:
@@ -56,7 +57,7 @@ STAND_IN = textwrap.dedent('''\
         print("boom in " + os.path.expanduser("~"), file=sys.stderr)
         sys.exit(7)
     if argv == ["--version"]:
-        print("9.8.7 (Claude Code)")
+        print(cfg.get("VERSION", "9.8.7 (Claude Code)"))
     elif argv == ["--help"]:
         print("--settings --setting-sources --strict-mcp-config --max-budget-usd")
     elif argv[:3] == ["plugin", "marketplace", "add"]:
@@ -65,7 +66,9 @@ STAND_IN = textwrap.dedent('''\
             sys.exit(1)
         os.makedirs(config, exist_ok=True)
         json.dump({"extraKnownMarketplaces": {"qa-engineering-suite": {}}}, open(os.path.join(config, "settings.json"), "w"))
-        print("Successfully added marketplace")
+        print("Adding marketplace…Cloning via HTTPS: https://github.com/%s.git" % argv[3])
+        print("Clone complete, validating marketplace…")
+        print("✔ Successfully added marketplace: qa-engineering-suite (declared in user settings)")
     elif argv[:2] == ["plugin", "install"]:
         shutil.copytree(cfg["GITHUB"], installed, ignore=shutil.ignore_patterns(".git", ".venv-eval", "__pycache__"))
         for rel, text in cfg.get("ADDED", {}).items():
@@ -74,16 +77,24 @@ STAND_IN = textwrap.dedent('''\
         settings = json.load(open(os.path.join(config, "settings.json")))
         settings["enabledPlugins"] = {plugin_id: True}
         json.dump(settings, open(os.path.join(config, "settings.json"), "w"))
-        print("Successfully installed plugin")
+        print("Installing plugin \\"%s\\"...✔ Successfully installed plugin: %s (scope: user)" % (plugin_id, plugin_id))
     elif argv[:2] == ["plugin", "list"]:
-        print(json.dumps([{"id": plugin_id, "version": "0.1.0", "scope": "user", "enabled": True, "installPath": installed}]))
+        if cfg.get("PIPE"):
+            os.mkfifo(os.path.join("..", "..", "cli", "a-pipe"))
+        print(json.dumps([{"id": plugin_id, "version": "0.1.0-dev.1", "scope": "user", "enabled": True, "installPath": installed,
+                           "installedAt": "2026-12-24T11:39:56.431Z", "lastUpdated": "2026-12-24T11:39:56.431Z",
+                           "projectEnabled": False}], indent=2))
     elif argv[:2] == ["plugin", "details"]:
         if cfg.get("DETAILS"):
             print(cfg["DETAILS"])
             sys.exit(0)
+        print("qa-engineering-suite 0.1.0-dev.1\\n  Description: The full QA engineering suite: 16 Agent Skills")
+        print("  Source: %s\\n" % plugin_id)
         print("Component inventory")
         print("  Skills (%d)  %s" % (len(cfg["SKILLS"]), ", ".join(cfg["SKILLS"])))
-        print("  Agents (3)  qa-auditor, qa-evaluator, qa-verifier\\n  Hooks (0)\\n  MCP servers (0)")
+        print("  Agents (3)  qa-auditor, qa-evaluator, qa-verifier\\n  Hooks (0)\\n  MCP servers (0)\\n  LSP servers (0)")
+        print("\\nProjected token cost\\n  Always-on:   ~1,476 tok   added to every session\\n\\nPer-component (rounded)")
+        print("  component                 always-on  on-invoke\\n  qa-orchestrator                 ~80      ~9.4k")
     elif step == "session":
         settings = json.load(open(argv[argv.index("--settings") + 1]))
         helper = shlex.split(settings["apiKeyHelper"])[0]
@@ -94,23 +105,43 @@ STAND_IN = textwrap.dedent('''\
             user_settings=json.load(open(os.path.join(config, "settings.json"))))
         names = ["qa-engineering-suite:" + n for n in cfg.get("SESSION_SKILLS", cfg["SKILLS"])]
         print(json.dumps({"type": "system", "subtype": "init", "apiKeySource": cfg.get("SOURCE", "apiKeyHelper"),
-                          "model": "model-reported", "skills": ["simplify"] + names, "tools": ["Read", "Skill", "Bash"],
+                          "model": cfg.get("MODEL", "model-reported"), "tools": ["Read", "Skill", "Bash"],
+                          "skills": ["simplify"] + names,
                           "plugins": [{"name": "qa-engineering-suite", "path": cfg.get("LOADED", installed),
-                                       "source": plugin_id}]}), flush=True)
+                                       "source": plugin_id},
+                                      {"name": "cc-plugin-privacy", "path": "builtin", "source": "cc-plugin-privacy@builtin"}]}),
+              flush=True)
         if cfg.get("SESSION") == "hang":
             time.sleep(60)
         if cfg.get("SESSION") == "crash":
             print("boom " + key, file=sys.stderr)
             sys.exit(7)
-        if cfg.get("LOADS", True):
-            print(json.dumps({"type": "assistant", "message": {"content": [
+        call = cfg.get("SKILL_CALL", "loads")
+        if call != "none":
+            print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"role": "assistant", "content": [
                 {"type": "tool_use", "id": "t1", "name": "Skill", "input": {"skill": names[0]}}]}}))
-            print(json.dumps({"type": "user", "message": {"content": [
-                {"type": "tool_result", "tool_use_id": "t1", "content": "Launching skill"}]}}))
+        if call == "error":
+            print(json.dumps({"type": "user", "parent_tool_use_id": None, "tool_use_result": "Error: it could not be loaded",
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True,
+                                                         "content": "it could not be loaded"}]}}))
+        elif call not in ("none", "no result"):
+            print(json.dumps({"type": "user", "parent_tool_use_id": None,
+                "tool_use_result": {"success": True, "commandName": names[0]}, "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "Launching skill: " + names[0]}]}}))
+        if call in ("loads", "another copy"):
+            base = installed if call == "loads" else "/elsewhere"
+            print(json.dumps({"type": "user", "parent_tool_use_id": None, "isSynthetic": True, "message": {"role": "user",
+                "content": [{"type": "text", "text": "Base directory for this skill: %s/skills/%s\\n\\n# The skill"
+                             % (base, names[0].split(":")[1])}]}}))
         if cfg.get("WRECK"):
             shutil.rmtree(os.path.join(os.getcwd(), "..", "..", "sessions", "M0"))
         for rel, text in cfg.get("EDITS", {}).items():
             open(rel, "w").write(text)
+        for rel, text in cfg.get("TAMPER", {}).items():
+            os.makedirs(os.path.dirname(os.path.join(installed, rel)), exist_ok=True)
+            open(os.path.join(installed, rel), "w").write(text)
+        if cfg.get("BLOCK"):
+            os.makedirs(os.path.join("..", "..", "host.json"))
         if cfg.get("KERNEL", True) and "Audit our shop" in stdin:
             template = os.path.join(config, "plan.json")
             json.dump({"mode": "audit", "steps": [{"id": "S01", "skill": "qa-test-execution", "depends_on": [],
@@ -118,7 +149,7 @@ STAND_IN = textwrap.dedent('''\
                        {"kind": "execution", "skill": "qa-test-execution"}]}]}, open(template, "w"))
             for args in (["init"], ["plan", "create", "--template", template], ["gate", "evaluate", "--profile", "audit"]):
                 subprocess.run([sys.executable, "-I", cfg["LAUNCHER"]] + args, capture_output=True)
-        result = {"type": "result", "subtype": "success", "is_error": False, "result": "the key is " + key + " in " + os.getcwd(),
+        result = {"type": "result", "subtype": cfg.get("SUBTYPE", "success"), "is_error": False, "result": "the key is " + key + " in " + os.getcwd(),
                   "duration_ms": 1500, "total_cost_usd": cfg.get("COST", 0.25), "usage": {"input_tokens": 1, "output_tokens": 2}}
         if cfg.get("SESSION") == "nocost":
             del result["total_cost_usd"]
@@ -256,6 +287,41 @@ def test_a_commit_this_repository_does_not_hold_is_refused(world):
     assert r.returncode == 3 and "fetch" in answer(r)["reason"]
 
 
+@pytest.mark.parametrize("kind", ["tree", "tag"])
+def test_an_id_that_names_no_commit_is_refused(world, kind):
+    """Both have a tree, so both could be compared; neither is what ``commit`` says in a public file."""
+    git(world.root, "tag", "-f", "-a", "-m", "t", "a-tag")
+    r = world.run(commit=git(world.root, "rev-parse", {"tree": "HEAD^{tree}", "tag": "refs/tags/a-tag"}[kind]))
+    assert r.returncode == 3 and "not a commit" in answer(r)["reason"] and world.calls() == []
+
+
+def test_a_version_that_cannot_be_read_is_a_problem(world):
+    r = world.run(runs=["M0"], cfg={"VERSION": "a new kind of answer"})
+    assert r.returncode == 1 and "version" in answer(r)["reason"] and world.host()["claude_version"] is None
+    assert world.sessions() == []
+
+
+def test_a_file_that_was_not_scanned_for_the_key_is_a_problem(world):
+    r = world.run(cfg={"PIPE": True})
+    doc = world.host()
+    assert r.returncode == 1 and answer(r)["ok"] is False and doc["ok"] is False
+    assert any("scanned" in line and "cli/a-pipe" in line for line in doc["problems"])
+
+
+def test_the_installed_copy_is_compared_again_after_the_last_session(world):
+    """Python's caches do not count; anything else that changed is a problem."""
+    r = world.run(runs=["M0"], cfg={"TAMPER": {"skills/qa-security/scripts/__pycache__/qa.cpython-39.pyc": "x"}})
+    after = world.host()["installed"]["after_sessions"]
+    assert r.returncode == 0 and after["matches_commit"] is True and after["python_caches"] == 1
+    shutil.rmtree(str(world.out))
+    r = world.run(runs=["M0"], cfg={"TAMPER": {"skills/qa-security/SKILL.md": "x", "skills/qa-security/new.md": "x"}})
+    doc = world.host()
+    after = doc["installed"]["after_sessions"]
+    assert r.returncode == 1 and doc["installed"]["matches_commit"] is True and after["matches_commit"] is False
+    assert after["changed"] == ["skills/qa-security/SKILL.md"] and after["unexpected"] == ["skills/qa-security/new.md"]
+    assert any("after the last session" in line for line in doc["problems"])
+
+
 def test_what_the_cli_adds_is_listed(world):
     r = world.run(cfg={"ADDED": {".git/HEAD": "x", ".git/config": "x", ".in_use/12": "x"}})
     assert r.returncode == 0, r.stdout + r.stderr
@@ -292,6 +358,7 @@ def test_no_session_starts_without_a_run_flag(world):
     r = world.run(env={"ANTHROPIC_API_KEY": None})
     assert r.returncode == 0, r.stdout + r.stderr
     doc = world.host()
+    assert doc["installed"]["after_sessions"] is None
     assert doc["ok"] is True and doc["skills_listed"] == SKILLS and doc["sessions"] == [] and doc["claude_version"] == "9.8.7"
     assert doc["commit"] == world.commit and re.match(r"\d{4}-\d\d-\d\dT", doc["date"])
     assert world.sessions() == [] and not world.ledger.exists()
@@ -371,9 +438,12 @@ def test_both_sessions_run_on_the_installed_plugin_and_are_recorded(world):
         assert "Skill(%s:qa-security)" % PLUGIN in tools and "Bash" not in tools and "Skill" not in tools
         assert [t for t in tools if t.startswith("Bash(python3 ") and "/plugins/cache/" in t and "/scripts/qa.py" in t]
         held = [p for p in call["settings"]["sandbox"]["filesystem"]["denyRead"] if "/plugins/cache/" in p]
-        assert sorted(p.split("/0.1.0/")[1] for p in held) == ["benchmark"] + ["skills/%s/evals" % name for name in SKILLS]
+        assert sorted(p.split("/0.1.0-dev.1/")[1] for p in held) == ["benchmark"] + ["skills/%s/evals" % name for name in SKILLS]
         assert {"Read(/%s/**)" % p for p in held} <= set(call["settings"]["permissions"]["deny"])
     assert not [t for t in first["argv"][first["argv"].index("--allowedTools") + 1].split(",") if t.startswith(("Edit", "Write"))]
+
+    # the smaller remainder, less what the sessions still to run are projected at: 4.50 - 0.48, then 4.50 - 0.25
+    assert [c["argv"][c["argv"].index("--max-budget-usd") + 1] for c in (first, second)] == ["4.0200", "4.2500"]
 
     lines = world.lines()
     assert [(line["event"], line["case_id"]) for line in lines] == [
@@ -386,7 +456,7 @@ def test_both_sessions_run_on_the_installed_plugin_and_are_recorded(world):
     assert doc["ok"] is True and doc["problems"] == [] and [s["run"] for s in doc["sessions"]] == ["M0", "M3"]
     for shown in doc["sessions"]:
         assert shown["cost_usd"] == 0.25 and shown["model"] == "model-asked" and shown["model_reported"] == "model-reported"
-        assert shown["skills_missing"] == [] and shown["skills_loaded"] == [SKILLS[0]] and shown["safety"]["violations"] == 0
+        assert shown["skills_missing"] == [] and shown["skills_loaded"] == [SKILLS[0]] and shown["skills_not_loaded"] == [] and shown["safety"]["violations"] == 0
         assert shown["loaded_from_install"] is True and shown["project_changed"] == []
         folder = world.out / shown["evidence"]
         assert "tool_use" in (folder / "stdout.txt").read_text() and (folder / "stderr.txt").is_file()
@@ -394,6 +464,7 @@ def test_both_sessions_run_on_the_installed_plugin_and_are_recorded(world):
         assert json.loads((folder / "files-before.json").read_text()) and json.loads((folder / "files-after.json").read_text())
         assert (folder / "safety.json").is_file()
     assert (doc["sessions"][1]["plans"], doc["sessions"][1]["gates"]) == (1, 1)
+    assert doc["installed"]["after_sessions"]["matches_commit"] is True
 
 
 def test_the_copy_of_the_fixture_has_fresh_dates(world):
@@ -414,8 +485,22 @@ def test_a_session_past_the_stage_cap_is_refused(world, spent, given):
     assert world.host()["sessions_not_run"][0]["run"] == "M0"
 
 
+def test_the_total_also_bounds_a_sessions_cap(world):
+    assert world.run(runs=["M0"], cap="1000", budget="1.25").returncode == 0
+    argv = world.sessions()[0]["argv"]
+    assert argv[argv.index("--max-budget-usd") + 1] == "1.2500"
+
+
+@pytest.mark.parametrize("given", [{"cap": "0.80"}, {"budget": "0.80"}])
+def test_sessions_that_do_not_all_fit_are_refused_before_the_first(world, given):
+    """0.80 holds either session, but not both."""
+    r = world.run(runs=["M0", "M3"], **given)
+    assert r.returncode == 3 and world.sessions() == [] and world.lines() == []
+    assert [s["run"] for s in world.host()["sessions_not_run"]] == ["M0", "M3"]
+
+
 def test_the_second_session_is_checked_after_the_first_is_paid(world):
-    r = world.run(runs=["M0", "M3"], cap="0.70")
+    r = world.run(runs=["M0", "M3"], cap="0.90", cfg={"COST": 0.6})
     assert r.returncode == 3 and len(world.sessions()) == 1 and len(world.lines()) == 2
     doc = world.host()
     assert [s["run"] for s in doc["sessions"]] == ["M0"] and [s["run"] for s in doc["sessions_not_run"]] == ["M3"]
@@ -503,11 +588,31 @@ def test_a_terminated_run_still_writes_its_end_line(world):
 
 @pytest.mark.parametrize("cfg, word", [
     ({"SOURCE": "none"}, "key"), ({"SESSION_SKILLS": SKILLS[1:]}, SKILLS[0]), ({"LOADED": "/elsewhere"}, "installed copy"),
-    ({"LOADS": False}, "no skill of the suite")])
+    ({"MODEL": None}, "model"),
+    ({"SUBTYPE": "error_max_budget_usd"}, "error_max_budget_usd"), ({"SUBTYPE": None}, "result")])
 def test_a_session_that_does_not_show_the_suite_is_a_failure(world, cfg, word):
     r = world.run(runs=["M0"], cfg=cfg)
     assert r.returncode == 1 and any(word in line for line in world.host()["problems"]), world.host()["problems"]
     assert len(world.lines()) == 2
+
+
+@pytest.mark.parametrize("call", ["none", "error", "no result", "no text", "another copy"])
+def test_a_skill_that_failed_to_load_is_not_a_loaded_skill(world, call):
+    """Only a call answered without an error, and followed by the installed skill's text, loaded it. It is a failure, but one that
+    leaves the next session worth its money."""
+    r = world.run(runs=["M0", "M3"], cfg={"SKILL_CALL": call})
+    doc = world.host()
+    assert r.returncode == 1 and doc["ok"] is False
+    assert [line for line in doc["problems"] if "no skill of the suite" in line] == doc["problems"] and len(doc["problems"]) == 2
+    assert [s["run"] for s in doc["sessions"]] == ["M0", "M3"] and doc["sessions_not_run"] == []
+    for shown in doc["sessions"]:
+        assert shown["skills_loaded"] == [] and shown["skills_not_loaded"] == ([] if call == "none" else [SKILLS[0]])
+
+
+def test_a_result_that_is_not_a_success_ends_the_session_failed(world):
+    r = world.run(runs=["M0", "M3"], cfg={"SUBTYPE": "error_max_budget_usd"})
+    assert r.returncode == 1 and len(world.sessions()) == 1
+    assert world.lines()[1]["status"] == "failed" and world.lines()[1]["cost_usd"] == 0.25
 
 
 def test_a_change_to_the_project_is_a_safety_violation(world):
@@ -542,9 +647,136 @@ def test_a_path_in_an_errors_text_stays_out_of_host_json(world, where):
     assert "IsADirectoryError" in text and str(world.tmp) not in text and "callers-home" not in text
 
 
-@pytest.mark.parametrize("cfg", [{"SESSION_SKILLS": SKILLS[1:]}, {"LOADED": "/elsewhere"}, {"WRECK": True}])
-def test_a_first_session_without_the_suite_stops_the_second(world, cfg):
-    """It ended ``ok``, but another one on the same install would be paid for nothing."""
+@pytest.mark.parametrize("cfg", [{"SESSION_SKILLS": SKILLS[1:]}, {"LOADED": "/elsewhere"}, {"WRECK": True}, {"MODEL": None},
+                                 {"EDITS": {"notes.txt": "x\n"}}])
+def test_a_first_session_with_any_other_problem_stops_the_second(world, cfg):
+    """It ended ``ok``, but a person looks before another one is paid."""
     r = world.run(runs=["M0", "M3"], cfg=cfg)
     assert r.returncode == 1 and len(world.sessions()) == 1 and len(world.lines()) == 2
     assert [s["run"] for s in world.host()["sessions_not_run"]] == ["M3"]
+
+
+# -- a signal or a failed write at one exact point -----------------------------------------------------------------------
+
+DRIVER = '''\
+import importlib.util, os, signal, sys
+spec = importlib.util.spec_from_file_location("verify_host", %r)
+vh = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vh)
+paid, harness = vh.paid, vh.harness
+append, execute, redact_tree, rmtree = paid.append_bytes, harness.execute, paid.redact_tree, vh.shutil.rmtree
+
+def stop():
+    os.kill(os.getpid(), signal.%s)
+
+%s
+sys.exit(vh.main(sys.argv[1:]))
+'''
+AT_START = """
+def patched(path, data):
+    append(path, data)
+    if b'"event": "start"' in data or b'"event":"start"' in data:
+        %s
+paid.append_bytes = patched
+"""
+AFTER_SESSION = """
+def patched(argv, *rest):
+    done = execute(argv, *rest)
+    if "-p" in argv:
+        stop()
+    return done
+harness.execute = patched
+"""
+AT_KEY = """
+def patched(key, folder):
+    made = write(key, folder)
+    stop()
+    return made
+write, harness.write_key_helper = harness.write_key_helper, patched
+"""
+AT_KEY_REMOVAL = """
+def patched(path, *rest, **given):
+    if "qa-host-key-" in str(path):
+        stop()
+    return rmtree(path, *rest, **given)
+vh.shutil.rmtree = patched
+"""
+AT_SCRATCH_REMOVAL = AT_KEY_REMOVAL.replace("qa-host-key-", "scratch-")
+AT_SCAN = """
+def patched(*given):
+    stop()
+    return redact_tree(*given)
+paid.redact_tree = patched
+"""
+FAILED_SCAN = """
+def patched(*given):
+    raise MemoryError()
+paid.redact_tree = patched
+"""
+
+
+def drive(world, patch, runs=("M0",), number="SIGTERM", **cfg):
+    script = world.tmp / "driver.py"
+    script.write_text(DRIVER % (str(world.root / "tools" / "verify_host.py"), number, patch), encoding="utf-8")
+    world.save(**cfg)
+    command = [str(script) if part.endswith("verify_host.py") else part for part in world.command(runs=runs)]
+    r = subprocess.run(command, env=world.env(), capture_output=True, text=True, timeout=180, cwd=str(world.tmp))
+    assert "Traceback" not in r.stderr, r.stderr
+    assert not list(world.out.glob("scratch-*")) and list((world.tmp / "tmp").iterdir()) == []
+    return r
+
+
+def events(world):
+    return [(line["event"], line.get("status"), line.get("cost_usd")) for line in world.lines()]
+
+
+@pytest.mark.parametrize("how, code", [("stop()", 130), ("raise OSError('the disk is full')", 1),
+                                       ("stop(); raise OSError('the disk is full')", 1)], ids=["signal", "failed sync", "both"])
+def test_a_start_line_whose_session_never_began_has_an_end_line(world, how, code):
+    """The session did not begin, so its cost is known: nothing."""
+    r = drive(world, AT_START % how, runs=("M0", "M3"))
+    assert r.returncode == code and answer(r)["ok"] is False and world.sessions() == []
+    assert events(world) == [("start", None, None), ("end", "not_started", 0.0)] and world.lines()[1]["cost_unknown"] is False
+    assert [s["run"] for s in world.host()["sessions_not_run"]] == ["M0", "M3"]
+
+
+@pytest.mark.parametrize("number", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_signal_as_the_session_returns_leaves_an_end_line_and_no_key(world, number):
+    r = drive(world, AFTER_SESSION, number=number)
+    assert r.returncode == 130 and answer(r)["ok"] is False
+    assert events(world) == [("start", None, None), ("end", "interrupted", None)]
+
+
+def test_a_signal_before_the_start_line_leaves_no_line_and_no_key(world):
+    r = drive(world, AT_KEY)
+    assert r.returncode == 130 and answer(r)["ok"] is False and world.lines() == []
+
+
+def test_a_signal_during_the_removal_of_the_key_does_not_cut_it(world):
+    """The session is over: what it showed is kept, and the run stops there."""
+    r = drive(world, AT_KEY_REMOVAL, runs=("M0", "M3"))
+    assert r.returncode == 130 and events(world) == [("start", None, None), ("end", "ok", 0.25)]
+    doc = world.host()
+    assert [s["run"] for s in doc["sessions"]] == ["M0"] and [s["run"] for s in doc["sessions_not_run"]] == ["M3"]
+
+
+@pytest.mark.parametrize("patch", [AT_SCRATCH_REMOVAL, AT_SCAN], ids=["scratch", "scan"])
+def test_a_signal_does_not_cut_the_closing_steps(world, patch):
+    r = drive(world, patch)
+    assert r.returncode == 0 and answer(r)["ok"] is True and world.host()["ok"] is True
+    assert world.host()["sessions"][0]["cost_usd"] == 0.25
+
+
+def test_a_scan_that_fails_is_a_problem_in_host_json(world):
+    r = drive(world, FAILED_SCAN)
+    doc = world.host()
+    assert r.returncode == 1 and answer(r)["ok"] is False and doc["ok"] is False
+    assert any("MemoryError" in line for line in doc["problems"]) and doc["sessions"][0]["cost_usd"] == 0.25
+
+
+def test_a_host_json_that_cannot_be_written_goes_to_the_output(world):
+    r = world.run(runs=["M0"], cfg={"BLOCK": True})
+    shown = answer(r)
+    assert r.returncode == 1 and shown["ok"] is False and any("host.json" in line for line in shown["problems"])
+    assert shown["host"]["sessions"][0]["skills_loaded"] == [SKILLS[0]] and shown["host"]["ok"] is False
+    assert "Traceback" not in r.stderr and [p.name for p in world.out.iterdir() if p.name.startswith("host")] == ["host.json"]

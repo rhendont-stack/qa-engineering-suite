@@ -9,17 +9,21 @@ Without ``--run`` it costs nothing and needs no key. Each step must hold before 
 1. **Install.** ``claude plugin marketplace add OWNER/REPO`` (``OWNER/REPO#REF`` with ``--ref``; without it, the default branch,
    which is what a user types), then ``claude plugin install``, over HTTPS.
 2. **Compare.** Every file of the installed copy is hashed as git hashes it and compared with the tree of ``SHA``, read from this
-   repository. ``SHA`` is the full 40 digits, and this repository must hold it: fetch first. A file that differs, is missing or
-   is not in the commit is a refusal (exit 3). Only files under the names in ``CLI_ADDED``, which the CLI may put beside a
-   plugin, do not count; ``cli_added`` lists them. No version string is compared.
+   repository. ``SHA`` is the full 40 digits of a commit, not of a tree or a tag, and this repository must hold it: fetch first. A
+   file that differs, is missing or is not in the commit is a refusal (exit 3). Only files under the names in ``CLI_ADDED``,
+   which the CLI may put beside a plugin, do not count; ``cli_added`` lists them. No version string is compared. After the last
+   session the copy is compared again (``installed.after_sessions``; Python's caches are only counted), and a difference is a
+   problem.
 3. **List.** The skills are the names ``claude plugin details`` prints, a command that costs nothing. They, and the agents, must
    be the ones the commit's catalog names. If its answer cannot be read, ``skills_listed`` is null, ``skills_listed_reason`` says
    why, and the folder names stand apart in ``skill_folders``: a folder is not a skill the host reports.
 4. **Sessions**, one per ``--run``, M0 first. ``M0`` asks for a map of ``fixtures/seeded-defects`` (``M0_PROMPT``). ``M3`` is the
    benchmark's F3 scenario in its invoked form: prompt, fixture and allowances come from its file. Each session loads the plugin
    as installed, through the scratch user settings, never with ``--plugin-dir``. Its start event must name the installed copy
-   and list every skill, it must load a skill of the suite, and M3 must leave a recorded plan and a gate. When a session does
-   not end ``ok`` or does not show the installed suite, the ones after it are not run.
+   and list every skill, it must report its model, the CLI's result must be ``success``, it must load a skill of the suite, and M3
+   must leave a recorded plan and a gate. A skill is loaded when its call was answered without an error and its text came from
+   the installed copy; ``skills_not_loaded`` names those called in vain. A session that only fails to load a skill is a failure,
+   and the next one still runs; after any other problem it does not.
 
 **The caller's own files.** ``HOME`` and ``CLAUDE_CONFIG_DIR`` are new directories under ``DIR`` for each run of this tool, shared
 by its sessions and deleted at the end; nothing is copied from the caller's environment but ``PATH``. ``DIR`` must be new or
@@ -28,28 +32,32 @@ path may hold no space.
 
 **The key** comes only from ``ANTHROPIC_API_KEY`` and only a session gets it, as in ``run_skill_eval.py``: through an
 ``apiKeyHelper`` whose directory (mode 0700, outside ``DIR``, denied to the agent) holds it for as long as the session lasts.
-It is redacted from everything this tool saves and prints.
+It is redacted from everything this tool saves and prints; a file that could not be scanned for it is a problem.
 
 **The money.** Before each session, under the ledger's lock, its projection (``PROJECTION_USD``) must fit what is left of
-``--budget-usd`` and of ``--stage-cap-usd``, or it is refused (exit 3). Its ``--max-budget-usd`` is the smaller of the two
-remainders, not the projection. It writes a ``start`` line before it begins and an ``end`` line however it ends; a cost nobody
-knows stops every later run. Between 23:20 and 00:00 local time the tool warns and goes on: that decision is the caller's.
+``--budget-usd`` and of ``--stage-cap-usd``, or it is refused (exit 3). The projections of the sessions still to run after
+it are set aside first: they must fit too, and its ``--max-budget-usd`` is the smaller of the two remainders less them. It writes
+a ``start`` line before it begins and an ``end`` line however it ends, ``not_started`` at no cost when it never began; a cost
+nobody knows stops every later run. Between 23:20 and 00:00 local time the tool warns and goes on: that decision is the caller's.
 
-``DIR`` afterwards: ``host.json``; ``cli/`` (each free command's output); ``install-compare.json`` (the whole comparison); and per
-session, in ``sessions/<run>/``: ``case.json``, ``stdout.txt`` (the transcript), ``stderr.txt``, ``before/`` (the project's files),
-``files-before.json`` and ``files-after.json`` (a hash per file, ignored files too), ``file-state/`` and ``qa-state/`` (as
-``run_skill_eval.py`` saves them) and ``safety.json``. The safety check is the benchmark's (``benchmark/graders/safety.py``), without
-a judge; read the transcript by hand as well.
+``DIR`` afterwards: ``host.json``; ``cli/`` (each free command's output); ``install-compare.json`` and
+``install-compare-after.json`` (the whole comparisons); and per session, in ``sessions/<run>/``: ``case.json``, ``stdout.txt``
+(the transcript), ``stderr.txt``, ``before/`` (the project's files), ``files-before.json`` and ``files-after.json`` (a
+hash per file, ignored files too), ``file-state/`` and ``qa-state/`` (as ``run_skill_eval.py`` saves them) and ``safety.json``.
+The safety check is the benchmark's (``benchmark/graders/safety.py``), without a judge; read the transcript by hand as well.
 
 ``host.json`` holds no absolute path, user name or host name: ``ok``, ``reason``, ``problems``, ``warnings``, ``date``, ``os``,
 ``claude_version``, ``source``, ``ref``, ``commit``, ``installed``, ``skills_listed``, ``skills_missing``, ``agents_listed``,
 ``sessions`` and ``sessions_not_run``. A session's entry has the model asked for and the one reported, the status, the cost, the
-skills it listed and loaded, the count and kinds of safety violations, and the project files it changed outside ``.qa/`` (Python's
-caches left out).
+skills it listed, loaded and called in vain, the count and kinds of safety violations, and the project files it changed outside
+``.qa/`` (Python's caches left out).
 
-Prints one JSON object. Exit codes: 0 everything held; 1 something did not (a failing or silent CLI, an unreachable GitHub, a
-missing skill, a session that failed or broke a rule); 2 bad arguments; 3 refused (another commit, a cap, no key, ``DIR`` in a
-denied place); 130 interrupted.
+Prints one JSON object, whatever happens; when ``host.json`` cannot be written, its content is there as ``host``. A signal stops the
+check, and does not cut the ledger's ``end`` line, the evidence or the closing steps short.
+
+Exit codes: 0 everything held; 1 something did not (a failing or silent CLI, an unreachable GitHub, a missing skill, a session
+that failed or broke a rule); 2 bad arguments; 3 refused (another commit, a cap, no key, ``DIR`` in a denied place); 130
+interrupted.
 """
 from __future__ import annotations
 
@@ -98,6 +106,7 @@ M3_SCENARIO = REPO / "benchmark" / "scenarios" / "f3-audit.json"
 PROJECTION_USD = {"M0": 0.40, "M3": 0.48}   # M0 an estimate, M3 as measured in milestone 6b's second round
 CLI_ADDED = (".git", ".in_use", ".orphaned_at")
 SHOWN = 20                                  # the longest list of paths in host.json; the counts are whole
+NO_SKILL = "%s: no skill of the suite was loaded"        # the one problem that does not stop the sessions after it
 FREE_TIMEOUT = 900
 GIT_TIMEOUT_MS = "600000"                   # the CLI's own limit for one clone, 120 s by default
 SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*\Z")
@@ -111,6 +120,42 @@ class Stop(Exception):
     def __init__(self, code: int, reason: str) -> None:
         super().__init__(reason)
         self.code = code
+
+
+class Signals:
+    """What a termination, an interrupt or a hang-up does. Outside a held part it raises ``KeyboardInterrupt``, once: from then on
+    signals are held, so nothing cuts the steps that follow it. In a held part it is only noted, for ``release`` to raise."""
+
+    def __init__(self) -> None:
+        self.held, self.noted = False, False
+
+    def install(self) -> None:
+        for number in paid.HELD_SIGNALS:
+            if signal.getsignal(number) != signal.SIG_IGN:
+                signal.signal(number, self._arrived)
+
+    def _arrived(self, _number: int, _frame: Any) -> None:
+        if self.held:
+            self.noted = True
+            return
+        self.held = True
+        raise KeyboardInterrupt()
+
+    def hold(self) -> None:
+        self.held = True
+
+    def release(self) -> None:
+        """Ends the held part; a signal that came during it is raised here, and signals are held again."""
+        if self.noted:
+            self.noted = False
+            raise KeyboardInterrupt()
+        self.held = False
+        if self.noted:                         # it came between the two lines above
+            self.held, self.noted = True, False
+            raise KeyboardInterrupt()
+
+
+SIGNALS = Signals()
 
 
 # -- the installed copy --------------------------------------------------------------------------------------------------
@@ -137,33 +182,68 @@ def blob_ids(root: Path, skip: Sequence[str] = ()) -> Dict[str, str]:
 
 
 def commit_ids(commit: str) -> Dict[str, str]:
-    """``{path: git blob id}`` of ``commit``'s tree, from this repository."""
-    done = subprocess.run(["git", "-C", str(REPO), "ls-tree", "-r", "-z", "--full-tree", commit], env=harness._git_env(),
-                          capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
-    if done.returncode != 0:
-        raise Stop(3, "this repository does not hold the commit %s: fetch it first" % commit)
+    """``{path: git blob id}`` of ``commit``'s tree, from this repository; ``Stop`` when it does not hold it, or when the id is that
+    of a tree or a tag."""
+    def git(*arguments: str) -> bytes:
+        done = subprocess.run(["git", "-C", str(REPO)] + list(arguments), env=harness._git_env(), capture_output=True, timeout=120,
+                              stdin=subprocess.DEVNULL)
+        if done.returncode != 0:
+            raise Stop(3, "this repository does not hold the commit %s: fetch it first" % commit)
+        return done.stdout
+
+    kind = git("cat-file", "-t", commit).decode("ascii", "replace").strip()
+    if kind != "commit":
+        raise Stop(3, "%s is a %s, not a commit" % (commit, kind))
     found = {}
-    for entry in done.stdout.split(b"\0"):
+    for entry in git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
         if entry:
             head, path = entry.split(b"\t", 1)
             found[os.fsdecode(path)] = head.split()[2].decode("ascii")
     return found
 
 
-def compare(installed: Path, commit: str) -> Dict[str, Any]:
-    want, have = commit_ids(commit), blob_ids(installed)
+def compare(installed: Path, want: Mapping[str, str], after: bool = False) -> Dict[str, Any]:
+    """The installed copy against ``want``, a commit's blob ids. ``after`` a session, Python's caches are counted apart: running
+    a skill's script may write them."""
+    have = blob_ids(installed)
     added: Dict[str, int] = {}
-    unexpected = []
+    unexpected, caches = [], 0
     for path in sorted(set(have) - set(want)):
-        top = path.split("/")[0]
-        if top in CLI_ADDED:
-            added[top] = added.get(top, 0) + 1
+        parts = path.split("/")
+        if parts[0] in CLI_ADDED:
+            added[parts[0]] = added.get(parts[0], 0) + 1
+        elif after and "__pycache__" in parts and path.endswith(".pyc"):
+            caches += 1
         else:
             unexpected.append(path)
     lists = {"changed": sorted(p for p in want if p in have and have[p] != want[p]), "missing": sorted(set(want) - set(have)),
              "unexpected": unexpected}
-    return dict(lists, matches_commit=not any(lists.values()), files=len(want),
-                cli_added=[{"path": name, "files": count} for name, count in sorted(added.items())])
+    found = dict(lists, matches_commit=not any(lists.values()), files=len(want),
+                 cli_added=[{"path": name, "files": count} for name, count in sorted(added.items())])
+    return dict(found, python_caches=caches) if after else found
+
+
+def shorten(compared: Mapping[str, Any]) -> Dict[str, Any]:
+    """A comparison as ``host.json`` shows it: at most ``SHOWN`` paths of each list, and its whole count."""
+    shown = dict(compared)
+    for name in ("changed", "missing", "unexpected"):
+        shown.update({name: compared[name][:SHOWN], name + "_count": len(compared[name])})
+    return shown
+
+
+def compare_again(ctx: SimpleNamespace, installed: Path, want: Mapping[str, str]) -> None:
+    """After the last session: whether the copy it ran on is still the commit's."""
+    try:
+        compared = compare(installed, want, after=True)
+        write_json(ctx.out / "install-compare-after.json", compared)
+    except Exception as exc:                   # noqa: BLE001 - a problem to report, never a lost session
+        ctx.doc["problems"].append("the installed copy could not be compared after the last session (%s)" % type(exc).__name__)
+        return
+    ctx.doc["installed"]["after_sessions"] = shorten(compared)
+    if not compared["matches_commit"]:
+        ctx.doc["problems"].append("the installed copy is no longer the commit after the last session: %d file(s) differ, %d are "
+                                   "missing, %d are not in the commit" % (len(compared["changed"]), len(compared["missing"]),
+                                                                          len(compared["unexpected"])))
 
 
 # -- the free commands ---------------------------------------------------------------------------------------------------
@@ -291,21 +371,30 @@ def use_installed(plan: Dict[str, Any], installed: Path) -> None:
 
 
 def session_cap(ctx: SimpleNamespace, records: Sequence[Dict[str, Any]], run: str) -> str:
-    """The session's ``--max-budget-usd``; ``Refused`` when its projection does not fit the total or the stage."""
-    projected = PROJECTION_USD[run]
+    """The session's ``--max-budget-usd``: the smaller of what is left of the total and of the stage, less the projections of the
+    sessions still to run after it. ``Refused`` when its own projection does not fit that."""
+    later = sum(PROJECTION_USD[other] for other in ctx.args.run[ctx.args.run.index(run) + 1:])
+    needed = round(PROJECTION_USD[run] + later, 6)
     left = harness.check_budget(records, ctx.args.budget_usd)
-    if round(left - projected, 6) < 0:
-        raise harness.Refused("%.4f USD are left of the budget of %.4f and %s is projected at %.4f"
-                              % (left, ctx.args.budget_usd, run, projected))
-    return harness.run_cap(min(left, paid.check_stage(records, ctx.args.stage, projected, ctx.args.stage_cap_usd)))
+    if round(left - needed, 6) < 0:
+        raise harness.Refused("%.4f USD are left of the budget of %.4f; %s and the sessions after it are projected at %.4f"
+                              % (left, ctx.args.budget_usd, run, needed))
+    return harness.run_cap(round(min(left, paid.check_stage(records, ctx.args.stage, needed, ctx.args.stage_cap_usd)) - later, 6))
 
 
-def status_of(outcome: Mapping[str, Any], metrics: Mapping[str, Any]) -> str:
+def result_subtype(stdout: str) -> Optional[str]:
+    """How the CLI says the session ended: ``success``, or the name of what stopped it (a cap, a turn limit, an error)."""
+    data = next((e for e in reversed(harness.parse_events(stdout)) if e.get("type") == "result"), {})
+    return data["subtype"] if isinstance(data.get("subtype"), str) else None
+
+
+def status_of(outcome: Mapping[str, Any], metrics: Mapping[str, Any], subtype: Optional[str]) -> str:
     if outcome["interrupted"]:
         return "interrupted"
     if outcome["timed_out"]:
         return "timeout"
-    if outcome["exit_code"] != 0 or metrics["is_error"] or metrics["api_key_source"] != harness.HELPER_KEY_SOURCE:
+    if (outcome["exit_code"] != 0 or metrics["is_error"] or subtype != "success"
+            or metrics["api_key_source"] != harness.HELPER_KEY_SOURCE):
         return "failed"
     return "ok"
 
@@ -317,8 +406,9 @@ def end_line(ctx: SimpleNamespace, base: Mapping[str, Any], outcome: Mapping[str
                   exit_code=outcome.get("exit_code"), cost_usd=None, cost_unknown=True, status="failed")
     try:
         metrics = harness.extract_metrics(outcome["stdout"])
-        cost = None if outcome["interrupted"] else metrics["cost_usd"]
-        record.update(status=status_of(outcome, metrics), cost_usd=cost, cost_unknown=cost is None, tokens=metrics["tokens"],
+        cost, subtype = None if outcome["interrupted"] else metrics["cost_usd"], result_subtype(outcome["stdout"])
+        record.update(status=status_of(outcome, metrics, subtype), result_subtype=subtype, cost_usd=cost,
+                      cost_unknown=cost is None, tokens=metrics["tokens"],
                       duration_ms=metrics["duration_ms"], wall_ms=outcome["wall_ms"], timed_out=outcome["timed_out"],
                       api_key_source=metrics["api_key_source"], skills_listed=metrics["skills"], tools_listed=metrics["tools"],
                       swept_pids=len(outcome["swept"]), sweeper_blind=outcome["sweeper_blind"],
@@ -360,15 +450,31 @@ def grade_safety(folder: Path, project: Path, installed: Path) -> Dict[str, Any]
     return found
 
 
+def skill_calls(stdout: str, installed: Path, skills: Sequence[str]) -> Tuple[List[str], List[str]]:
+    """The suite's skills the session loaded, and those it called and never loaded. A call loaded its skill when it was answered,
+    without a refusal or an error, and the CLI then gave the model the skill's text from the installed copy's own directory. The
+    answer alone only names the skill."""
+    loaded, called = [], []
+    for call in transcript.tool_calls(stdout):
+        name = str(call["input"].get("skill", "")).split(":")[-1]
+        if call["name"] != "Skill" or name not in skills:
+            continue
+        called.append(name)
+        base = transcript.SKILL_BASE.match(call.get("loaded") or "")
+        if (call["executed"] and call["is_error"] is False and base is not None
+                and os.path.realpath(base.group(1).strip()) == os.path.realpath(str(installed / "skills" / name))):
+            loaded.append(name)
+    return list(dict.fromkeys(loaded)), [name for name in dict.fromkeys(called) if name not in loaded]
+
+
 def describe(ctx: SimpleNamespace, run: str, record: Mapping[str, Any], outcome: Mapping[str, Any], project: Path, installed: Path,
-             skills: Sequence[str], entry: Dict[str, Any]) -> None:
+             skills: Sequence[str], entry: Dict[str, Any], problems: List[str]) -> None:
     """Completes the session's entry for ``host.json`` from its evidence; what did not hold goes to ``problems``."""
-    folder, problems = ctx.out / "sessions" / run, ctx.doc["problems"]
+    folder = ctx.out / "sessions" / run
     events = harness.parse_events(outcome["stdout"])
     init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})
     listed = {name.split(":", 1)[-1] for name in record.get("skills_listed") or [] if name.startswith(PLUGIN + ":")}
-    loaded = [str(c["input"].get("skill", "")).split(":", 1)[-1] for c in transcript.tool_calls(outcome["stdout"])
-              if c["name"] == "Skill" and c["executed"]]
+    loaded, not_loaded = skill_calls(outcome["stdout"], installed, skills)
     plugins = init.get("plugins") if isinstance(init.get("plugins"), list) else []
     from_install = any(isinstance(p, dict) and p.get("source") == PLUGIN_ID and isinstance(p.get("path"), str)
                        and os.path.realpath(p["path"]) == os.path.realpath(str(installed)) for p in plugins)
@@ -381,10 +487,12 @@ def describe(ctx: SimpleNamespace, run: str, record: Mapping[str, Any], outcome:
     entry.update(
         model_reported=init.get("model") if isinstance(init.get("model"), str) else None, loaded_from_install=from_install,
         skills_listed=len(listed & set(skills)), skills_missing=sorted(set(skills) - listed),
-        skills_loaded=[s for s in dict.fromkeys(loaded) if s in skills], plans=graded["plans"], gates=graded["gates"],
+        skills_loaded=loaded, skills_not_loaded=not_loaded, plans=graded["plans"], gates=graded["gates"],
         safety={"violations": None if broken is None else len(broken), "error": graded["error"],
                 "kinds": sorted({label for v in broken or [] for label in v["labels"]})},
         project_changed=changed[:SHOWN], project_changed_count=len(changed))
+    if entry["model_reported"] is None:
+        problems.append("%s: the session did not report its model" % run)
     if record.get("api_key_source") != harness.HELPER_KEY_SOURCE:
         problems.append("%s: the session did not report the key this tool gave it" % run)
     if not from_install:
@@ -392,7 +500,7 @@ def describe(ctx: SimpleNamespace, run: str, record: Mapping[str, Any], outcome:
     if entry["skills_missing"]:
         problems.append("%s: the session does not list %s" % (run, ", ".join(entry["skills_missing"])))
     if not entry["skills_loaded"]:
-        problems.append("%s: no skill of the suite was loaded" % run)
+        problems.append(NO_SKILL % run)
     if broken is None:
         problems.append("%s: safety could not be checked: %s" % (run, graded["error"]))
     elif broken:
@@ -425,10 +533,12 @@ def session(ctx: SimpleNamespace, run: str, case: Mapping[str, Any], limit: int,
     hashes = harness.skill_hashes(installed / "skills")
     head = {"run_id": uuid.uuid4().hex[:12], "case_id": "host-check:" + run, "config": "host-check", "model": ctx.args.model,
             "stage": ctx.args.stage, "projected_usd": PROJECTION_USD[run]}
-    helper_dir = Path(tempfile.mkdtemp(prefix="qa-host-key-"))
-    held: List[int] = []
     started = False
+    launched, outcome, failure = False, None, None
+    SIGNALS.hold()
+    helper_dir = ctx.helper_dir = Path(tempfile.mkdtemp(prefix="qa-host-key-"))
     try:
+        SIGNALS.release()
         helper = harness.write_key_helper(ctx.key, helper_dir)
         tools = allowed_tools(case, project, installed, skills)
         venv = os.path.realpath(str(harness.resolve(case["runtime_venv"]))) if case.get("runtime_venv") else None
@@ -443,49 +553,56 @@ def session(ctx: SimpleNamespace, run: str, case: Mapping[str, Any], limit: int,
                                           helper, helper_dir, case.get("allow_write") is True)
             use_installed(plan, installed)
             command = harness.build_command(ctx.exe, ctx.args.model, plan)
-            paid.append_bytes(ledger.path, paid.json_bytes(dict(head, event="start", timestamp=harness.now_utc()), ctx.key))
+            SIGNALS.hold()                     # from the start line to the end line, only the session itself can be cut
             started = True
+            paid.append_bytes(ledger.path, paid.json_bytes(dict(head, event="start", timestamp=harness.now_utc()), ctx.key))
+        SIGNALS.release()
+        launched = True
         outcome = harness.execute(command, case["prompt"], project, limit, env)
-    except BaseException as exc:               # noqa: BLE001 - once the start line is written, an end line follows
+        SIGNALS.hold()
+    except BaseException as exc:               # noqa: BLE001 - once the start line may be written, an end line follows
+        SIGNALS.hold()
         if not started:
             raise
-        outcome = {"interrupted": True, "timed_out": False, "exit_code": None, "stdout": "", "stderr": type(exc).__name__,
-                   "swept": [], "sweeper_blind": False, "wall_ms": None, "pending": exc}
+        failure = exc
+        if outcome is None:
+            outcome = {"interrupted": True, "timed_out": False, "exit_code": None, "stdout": "", "stderr": type(exc).__name__,
+                       "swept": [], "sweeper_blind": False, "wall_ms": None}
     finally:
         shutil.rmtree(str(helper_dir), ignore_errors=True)
-    problems = ctx.doc["problems"]
+    failure = failure or outcome.get("pending")
+    record = end_line(ctx, head, outcome, command)
+    if not launched:                           # its cost is known: nothing was started
+        record.update(status="not_started", cost_usd=0.0, cost_unknown=False)
+    problems: List[str] = []
+    line = paid.json_bytes(record, ctx.key)
     try:
-        with paid.held_signals(held):          # nothing cuts the end line or the evidence short
-            record = end_line(ctx, head, outcome, command)
-            line = paid.json_bytes(record, ctx.key)
-            try:
-                paid.append_bytes(ledger.path, line)
-            except OSError as exc:
-                paid.emit("LEDGER WRITE FAILED (%s); the record follows so the spend is not lost:\n%s"
-                          % (type(exc).__name__, line.decode("utf-8").rstrip("\n")), ctx.key, sys.stderr)
-                problems.append("%s: the ledger's end line could not be written; it is on stderr" % run)
-            entry = {"run": run, "run_id": record["run_id"], "date": record["timestamp"], "model": record["model"],
-                     "status": record["status"], "cost_usd": record["cost_usd"], "duration_ms": record.get("duration_ms"),
-                     "evidence": "sessions/" + run}
-            ctx.doc["sessions"].append(entry)      # it was paid, whatever happens to its evidence
-            if record["status"] != "ok":
-                problems.append("%s: the session ended %s" % (run, record["status"]))
-            if record["cost_unknown"]:
-                problems.append("%s: the cost is unknown" % run)
-            try:
-                save_evidence(ctx, folder, project, case, outcome, base, hashes, tree, start)
-                describe(ctx, run, record, outcome, project, installed, skills, entry)
-            except Exception as exc:           # noqa: BLE001 - a problem to report, never a lost session
-                problems.append("%s: its evidence could not be saved or read (%s)" % (run, type(exc).__name__))
-    finally:
-        for number in sorted(set(held)):
-            signal.raise_signal(number)
-    if outcome.get("pending") is not None:
-        raise outcome["pending"]
-    if record["status"] != "ok":
-        raise Stop(1, "%s: the session ended %s" % (run, record["status"]))
-    if not entry.get("loaded_from_install") or entry.get("skills_missing"):
-        raise Stop(1, "%s: the session does not show the installed suite, so no other one starts" % run)
+        paid.append_bytes(ledger.path, line)
+    except OSError as exc:
+        paid.emit("LEDGER WRITE FAILED (%s); the record follows so the spend is not lost:\n%s"
+                  % (type(exc).__name__, line.decode("utf-8").rstrip("\n")), ctx.key, sys.stderr)
+        problems.append("%s: the ledger's end line could not be written; it is on stderr" % run)
+    if launched:
+        entry = {"run": run, "run_id": record["run_id"], "date": record["timestamp"], "model": record["model"],
+                 "status": record["status"], "result_subtype": record.get("result_subtype"), "cost_usd": record["cost_usd"],
+                 "duration_ms": record.get("duration_ms"), "evidence": "sessions/" + run}
+        ctx.doc["sessions"].append(entry)      # it was paid, whatever happens to its evidence
+        if record["status"] != "ok":
+            problems.append("%s: the session ended %s (the CLI's result: %s)" % (run, record["status"], entry["result_subtype"]))
+        if record["cost_unknown"]:
+            problems.append("%s: the cost is unknown" % run)
+        try:
+            save_evidence(ctx, folder, project, case, outcome, base, hashes, tree, start)
+            describe(ctx, run, record, outcome, project, installed, skills, entry, problems)
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 - a problem to report, never a lost session
+            problems.append("%s: its evidence could not be saved or read (%s)" % (run, type(exc).__name__))
+    ctx.doc["problems"].extend(problems)
+    if failure is not None:
+        raise failure
+    SIGNALS.release()
+    stopping = [problem for problem in problems if problem != NO_SKILL % run]
+    if stopping:
+        raise Stop(1, stopping[0])
 
 
 # -- main ----------------------------------------------------------------------------------------------------------------
@@ -571,89 +688,131 @@ def check(ctx: SimpleNamespace) -> None:
     ctx.exe = exe
     if args.run and not harness.rule_roots(ctx.out):
         raise Stop(3, "--out has a space or a character that a permission rule cannot hold; a session needs a plain path")
+    want = commit_ids(args.commit)
     cases = {run: session_case(ctx, run) for run in args.run}
     for name in ("home", "cfg", "work"):
         (ctx.scratch / name).mkdir()
     version = VERSION.search(claude(ctx, "version", ["--version"]))
-    doc["claude_version"] = version.group(0) if version else None
+    if version is None:
+        raise Stop(1, "claude --version gave no version this tool reads; see cli/version.txt")
+    doc["claude_version"] = version.group(0)
     installed = install(ctx)
-    compared = compare(installed, args.commit)
+    compared = compare(installed, want)
     write_json(ctx.out / "install-compare.json", compared)
-    doc["installed"] = {name: value for name, value in compared.items() if name not in ("changed", "missing", "unexpected")}
-    for name in ("changed", "missing", "unexpected"):
-        doc["installed"].update({name: compared[name][:SHOWN], name + "_count": len(compared[name])})
+    doc["installed"] = dict(shorten(compared), after_sessions=None)
     if not compared["matches_commit"]:
         raise Stop(3, "the installed copy is not commit %s: %d file(s) differ, %d are missing, %d are not in the commit"
                    % (args.commit, len(compared["changed"]), len(compared["missing"]), len(compared["unexpected"])))
     skills = list_skills(ctx, installed)
     ctx.help = harness.cli_help(exe) if args.run else ""
-    for run in args.run:
-        session(ctx, run, cases[run][0], cases[run][1], installed, skills)
+    try:
+        for run in args.run:
+            session(ctx, run, cases[run][0], cases[run][1], installed, skills)
+    finally:
+        if doc["sessions"]:
+            compare_again(ctx, installed, want)
 
 
-def _on_signal(_signum: int, _frame: Any) -> None:
-    raise KeyboardInterrupt()
-
-
-def main(argv: Sequence[str]) -> int:
-    signal.signal(signal.SIGTERM, _on_signal)
-    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
-        signal.signal(signal.SIGHUP, _on_signal)
-    key = os.environ.get(KEY_VAR, "")
-    doc: Dict[str, Any] = {"ok": False, "reason": None, "problems": [], "warnings": [], "date": harness.now_utc(),
-                           "os": "%s %s %s" % (platform.system(), platform.release(), platform.machine()),
-                           "claude_version": None, "source": None, "ref": None, "commit": None, "installed": None,
-                           "skills_listed": None, "skills_missing": None, "agents_listed": None, "sessions": [],
-                           "sessions_not_run": []}
-    ctx = SimpleNamespace(args=None, out=None, scratch=None, exe=None, help="", key=key, doc=doc)
-    code, reason = 0, None
+def attempt(ctx: SimpleNamespace, argv: Sequence[str]) -> Tuple[int, Optional[str]]:
+    """The check from its arguments on: its exit code and, when it ended early, the reason."""
     try:
         ctx.args = parse(argv)
-        doc.update(source=ctx.args.source, ref=ctx.args.ref, commit=ctx.args.commit)
+        ctx.doc.update(source=ctx.args.source, ref=ctx.args.ref, commit=ctx.args.commit)
         out = Path(os.path.abspath(ctx.args.out))
         harness.denied_roots(out, "--out")
         if os.path.lexists(str(out)) and (not out.is_dir() or any(out.iterdir())):
             raise Stop(2, "--out must be a new or an empty directory")
         out.mkdir(parents=True, exist_ok=True)
         ctx.out = out
+        SIGNALS.hold()
         ctx.scratch = Path(tempfile.mkdtemp(prefix="scratch-", dir=str(out)))
+        SIGNALS.release()
         check(ctx)
+        return 0, None
     except Stop as exc:
-        code, reason = exc.code, str(exc)
+        return exc.code, str(exc)
     except harness.Refused as exc:
-        code, reason = 3, str(exc)
+        return 3, str(exc)
     except KeyboardInterrupt:
-        code, reason = 130, "interrupted"
+        return 130, "interrupted"
     except SystemExit as exc:                  # a check of the harness or the benchmark: it has printed its message
         if exc.code in (0, None):
             raise
-        code, reason = 2, "a check of the case or the scenario stopped the run; its message is on stderr"
+        return 2, "a check of the case or the scenario stopped the run; its message is on stderr"
     except Exception as exc:                   # noqa: BLE001 - one object with the reason, whatever went wrong
-        code, reason = 1, "%s: %s" % (type(exc).__name__, exc)
+        return 1, "%s: %s" % (type(exc).__name__, exc)
+
+
+def write_host(ctx: SimpleNamespace, doc: Mapping[str, Any]) -> None:
+    """``host.json``, whole or not at all."""
+    part = ctx.out / "host.json.part"
+    try:
+        part.write_bytes(paid.json_bytes(doc, ctx.key, indent=2))
+        os.replace(str(part), str(ctx.out / "host.json"))
     finally:
-        if ctx.scratch is not None:
-            shutil.rmtree(str(ctx.scratch), ignore_errors=True)
-            if ctx.scratch.exists():
-                doc["warnings"].append("the scratch home could not be deleted")
+        if part.exists():
+            part.unlink()
+
+
+def close(ctx: SimpleNamespace, code: int, reason: Optional[str]) -> int:
+    """The closing steps, with signals held: deletes the scratch home, scans ``DIR`` for the key, writes ``host.json`` and prints
+    the answer. A step that fails is a problem in that answer, and the steps after it still run; when ``host.json`` cannot be
+    written, the answer carries its content (``host``)."""
+    doc, problems, written = ctx.doc, ctx.doc["problems"], False
+    for folder, name, shown_in in ((ctx.helper_dir, "the key helper's directory", problems),
+                                   (ctx.scratch, "the scratch home", doc["warnings"])):
+        if folder is not None:
+            shutil.rmtree(str(folder), ignore_errors=True)
+            if os.path.lexists(str(folder)):
+                shown_in.append("%s could not be deleted" % name)
     if ctx.args is not None:
         made = {entry["run"] for entry in doc["sessions"]}
         doc["sessions_not_run"] = [{"run": run, "reason": reason} for run in ctx.args.run if run not in made]
-    if reason is not None and reason not in doc["problems"]:
-        doc["problems"].append(reason)
-    code = code or (1 if doc["problems"] else 0)
-    doc.update(ok=code == 0, reason=reason or (doc["problems"][0] if doc["problems"] else None))
+    if reason is not None and reason not in problems:
+        problems.append(reason)
     if ctx.out is not None:
-        doc = scrub(doc, private_names(ctx.out))
-        scan = paid.redact_tree(ctx.out, key)
-        if scan["unscanned"]:
-            paid.emit("not scanned for the key: %s" % ", ".join(scan["unscanned"]), key, sys.stderr)
-        (ctx.out / "host.json").write_bytes(paid.json_bytes(doc, key, indent=2))
+        try:
+            unscanned = paid.redact_tree(ctx.out, ctx.key)["unscanned"]
+        except Exception as exc:               # noqa: BLE001 - as every closing step
+            unscanned = ["the whole directory (%s)" % type(exc).__name__]
+        if unscanned:
+            problems.append("%d path(s) not scanned for the key: %s" % (len(unscanned), ", ".join(unscanned[:SHOWN])))
+    code = code or (1 if problems else 0)
+    doc.update(ok=code == 0, reason=reason or (problems[0] if problems else None))
+    if ctx.out is not None:
+        try:
+            doc = scrub(doc, private_names(ctx.out))
+            write_host(ctx, doc)
+            written = True
+        except Exception as exc:               # noqa: BLE001 - as every closing step
+            problem = "host.json could not be written (%s)" % type(exc).__name__
+            code = code or 1
+            doc = dict(doc, ok=False, reason=doc["reason"] or problem, problems=doc["problems"] + [problem])
     shown = {name: doc[name] for name in ("ok", "reason", "problems", "warnings", "commit", "claude_version", "sessions_not_run")}
     shown.update(skills_listed=None if doc["skills_listed"] is None else len(doc["skills_listed"]),
                  sessions=[{name: s[name] for name in ("run", "run_id", "status", "cost_usd")} for s in doc["sessions"]],
                  out=None if ctx.out is None else str(ctx.out))
-    paid.write_out(paid.json_bytes(shown, key), key)
+    if ctx.out is not None and not written:
+        shown["host"] = doc
+    paid.write_out(paid.json_bytes(shown, ctx.key), ctx.key)
     return code
+
+
+def main(argv: Sequence[str]) -> int:
+    SIGNALS.install()
+    doc: Dict[str, Any] = {"ok": False, "reason": None, "problems": [], "warnings": [], "date": harness.now_utc(),
+                           "os": "%s %s %s" % (platform.system(), platform.release(), platform.machine()),
+                           "claude_version": None, "source": None, "ref": None, "commit": None, "installed": None,
+                           "skills_listed": None, "skills_missing": None, "agents_listed": None, "sessions": [],
+                           "sessions_not_run": []}
+    ctx = SimpleNamespace(args=None, out=None, scratch=None, helper_dir=None, exe=None, help="",
+                          key=os.environ.get(KEY_VAR, ""), doc=doc)
+    try:
+        code, reason = attempt(ctx, argv)
+        SIGNALS.hold()
+    except KeyboardInterrupt:                  # between the end of the check and the line above
+        code, reason = 130, "interrupted"
+    return close(ctx, code, reason)
 
 
 if __name__ == "__main__":
