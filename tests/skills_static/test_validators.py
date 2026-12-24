@@ -16,7 +16,8 @@ SECTIONS = ["Mission", "Boundaries", "Inputs", "Tools", "Safety rules", "Procedu
             "When things go wrong", "Red flags", "References", "Example"]
 FRONTMATTER = ("---\nname: qa-demo\ndescription: Demonstrates the layout. Use when a test needs a valid skill.\n"
                "license: Apache-2.0\ncompatibility: Requires python3 3.9+.\nmetadata:\n  suite: qa-engineering-suite\n"
-               "  suite-version: \"0.1.0\"\n  role: verifier\n  consumes: \"codebase-map, test-plan\"\n  produces: \"execution\"\n---\n")
+               "  suite-version: \"0.1.0\"\n  maturity: \"experimental\"\n"
+               "  role: verifier\n  consumes: \"codebase-map, test-plan\"\n  produces: \"execution\"\n---\n")
 
 
 def tool(name, *args, cwd=None):
@@ -162,6 +163,25 @@ def test_validator_rejects(tmp_skill, tmp_repo, defect):
     kind = dict(PLAIN_SCALAR, flow_list="flow_style").get(defect, defect)
     assert code == 1 and (": %s:" % kind) in out, out
     assert "1 problem(s)" in out, out  # exactly the one defect, nothing collateral
+
+
+def test_maturity_is_required_and_known(tmp_skill, tmp_repo):
+    md = tmp_skill / "SKILL.md"
+    good, line = md.read_text(), '  maturity: "experimental"\n'
+    assert line in good
+    for value in ("experimental", "held-back", "stable"):
+        md.write_text(good.replace(line, '  maturity: "%s"\n' % value))
+        code, out = tool("validate_skills.py", tmp_repo)
+        assert code == 0, (value, out)
+    for text, kind in (("", "missing_field"), ('  maturity: ""\n', "unknown_maturity"), ("  maturity: Experimental\n", "unknown_maturity"),
+                       ('  maturity: "held back"\n', "unknown_maturity"), ("  maturity: beta\n", "unknown_maturity")):
+        md.write_text(good.replace(line, text))
+        code, out = tool("validate_skills.py", tmp_repo)
+        assert code == 1 and "skills/qa-demo/SKILL.md: %s: metadata.maturity " % kind in out and "1 problem(s)" in out, (text, out)
+    from qa import catalog
+    shipped = [catalog.parse_frontmatter(path.read_text(encoding="utf-8"))["metadata"].get("maturity")
+               for path in sorted((REPO / "skills").glob("*/SKILL.md"))]
+    assert shipped == ["experimental"] * 16      # the release candidate's label (6c, D-e)
 
 
 def test_a_double_quoted_value_with_both_escapes_passes_and_reads_as_its_text(tmp_skill, tmp_repo):

@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+. Reads .qa/, writes reports under .qa/repor
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: evaluator
   consumes: "execution, result, finding, test-plan, evidence-bundle"
   produces: "gate-evaluation, report"

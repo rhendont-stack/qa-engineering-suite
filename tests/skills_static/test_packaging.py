@@ -38,11 +38,11 @@ def root(tmp_path):
     return tmp_path
 
 
-def write_skill(root, name, version="0.1.0"):
+def write_skill(root, name, version="0.1.0", maturity="experimental"):
     skill = root / "skills" / name
     skill.mkdir(parents=True, exist_ok=True)
     (skill / "SKILL.md").write_text("---\nname: %s\ndescription: Use when a test needs it.\nmetadata:\n  suite: qa-engineering-suite\n"
-                                    "  suite-version: \"%s\"\n---\n\n# %s\n" % (name, version, name))
+                                    "  suite-version: \"%s\"\n  maturity: \"%s\"\n---\n\n# %s\n" % (name, version, maturity, name))
 
 
 def edit(root, relative, change):
@@ -119,6 +119,24 @@ def test_packaging_names_a_skill_the_catalog_does_not_list(root):
     assert code == 1 and any(kind == "unknown_skill" and "qa-unlisted" in line for line in out.splitlines()
                              for kind in [line.split(": ")[1]]), out
     assert "missing_path" not in kinds(out)
+
+
+def test_held_back_skill_is_not_in_a_marketplace_entry(root):
+    """A skill marked ``held-back`` ships through no entry: not a bundle that lists it, and not the full suite, which loads
+    every folder of ``skills/``. Out of its bundle it is no gap and no difference from the bundle's list."""
+    write_skill(root, "qa-mobile", maturity="held-back")
+    code, out = check(root)
+    assert code == 1 and "2 problem(s)" in out, out
+    for name in ("qa-specialists", "qa-engineering-suite"):
+        assert any(line.startswith("%s[%s]: held_back_skill: qa-mobile " % (MARKETPLACE, name)) for line in out.splitlines()), out
+    edit(root, MARKETPLACE, lambda d: entry(d, "qa-specialists")["skills"].remove("./skills/qa-mobile"))
+    code, out = check(root)
+    assert code == 1 and "1 problem(s)" in out and "[qa-engineering-suite]: held_back_skill: qa-mobile " in out, out
+    shutil.rmtree(root / "skills" / "qa-mobile")      # out of the tree the full suite loads
+    catalog = json.loads((root / "catalog.json").read_text())
+    catalog["skills"].remove("qa-mobile")
+    (root / "catalog.json").write_text(json.dumps(catalog))
+    assert "held_back_skill" not in kinds(check(root)[1])
 
 
 def test_packaging_names_a_listed_path_with_no_skill_file(root):

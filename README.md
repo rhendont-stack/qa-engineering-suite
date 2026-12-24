@@ -38,7 +38,7 @@ Milestone 5b adds these commands:
 
 ## Install
 
-Nothing in this section is verified yet. Every channel below is **expected** to work and will be verified in milestone 6c, so that a verified row describes the release candidate's own commit: installed through the channel, the skills listed by the host, trigger evaluations, and one M0 and one M3 scenario, recorded with the host version, the model and the date. So far each marketplace entry has been installed only from a local export of this repository into a scratch Claude Code configuration (see the [milestone 5a report](docs/reports/milestone-5a.md)). The version is a pre-release, `0.1.0-dev.1`. Every skill needs `python3` 3.9 or later on `PATH`.
+Nothing in this section is verified yet. Every channel below is **expected** to work and will be verified in milestone 6c, so that a verified row describes the release candidate's own commit: installed through the channel, the skills listed by the host, trigger evaluations, and one M0 and one M3 scenario, recorded with the host version, the model and the date. So far each marketplace entry has been installed only from a local export of this repository into a scratch Claude Code configuration (see the [milestone 5a report](docs/reports/milestone-5a.md)). The version is a pre-release, `0.1.0-rc.1`. Every skill needs `python3` 3.9 or later on `PATH`.
 
 | Channel | In Claude Code | What gets installed | State |
 |---|---|---|---|

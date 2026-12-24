@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+. Gitleaks, OSV-Scanner, Semgrep and ZAP run
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: auditor
   consumes: "codebase-map, test-plan"
   produces: "execution, result, finding"

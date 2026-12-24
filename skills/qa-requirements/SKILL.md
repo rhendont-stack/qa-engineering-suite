@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+. Reads the repository; writes only under .q
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: auditor
   consumes: "codebase-map"
   produces: "requirement, criterion, assumption, finding, trace-matrix"

@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+, and git to record the commit each run saw.
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: verifier
   consumes: "codebase-map, test-plan"
   produces: "execution, result"

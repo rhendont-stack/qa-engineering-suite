@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+. Spectral, Schemathesis and Hurl run only t
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: verifier
   consumes: "codebase-map, test-plan"
   produces: "execution, result, finding, endpoint inventory"

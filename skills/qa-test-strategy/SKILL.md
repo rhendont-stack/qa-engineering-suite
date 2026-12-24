@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+. Reads the repository and the qa records; w
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: auditor
   consumes: "requirement, criterion, assumption, finding, codebase-map"
   produces: "risk, test-case, finding, trace-matrix, gate-policy-proposal"

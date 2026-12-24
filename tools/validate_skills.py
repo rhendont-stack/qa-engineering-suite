@@ -3,10 +3,11 @@
 Usage: python3 -I tools/validate_skills.py [root]      (root defaults to the current directory)
 
 Per skill: the frontmatter uses block style and only the fields of the Agent Skills specification, ``name`` equals the
-directory name, ``description`` is one line of at most 300 characters, every ``metadata`` value is a string, ``SKILL.md``
-has at most 500 lines and the twelve body sections in order, every relative link resolves to a file inside the skill, and
-no file is empty. No text under ``skills/`` or ``agents/`` cites a ``§`` section number; of the vendored kernel only its
-policies are held to that, because their reasons are shown to people.
+directory name, ``description`` is one line of at most 300 characters, every ``metadata`` value is a string,
+``metadata.maturity`` is ``experimental``, ``held-back`` or ``stable``, ``SKILL.md`` has at most 500 lines and the twelve body
+sections in order, every relative link resolves to a file inside the skill, and no file is empty. No text
+under ``skills/`` or ``agents/`` cites a ``§`` section number; of the vendored kernel only its policies are held to that, because
+their reasons are shown to people.
 
 In a skill's Markdown and in the agents (not in ``evals/``): no raw git command is named (``GIT_COMMANDS``; the skills read git
 through ``git_read.py``), on one line or wrapped over two, and no variable of one host is used. In a skill's Markdown, every
@@ -40,7 +41,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared" / "kernel"
 from qa import catalog  # noqa: E402
 
 ALLOWED_FIELDS = ("name", "description", "license", "compatibility", "metadata", "allowed-tools")
-REQUIRED_METADATA = ("suite", "suite-version", "role", "consumes", "produces")
+REQUIRED_METADATA = ("suite", "suite-version", "maturity", "role", "consumes", "produces")
+MATURITY = ("experimental", "held-back", "stable")
 SECTIONS = ("Mission", "Boundaries", "Inputs", "Tools", "Safety rules", "Procedure", "Outputs", "Acceptance criteria",
             "When things go wrong", "Red flags", "References", "Example")
 MAX_DESCRIPTION = 300
@@ -152,6 +154,8 @@ def check_frontmatter(rel: str, directory: str, front: List[str]) -> List[Proble
                 found.append((rel, "missing_field", "metadata.%s is required" % key))
         if metadata.get("suite", catalog.SUITE) != catalog.SUITE:
             found.append((rel, "wrong_suite", "metadata.suite must be %r" % catalog.SUITE))
+        if metadata.get("maturity", MATURITY[0]) not in MATURITY:
+            found.append((rel, "unknown_maturity", "metadata.maturity must be one of: %s" % ", ".join(MATURITY)))
     return found
 
 

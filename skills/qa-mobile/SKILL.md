@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+. Reads configuration files only; the static
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: verifier
   consumes: "codebase-map"
   produces: "execution, finding"

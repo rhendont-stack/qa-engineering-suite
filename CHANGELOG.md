@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0-rc.1]
 
 ### Added
 
@@ -45,7 +45,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Three skills: `qa-frontend` (a static UI scan, Playwright checks at three viewports, axe-core and Lighthouse legs, and a WCAG 2.2 A and AA table that marks every criterion no tool decided), `qa-release` (a workflow scan, a release-readiness check, actionlint and zizmor legs, and the CI re-execution job through `qa ci`) and `qa-mobile` (a static check of Android and iOS configuration; dynamic checks are listed with a remediation and never run). Each skill's text has the agent refuse external targets and the installs or release actions its domain invites, record a run it cannot start as `blocked`, and cite a recorded run for every tool result it reports.
 - Fixtures F1 (a small static web front end with a stdlib server and a stdlib JUnit runner), F10 (Android and iOS configuration without an app build) and F11 (an inert pipeline with seeded workflow weaknesses and a Dockerfile), with answer keys.
 - The [milestone 4b report](docs/reports/milestone-4b.md). It records the exit as measured: deterministic legs per fixture, the CI leg, whose one GitHub Actions run first did not start its job and, re-run once after the merge, matched the local run, one evaluated whole-suite run per fixture, the kernel legs and the mutation leg, with their open items.
-- A Claude Code plugin marketplace, `.claude-plugin/marketplace.json`, version `0.1.0-dev.1`: the full `qa-engineering-suite` plugin (16 skills and 3 subagents) and the `qa-core` and `qa-specialists` bundles, which share no skills (both also load the three subagents). There is no root `plugin.json`; the entries are the manifests. `tools/check_packaging.py` checks the entries, the bundles and the shared version, and `tools/verify_install.py` installs every entry with the real CLI in a scratch configuration and compares what loaded with what the marketplace says.
+- A Claude Code plugin marketplace, `.claude-plugin/marketplace.json`, version `0.1.0-rc.1`: the full `qa-engineering-suite` plugin (16 skills and 3 subagents) and the `qa-core` and `qa-specialists` bundles, which share no skills (both also load the three subagents). There is no root `plugin.json`; the entries are the manifests. `tools/check_packaging.py` checks the entries, the bundles and the shared version, and `tools/verify_install.py` installs every entry with the real CLI in a scratch configuration and compares what loaded with what the marketplace says.
 - `qa-command-guard`, an opt-in plugin in the same marketplace: one `PreToolUse` hook that checks each Bash command with the kernel's command guard while a QA workspace is active. A deny stays a deny, a command that needs a grant asks, and input it cannot read, a command over 4096 bytes or a check past its 5 second deadline asks too.
 - Every skill calls its launcher as `python3 <skill-dir>/scripts/qa.py`, from the skill's own base directory, in the commands it runs and in the commands it gives the user, so the skills work from a plugin install as well as from a project copy.
 - `claude plugin eval` cases for every skill: 10 trigger, 10 near-miss and 1 boundary prompt each, in English and Spanish, generated from `skills/<name>/evals/plugin/prompts.json` by `tools/build_evals.py` (`--check` in CI). `tools/run_plugin_eval.py` runs them on an exported copy of the suite under the cost ledger's budget, with `--no-publish`, and refuses any case that grants a tool that could reach the evaluation key.
@@ -76,6 +76,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `qa-performance` builds a stress workload (a ramping load) as well as its load test. No paid run has measured it.
 - `tools/run_plugin_eval.py --held-out` runs a held-out prompt table (`skills/<name>/evals/heldout-*.json`), and `tools/freeze_manifest.py` freezes those tables.
 - A status-only alert report: a host scan can take its status from its SARIF report without opening findings by itself.
+- A maturity label on every skill, `metadata.maturity`: `experimental`, `held-back` or `stable`. All sixteen skills are `experimental` in this release candidate. `tools/validate_skills.py` requires the label, and `tools/check_packaging.py` reports a marketplace entry that would ship a skill marked `held-back`.
 
 ### Changed
 

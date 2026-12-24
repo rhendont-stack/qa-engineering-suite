@@ -6,6 +6,7 @@ compatibility: "Requires python3 3.9+ and git. Reads workflow, CI, Dockerfile an
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: auditor
   consumes: "execution, result, finding"
   produces: "finding, execution, gate-evaluation, gate-policy-proposal, ci-patch"

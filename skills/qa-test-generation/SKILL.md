@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+ and git. Writes test files only inside a wr
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: builder
   consumes: "test-case, criterion, requirement, codebase-map"
   produces: "test-file, patch, trace-matrix, execution, result, finding"

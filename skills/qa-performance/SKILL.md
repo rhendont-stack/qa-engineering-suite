@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+. k6 runs only through the kernel's containe
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: verifier
   consumes: "codebase-map, test-plan"
   produces: "execution, result, assumption"

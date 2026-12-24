@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+ with its sqlite3. squawk and PostgreSQL run
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: auditor
   consumes: "codebase-map, test-plan"
   produces: "execution, result, finding, schema model"

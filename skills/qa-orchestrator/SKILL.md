@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+ and git. Writes only under .qa/ (workspace,
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: coordinator
   consumes: "execution, result, finding, gate-evaluation, report"
   produces: "test-plan"

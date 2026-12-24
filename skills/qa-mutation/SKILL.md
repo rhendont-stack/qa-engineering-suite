@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+ and git. Runs the project's tests and the m
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: verifier
   consumes: "execution, result"
   produces: "execution, result, mutation report, coverage measurement, finding"

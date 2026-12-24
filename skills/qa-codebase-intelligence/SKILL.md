@@ -6,6 +6,7 @@ compatibility: Requires python3 3.9+; hotspots need git history. Reads the repos
 metadata:
   suite: qa-engineering-suite
   suite-version: "0.1.0"
+  maturity: "experimental"
   role: auditor
   consumes: "none"
   produces: "codebase-map"
