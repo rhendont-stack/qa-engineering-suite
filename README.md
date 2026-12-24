@@ -59,7 +59,7 @@ Open your project in Claude Code and ask in plain words:
 
 **What it asks first.** A plain request to run the tests, like the first one, already counts as permission to run them. A full audit or a review of a change needs two things in your own words before it runs your project's code: that you trust the project, and that its code may run on this machine. If your request says both, like the third one, it asks nothing. Otherwise it asks once. Writing test files, installing packages and using the network each need their own permission. Claude Code's own permission prompts come on top of this.
 
-**Trust lasts.** When you let it run your code, it marks the project as trusted for later requests too. Say "only in a container" or "I do not trust this code" if you do not want that. [How to take trust back](docs/install.md#trust-and-permissions-are-two-things). The other permissions end at midnight.
+**Trust lasts.** When you let it run your code, it marks the project as trusted for later requests too. Say "I do not trust this code" if you do not want that. "Only in a container" should do the same when you ask for one task. In a full audit or a review of a change it only limits that run, and the project may still be marked as trusted, so check the setting afterwards. [How to check it and take trust back](docs/install.md#trust-and-permissions-are-two-things). The other permissions end at midnight.
 
 **Where the evidence goes.** Into a folder named `.qa/` in the root of your project: the output of each command, the findings and, after an audit or a review, a report in `.qa/reports/`. A plain test run writes no report. Everything in it except its settings file is kept out of git; read [what the settings file means for others](docs/install.md#the-settings-file-and-other-people) before you commit it. An answer cites records by name, for example `EXE-` for a run and `FND-` for a finding. [How to open one](docs/install.md#open-a-record).
 
@@ -92,7 +92,7 @@ The loading figures were measured on 2026-12-21, before the other columns. The d
 
 ## Where it works
 
-**Verified** means installed that way on a real machine, with all 16 skills listed by the host, the 21 prompts that test when `qa-database` loads, one session with a single skill and one full audit all run there, and the host version, the model and the date on record. Our earlier definition asked for such prompts without naming a skill. To limit the cost, the check runs them for this one skill only. **Expected** means that it follows the documented format and nobody has run it there.
+**Verified** means installed that way on a real machine, with all 16 skills listed by the host, the 21 prompts that test when `qa-database` loads, one session with a single skill and one full audit all run on that machine, and the host version, the model and the date on record. The 21 prompts run on a copy of the same commit, not on the installed plugin. Our earlier definition asked for such prompts without naming a skill. To limit the cost, the check runs them for this one skill only. **Expected** means that it follows the documented format and nobody has run it there.
 
 | Host | How it is installed | Verified | Expected |
 |---|---|---|---|
@@ -107,14 +107,15 @@ The suite's own tests run on macOS and Linux, with Python 3.9 and 3.15. Windows 
 
 ## Known limits
 
-The ones to know before you start. The [full list](docs/known-limits.md) has the detail and the rest.
+The ones to know before you start. The [longer list](docs/known-limits.md) has the detail and the rest.
 
 - **Answers overstate.** Typical errors are totals written from memory and statements about checks that go too far. Check what matters against the records.
 - **The benchmark is small and synthetic.** Nothing here says how the suite does on a large real system.
 - **A verdict is not a decision to ship.** A full audit can end in `READY_WITH_CONDITIONS` ("ready, with open points") while critical or high findings are open.
+- **A release check cannot end in `READY` today.** It asks for a rollback rehearsal on record, and no command can record one yet. Without an exception that you accept, its best verdict is `INSUFFICIENT_EVIDENCE` ([detail](docs/known-limits.md#records-findings-and-verdicts)).
 - **On your machine your code runs unprotected.** Only a container run isolates it, as far as the container engine does.
-- **The optional command guard is not a security boundary.** It cannot see what a script does inside.
-- **Trust lasts, and it travels with a copied folder.** A project folder copied whole, `.qa/` included, is trusted on the other machine too. A git clone is not.
+- **The optional command guard is not a security boundary.** It cannot see what a script does inside. If it cannot start or runs out of time, the command goes on without its check.
+- **Trust lasts, and it travels with a copied folder.** A project folder copied whole, `.qa/` included, is trusted on the other machine too, so its code can run there without a question. **If someone sends you a project folder, delete its `.qa/` before you use the suite.** A git clone is not trusted.
 - **Secrets can stay in the evidence.** Known forms are masked, but not all, and output in UTF-16 or UTF-32 is only partly covered. Look at `.qa/` before you share it.
 - **An exported evidence bundle can name your machine.** That is one archive of all records, made when you ask for it. It can hold the container engine's address and absolute paths with your user name.
 - **Scanners, load tests and browser checks need a container engine.** Without one they are reported as blocked.
@@ -124,7 +125,7 @@ The ones to know before you start. The [full list](docs/known-limits.md) has the
 ## More
 
 - [Install guide](docs/install.md)
-- [Known limits, in full](docs/known-limits.md)
+- [Known limits](docs/known-limits.md), with the detail
 - [Verification record](docs/verification.md): what was built and tested, by milestone and by platform
 - [Reports](docs/reports/), among them the [last measurement](docs/reports/phase-5.md) and the [first one](docs/reports/phase-4.md)
 - [Benchmark](benchmark/README.md): how to run it yourself

@@ -121,7 +121,7 @@ For the second:
 
 ## The command guard
 
-`qa-command-guard` is a separate plugin with no skills. It checks each Bash command that Claude Code is about to run, but only in a project where the suite has created its `.qa/` folder (its README calls that a QA workspace). It never checks other tools, such as file edits. It blocks or asks; it never allows by itself. It is one layer of protection and not a sandbox. Its [README](../plugins/qa-command-guard/README.md) gives the rules and limits.
+`qa-command-guard` is a separate plugin with no skills. It checks each Bash command that Claude Code is about to run, but only in a project where the suite has created its `.qa/` folder (its README calls that a QA workspace). It never checks other tools, such as file edits. It blocks or asks; it never allows by itself. It is one layer of protection and not a sandbox. If the check cannot start or runs out of time, the command goes on with Claude Code's normal permissions and only a notice in the transcript. That is what Claude Code's documentation says; we have not tried it. The suite's `doctor` command reports one cause, a `python3` that is not found. Its [README](../plugins/qa-command-guard/README.md) gives the rules and limits.
 
 **Install.**
 
@@ -286,7 +286,7 @@ python3 ../qa-engineering-suite/shared/launcher/qa.py state show findings
 python3 ../qa-engineering-suite/shared/launcher/qa.py ledger verify
 ```
 
-The first line lists every run with its command, its status and the reason for it. The second lists every finding. To check an answer, compare its status words with these. The third finds records and output files that were damaged or edited; when it finds none it says `"problems":[]`. It cannot find records that were deleted from the end, a deleted record file, or a careful rewrite by someone who can write to `.qa/`, and the agent can. So a clean result means that the records fit together, not that they are complete or true.
+The first line lists every run with its command, its status and the reason for it. The second lists every finding. To check an answer, compare its status words with these. The third finds records and output files that were damaged or edited; when it finds none it says `"problems":[]`. It can miss records that were deleted from the end and a deleted record file, and it cannot find a careful rewrite by someone who can write to `.qa/`, and the agent can ([when it misses them](known-limits.md#safety-and-privacy)). So a clean result means that the records fit together, not that they are complete or true.
 
 A plain test run writes no report. A full audit or a review of a change writes one into `.qa/reports/`, and you can ask for one at any time.
 

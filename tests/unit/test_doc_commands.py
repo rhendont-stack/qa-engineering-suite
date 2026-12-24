@@ -218,6 +218,19 @@ def test_the_install_guide_says_what_a_ledger_check_finds(suite, tmp_path):
     assert [verified(change) for change in (nothing, edited_record, edited_output, last_record_deleted)] == [True, False, False, True]
 
 
+def test_the_pages_say_that_no_command_records_a_rollback_rehearsal():
+    """The `release` profile blocks on one rule that the gate has nothing to judge with. As long as that is so, every page that
+    names the rehearsal says that no command can record it. An evaluator for the rule makes the first check fail: change the pages."""
+    from qa import gate
+
+    policy = json.loads((REPO / "shared" / "policies" / "gate.release.json").read_text(encoding="utf-8"))
+    assert [c["type"] for c in policy["criteria"] if c["blocking"] and c["type"] not in gate._EVALUATORS] == ["rollback_validated"]
+    items = {name: [" ".join(item.split()) for item in re.split(r"\n\s*\n|\n(?=- )", doc_pages.prose(page(name))) if "rollback" in item]
+             for name in LINKED_PAGES}
+    assert [name for name in ("README.md", "docs/known-limits.md", "CHANGELOG.md") if not items[name]] == []
+    assert [(name, item[:80]) for name in LINKED_PAGES for item in items[name] if "no command can record" not in item] == []
+
+
 # ------------------------------------------------------------------------------------------- plugin commands
 
 def plugin_problem(line):

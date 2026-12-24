@@ -24,7 +24,7 @@ The published numbers of the suite were measured on 2026-12-23, except how often
 | Label and version | `metadata.maturity` in all sixteen `SKILL.md`; the marketplace, the guard and the kernel say `0.1.0-rc.1` | The release candidate |
 | Lists of file hashes | `shared/policies/static-scripts.json`, the guard's `launcher.sha256`, the manifest of each kernel copy | They follow the files above |
 
-The rest is tests, developer tools, the CI workflow and documents. No skill's `description`, the text that decides when a skill loads, changed. The files that define the benchmark, listed in `benchmark/freeze.json`, did not change either.
+The rest is tests, developer tools and documents. No skill's `description`, the text that decides when a skill loads, changed. The files that define the benchmark, listed in `benchmark/freeze.json`, did not change either.
 
 These changes were not measured again, so their effect on the published numbers is unknown.
 
