@@ -290,6 +290,17 @@ def test_a_property_list_integer_past_the_bound_is_unreadable(tmp_path, value):
     assert json.loads(done.stdout)["unreadable"] == [{"path": "ios/App/Info.plist", "reason": "an integer of more than 4300 digits"}]
 
 
+@pytest.mark.parametrize("uri", ["urn:x", "http://schemas.android.com/apk/res/android"], ids=["any", "android"])
+def test_a_property_list_integer_is_bounded_inside_a_default_namespace(tmp_path, uri):
+    """Input class: an integer element in the scope of a default XML namespace declaration, which ``plistlib`` does not resolve."""
+    path = tmp_path / "ios" / "App" / "Info.plist"
+    path.parent.mkdir(parents=True)
+    path.write_text(APPLE_PLIST % ('<integer xmlns="%s">%s</integer>' % (uri, PAST)))
+    done = run_script("skills/qa-mobile/scripts/mobile_static.py", tmp_path, "--root", ".", "--out", ".qa/work/mobile/m.sarif")
+    assert done.returncode == 0 and done.stderr == b"", done.stderr
+    assert json.loads(done.stdout)["unreadable"] == [{"path": "ios/App/Info.plist", "reason": "an integer of more than 4300 digits"}]
+
+
 def test_a_property_list_integer_at_the_bound_is_read(tmp_path):
     path = tmp_path / "ios" / "App" / "Info.plist"
     path.parent.mkdir(parents=True)
@@ -303,3 +314,39 @@ def test_a_hunk_header_past_the_bound_is_refused(tmp_path):
     done = run_script("skills/qa-regression-guard/scripts/test_weakening_scan.py", tmp_path, "--diff", "d.diff")
     assert done.returncode == 2 and done.stderr == b"", done.stderr
     assert json.loads(done.stdout)["error"]["code"] == "unreadable_diff"
+
+
+def test_a_criterion_ordinal_at_the_bound_leaves_no_room_for_the_next(trusted):
+    st = state.load(trusted)
+    st["criteria"] = {"AC-001." + "9" * BOUND: {}}
+    refused_as_corrupt("AC", lambda: records._Shadow(st).allocate(trusted, "criterion", {"requirement": "REQ-001"}))
+    st["criteria"] = {"AC-001." + "9" * (BOUND - 1): {}}
+    assert records._Shadow(st).allocate(trusted, "criterion", {"requirement": "REQ-001"}) == "AC-001.1" + "0" * (BOUND - 1)
+
+
+@pytest.mark.parametrize("seq,readable,appends", [("8" * (BOUND - 1), True, True), ("9" * (BOUND - 1), True, False),
+                                                  ("9" * BOUND, False, False)], ids=["room", "last", "past"])
+def test_a_sequence_number_needs_room_for_the_next(trusted, actor, seq, readable, appends):
+    """Every append adds one to the last line's ``seq``: a line without that room is refused, and none is ever written that the
+    ledger would not read back."""
+    event = write_event_at(trusted, actor, datetime.now(timezone.utc), "report.rendered",
+                           {"id": "RPT-001", "state_hash": "sha256:" + "0" * 64, "gate": None, "files": {}})
+    path = trusted.path("ledger", actor.session + ".jsonl")
+    lines = path.read_bytes().splitlines()
+    event = dict(event, seq=int(seq))
+    event["hash"] = canonical.hash_obj({k: v for k, v in event.items() if k != "hash"})
+    path.write_bytes(b"".join(line + b"\n" for line in lines[:-1] + [canonical.dumps(event)]))
+
+    def invalid_from(number):
+        return [p for p in ledger.verify_chains(trusted)
+                if p.kind == "invalid" and p.where.startswith(path.name) and int(p.where.rsplit(":", 1)[1]) >= number]
+
+    assert bool(invalid_from(len(lines))) is not readable
+    before = path.read_bytes()
+    if appends:
+        config.set_value(trusted, actor, "project.trust", "trusted", "test approval")
+        assert path.read_bytes() != before and not invalid_from(len(lines))
+        return
+    with pytest.raises(QaError) as refused:
+        config.set_value(trusted, actor, "project.trust", "trusted", "test approval")
+    assert refused.value.code == "ledger_corrupt" and path.read_bytes() == before

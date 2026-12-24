@@ -103,4 +103,4 @@ def split_ac_id(value: str) -> Optional[Tuple[str, int]]:
     if match is None:
         return None
     ledger_number(match.group(1), "AC")
-    return "REQ-" + match.group(1), ledger_number(match.group(2), "AC")
+    return "REQ-" + match.group(1), ledger_number(match.group(2), "AC", MAX_INT_DIGITS - 1)  # room for the next

@@ -352,24 +352,26 @@ def plist_key_lines(root: Node) -> Dict[Tuple[Any, ...], int]:
     return found
 
 
-def long_integer(root: Node) -> bool:
-    """Whether an ``integer`` element holds more than ``MAX_INT_DIGITS`` digits, which ``plistlib`` would convert itself. The
-    text of any element inside it can be part of the number, so it is counted too; walked without recursion."""
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node.tag != "integer":
-            stack.extend(node.children)
-            continue
-        parts: List[str] = []
-        inside = [node]
-        while inside:
-            here = inside.pop()
-            parts += here.text
-            inside.extend(here.children)
-        if len("".join(parts).strip().lstrip("+-")) > MAX_INT_DIGITS:
-            return True
-    return False
+def long_integer(data: bytes) -> bool:
+    """Whether an ``integer`` element of an XML property list holds more than ``MAX_INT_DIGITS`` digits, which ``plistlib``
+    would convert itself. Read as ``plistlib`` reads it: element names as written, no namespace resolved, and the text since
+    the last element started. ``data`` has passed ``parse_xml``, which refuses entity declarations."""
+    parser = expat.ParserCreate()
+    text: List[str] = []
+    found: List[str] = []
+
+    def start(_name_: str, _attrs: Dict[str, str]) -> None:
+        text.clear()
+
+    def end(name: str) -> None:
+        if name == "integer" and not found and len("".join(text).strip().lstrip("+-")) > MAX_INT_DIGITS:
+            found.append(name)
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = text.append
+    parser.Parse(data, True)
+    return bool(found)
 
 
 def read_plist(data: bytes) -> Tuple[Dict[str, Any], Dict[Tuple[Any, ...], int], bool]:
@@ -377,10 +379,9 @@ def read_plist(data: bytes) -> Tuple[Dict[str, Any], Dict[Tuple[Any, ...], int],
     binary = data.startswith(b"bplist00")
     lines: Dict[Tuple[Any, ...], int] = {}
     if not binary:
-        tree = parse_xml(data, plist=True)
-        if long_integer(tree):
+        lines = plist_key_lines(parse_xml(data, plist=True))
+        if long_integer(data):
             raise Unreadable("an integer of more than %d digits" % MAX_INT_DIGITS)
-        lines = plist_key_lines(tree)
     try:
         values = plistlib.loads(data)
     except Exception as exc:  # plistlib raises several types for a malformed list

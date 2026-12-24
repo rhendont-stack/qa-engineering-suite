@@ -52,6 +52,9 @@ def _session_file(ws: Workspace, session: str) -> Path:
     return _ledger_dir(ws) / (validate_session_id(session) + ".jsonl")
 
 
+_SEQ_LIMIT = 10 ** (MAX_INT_DIGITS - 1)  # the next append adds one to the last seq, which must still be written and read
+
+
 def _parse_envelope(raw: bytes) -> Optional[dict]:
     """The module's one "valid envelope" predicate: a JSON object that fits envelope.schema.json."""
     try:
@@ -59,7 +62,7 @@ def _parse_envelope(raw: bytes) -> Optional[dict]:
         schema.validate(obj, _ENVELOPE)
     except QaError:
         return None
-    return obj
+    return obj if obj["seq"] < _SEQ_LIMIT else None
 
 
 def _read_lines(path: Path) -> List[Tuple[int, Optional[dict]]]:
@@ -162,6 +165,8 @@ def append(ws: Workspace, actor: Actor, type: str, data: dict) -> dict:
             if head is None:
                 raise QaError("ledger_corrupt", "last ledger line is not a valid envelope", file=path.name)
             seq, prev = head["seq"] + 1, head["hash"]
+            if seq >= _SEQ_LIMIT:  # never write a line this module would not read back
+                raise QaError("ledger_corrupt", "the last ledger line leaves no sequence number for another", file=path.name)
         envelope = {
             "v": 1,
             "seq": seq,
