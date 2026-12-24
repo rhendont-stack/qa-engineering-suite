@@ -56,3 +56,10 @@ From the marketplace:
 
 Python 3.9 or newer, standard library only. The kernel is vendored in `scripts/_kernel/` and kept current by
 `tools/vendor_kernel.py`; the hook never imports from anywhere else.
+
+**If `python3` is not found, the guard does not run and lets the command through unchecked.** The hook cannot start, and
+Claude Code then continues with its normal permission flow. This is what Claude Code's hook documentation says; we have
+not tried it.
+
+On 2026-12-24 the guard was installed from GitHub with Claude Code 2.1.321 on macOS, from the terminal, and the CLI listed
+its one hook. No session ran with it installed that way.

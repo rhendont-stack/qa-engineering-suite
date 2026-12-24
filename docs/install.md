@@ -323,7 +323,7 @@ Removing the skills removes nothing from your projects. The suite may have left:
 - **Worktrees** (second checkouts of a commit) in `.qa/work/`. They go with the folder, but git keeps a note of each one until you prune it.
 - **The settings file in git**, if you committed it. After you delete `.qa/`, git shows it as deleted; commit that.
 
-Without a clone, the program is where [the section above](#records-trust-and-permissions) says:
+Run it before you remove the plugin or the copied folders, or use a clone. Without a clone, the program is where [the section above](#records-trust-and-permissions) says:
 
 ```bash
 python3 ../qa-engineering-suite/shared/launcher/qa.py changes list
