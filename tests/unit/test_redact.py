@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -628,3 +629,143 @@ def test_a_real_report_is_stored_as_the_shared_rule_stores_it(redactor, path):
     data = path.read_bytes()
     shared = redactor.json_document(data) if path.suffix in (".json", ".sarif") else None
     assert execution.redacted_report(redactor, path.parent.name, data) == (shared or redactor.bytes_(data))
+
+
+# --------------------------------------------------------------------------- milestone 6c (Task 4): output that mixes encodings
+
+STAND_IN = "stand" + "-in-7Qk2"   # built at runtime
+HAIR_SPACE = "\u200a"   # in UTF-16 its two bytes are a line break and a space, so both readings of the bytes end a value there
+KEPT = "[REDACTED:github" + "_token:0123abcd]"   # a marker the input already holds; 32 bytes
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_one_view_never_hides_a_value_from_the_other(redactor, codec):
+    """Rule: each reading of the bytes looks at the original, and what either finds is masked (redact.py, ``Redactor.bytes_``).
+    Input class: a wide opening followed by single-byte text, with a value in each reading."""
+    opening, between = "first line, password=".encode(codec), b"later text password:"
+    gap = HAIR_SPACE.encode(codec)
+    out, n = redactor.bytes_(opening + between + gap + STAND_IN.encode("ascii") + b"\nend\n")
+    wide = redactor.mask("password_assignment", between.decode(codec)).encode(codec)
+    narrow = redactor.mask("password_assignment", STAND_IN).encode("ascii")
+    assert STAND_IN.encode("ascii") not in out
+    assert (out, n) == (opening + wide + gap + narrow + b"\nend\n", 2)
+
+
+@pytest.mark.parametrize("codec", WIDE)
+def test_text_replaced_after_a_mask_is_counted(redactor, codec):
+    """Rule: the count is all that the stored text loses. Text outside a masked range is kept byte for byte, also when the wide
+    reading does not decode exactly, so there is no other loss to count or to state as a limitation."""
+    later = b"later line, caf\xc3\xa9 \x80\xff end\n"
+    opening = "<log>\U0001f600 token %s \U0001f600</log>\n"
+    out, n = redactor.bytes_((opening % GH).encode(codec) + later)
+    assert (out, n) == ((opening % redactor.mask("github_token", GH)).encode(codec) + later, 1)
+
+
+@pytest.mark.parametrize("codec", WIDE)
+def test_the_same_secret_has_the_same_marker_in_both_encodings(redactor, codec):
+    shown = redactor.mask("github_token", GH)
+    out, n = redactor.bytes_(("token %s\n" % GH).encode(codec) + b"later %s end\n" % GH.encode("ascii"))
+    assert (out, n) == (("token %s\n" % shown).encode(codec) + b"later %s end\n" % shown.encode("ascii"), 2)
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_overlapping_ranges_get_the_marker_of_the_one_that_starts_first(redactor, codec):
+    """The marker rule: its kind, digest and encoding are those of the match that starts first, whose text the marker follows;
+    at the same start, those of the wide one. One marker and one count for the merged range."""
+    gap = HAIR_SPACE.encode(codec)
+    # the wide match starts first and holds the narrow one
+    opening, run_on = "first line, password=".encode(codec), b"a password=" + STAND_IN.encode("ascii")
+    assert len(run_on) % 2 == 0
+    out = redactor.bytes_(opening + run_on + gap + b"end\n")
+    assert out == (opening + redactor.mask("password_assignment", run_on.decode(codec)).encode(codec) + gap + b"end\n", 1)
+    # the narrow match starts first and holds the wide one; it runs up to the line break's own byte
+    head = "<log>\n".encode(codec) + b"no password="
+    data = head + ("x:password=%s\n" % STAND_IN).encode(codec)
+    end = data.rindex(b"\n")
+    secret = data[len(head):end].decode("ascii")
+    assert redactor.bytes_(data) == (head + redactor.mask("password_assignment", secret).encode("ascii") + data[end:], 1)
+    # both start at the same byte
+    data = head + (GH + "\n").encode(codec)
+    assert redactor.bytes_(data) == (head + redactor.mask("github_token", GH).encode(codec) + data[data.rindex(b"\n"):], 1)
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_a_match_over_half_a_surrogate_pair_is_masked(redactor, codec):
+    """Input class: a wide match that runs on into bytes which read as half a surrogate pair. It is masked like any other."""
+    opening = "first line, password=".encode(codec)
+    out, n = redactor.bytes_(opening + b"abcd" + "\ud800".encode(codec, "surrogatepass") + b"efgh" + (HAIR_SPACE + "end\n").encode(codec))
+    assert n == 1 and out.startswith(opening + "[REDACTED:password_assignment:".encode(codec))
+    assert out.endswith(("]" + HAIR_SPACE + "end\n").encode(codec)) and b"abcd" not in out and b"efgh" not in out
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_ranges_that_only_partly_overlap_are_masked_whole(codec):
+    """A run's own value that starts inside the other reading's match and ends after it leaves nothing of itself."""
+    value = "abc" + HAIR_SPACE.encode(codec).decode("ascii") + "defgh"
+    redactor = redact.Redactor(b"k" * 32, redact.load_patterns(), {"A_TOKEN": value})
+    opening = "first line, password=".encode(codec)
+    out, n = redactor.bytes_(opening + b"later" + value.encode("ascii") + b" end\n")
+    assert (out, n) == (opening + redactor.mask("password_assignment", b"laterabc".decode(codec)).encode(codec) + b" end\n", 1)
+
+
+def test_ranges_that_only_touch_keep_a_marker_each():
+    redactor = redact.Redactor(b"k" * 32, [], {"A_TOKEN": "first-value", "B_TOKEN": "other-value"})
+    first, other = (redactor.mask("env_value", value) for value in ("first-value", "other-value"))
+    data = "x first-value".encode("utf-16-le") + b"other-value"
+    assert redactor.bytes_(data) == ("x ".encode("utf-16-le") + first.encode("utf-16-le") + other.encode("ascii"), 2)
+
+
+@pytest.mark.parametrize("codec", WIDE)
+def test_a_marker_in_the_input_is_kept_in_either_reading(redactor, codec):
+    """Rule: a marker the input holds stays as it is, whichever reading shows it; what a match takes around it is masked."""
+    wide = "<log>\n".encode(codec) + b"no password=" + (KEPT + "\n").encode(codec)
+    assert redactor.bytes_(wide) == (wide, 0)
+    if codec.startswith("utf-16"):
+        opening, gap = "first line, password=".encode(codec), HAIR_SPACE.encode(codec) + b"end\n"
+        narrow = opening + KEPT.encode("ascii") + gap
+        assert redactor.bytes_(narrow) == (narrow, 0)
+        out, n = redactor.bytes_(opening + b"abcdef" + KEPT.encode("ascii") + b"ghijkl" + gap)
+        shown = redactor.mask("password_assignment", (b"abcdef" + KEPT.encode("ascii") + b"ghijkl").decode(codec)).encode(codec)
+        assert (out, n) == (opening + shown + KEPT.encode("ascii") + shown + gap, 2)
+
+
+def _markers(codec):
+    """Matches a marker written as single bytes or in ``codec``."""
+    pad = "\0" * (len("x".encode(codec)) - 1)
+    unit = (lambda one: one + pad) if codec.endswith("le") else (lambda one: pad + one)
+    wide = "%s(?:%s)+%s(?:%s){8}%s" % ("".join(map(unit, map(re.escape, "[REDACTED:"))), unit("[a-z_]"), unit(":"),
+                                       unit("[0-9a-f]"), unit(re.escape("]")))
+    return re.compile((r"\[REDACTED:[a-z_]+:[0-9a-f]{8}\]|" + wide).encode("ascii"))
+
+
+@pytest.mark.parametrize("codec", WIDE)
+def test_every_byte_outside_the_markers_is_the_input_in_its_order(codec):
+    """Seeded mixtures of both kinds of text, values, markers and bytes that are neither: what is stored around the markers is
+    the input's own, the count is the number of markers written, and the run's own value is nowhere in single bytes."""
+    rng = random.Random(6)
+    redactor = redact.Redactor(b"k" * 32, redact.load_patterns(), {"A_TOKEN": STAND_IN})
+    texts = ["line one\n", "password=", "token: ", GH, STAND_IN, KEPT, " ", "\U0001f600 caf\xe9 ", HAIR_SPACE, "a", "\u4e2d\u6587"]
+    found = _markers(codec)
+    for _ in range(300):
+        data = "<log>\n".encode(codec)
+        for _ in range(rng.randrange(1, 14)):
+            text = rng.choice(texts)
+            data += rng.choice([text.encode(codec), text.encode("utf-8"), rng.choice([b"\xff", b"\x00\xd8", b"\x80\x81\x82"])])
+        out, n = redactor.bytes_(data)
+        place = 0
+        for piece in found.split(out):
+            at = data.find(piece, place)
+            assert at >= 0, (data, out)
+            place = at + len(piece)
+        assert STAND_IN.encode("ascii") not in out
+        assert n >= len(found.findall(out)) - len(found.findall(data)) and (n == 0) is (out == data), (data, out)
+
+
+@pytest.mark.parametrize("codec", WIDE)
+def test_many_values_in_mixed_output_take_time_in_proportion(redactor, codec):
+    """What the command prints must not decide how long the kernel works: 40,000 values, in both encodings, with characters
+    of more than one unit between them."""
+    line = "\U0001f600 password=%s\n" % STAND_IN
+    data = "<log>\n".encode(codec) + line.encode(codec) * 20000 + line.encode("utf-8") * 20000
+    out, n = finishes(lambda: redactor.bytes_(data), 60)
+    assert n == 40000 and STAND_IN.encode("ascii") not in out and STAND_IN.encode(codec) not in out
