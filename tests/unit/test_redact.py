@@ -584,7 +584,8 @@ def test_a_count_is_kept_beside_a_number_that_is_none(redactor):
 
 _PEAK = """
 import json, resource, sys, tracemalloc
-resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+if sys.platform != "darwin":  # macOS refuses an address-space limit below what the process has mapped; the peak below still judges
+    resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
 sys.path.insert(0, sys.argv[1])
 from qa import execution, redact
 text = {"plain": "x" * 2, "quotes": '"' * 2, "backslashes": chr(92) * 2, "lines": "x" + chr(10)}[sys.argv[2]] * (1 << 19)
@@ -601,7 +602,7 @@ print(json.dumps([kept, len(data), tracemalloc.get_traced_memory()[1]]))
 @pytest.mark.parametrize("text", ["plain", "quotes", "backslashes", "lines"])
 def test_a_long_string_beside_a_count_costs_memory_in_proportion(text):
     """Input class: a report with a count and one long string, plain or made of escapes. What the project writes there must not
-    decide how much memory the kernel takes. In a process of its own, with a memory limit; the string has 1 MiB characters."""
+    decide how much memory the kernel takes. In a process of its own, with a memory limit except on macOS; the string has 1 MiB characters."""
     done = subprocess.run([sys.executable, "-I", "-c", _PEAK, str(Path(redact.__file__).resolve().parents[1]), text],
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-600:]

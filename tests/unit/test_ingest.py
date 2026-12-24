@@ -92,7 +92,9 @@ def test_long_numeric_literal_within_the_size_cap(fmt, doc):
     """FND-056 (A5-12). Input class: a JSON report far under the size cap that holds one very long integer. The bound is the
     interpreter's own (``sys.get_int_max_str_digits``), so the literal is refused as unreadable JSON, never a crash, and never
     read at a cost that grows with the square of its length."""
-    limit = sys.get_int_max_str_digits()                # both pinned interpreters have it, switched on
+    if not hasattr(sys, "get_int_max_str_digits"):      # added in 3.9.14 and 3.10.7; both pinned images have it, switched on
+        pytest.skip("this interpreter has no limit of its own on the digits of an integer (README, Known limits)")
+    limit = sys.get_int_max_str_digits()
     assert 0 < limit <= 10000
     template = json.dumps(dict(doc, extra="@"))
     assert ingest.parse_bytes(fmt, template.replace('"@"', "9" * limit).encode()).format == fmt

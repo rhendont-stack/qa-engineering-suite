@@ -253,6 +253,7 @@ Full texts: R1 to R25 in `W/fix-list.md`, the rest in `W/progress.md`.
 | R72 | The `.qa/` sentence is reported, not fixed |
 | R73 | The final review is split, because the branch's diff is too large for one reader. A defect that spans two parts could be missed |
 | R74 | The six skills that take leave to run as trust keep their text in this pull request and are named here; first in line for 6c |
+| R75 | The three tests that rest on an interpreter limit skip where Python has none, the memory test sets no limit on macOS, and the CI test jobs get 45 minutes instead of 30. The kernel stays as measured. Until 6c, on the Python releases without that limit, a hostile report can stall a command, and a number stored from it slows every later one and makes the ledger line unreadable to a newer Python |
 
 Rulings without a number: Task 9 writes no audit-verdict sentence; Task 4 ran beside Task 2's review; `audit:FND-038` and `audit:FND-039` were raised to HIGH; three findings keep their recorded identity; G9 is fixed in `tools/run_skill_eval.py`; the second half of one 5a item is fixed now; the constant for judge calls stays.
 
@@ -292,6 +293,7 @@ The other rows are test gaps, diagnostics and refactors; `W/fix-list.md` lists t
 | | The kernel cannot split one finding into two, and a reworded defect gets a second record | Tasks 5, 10 |
 | | "Verified" rests on the activity that the run declared | Task 13 |
 | | A missing scan names no run or route, and an alert report of another program in a scanner's image counts | Task 11 |
+| | The kernel needs its own bound on the digits of an integer: Python 3.9.0 to 3.9.13 (Apple's `python3` is 3.9.6) and 3.10.0 to 3.10.6 have none. It must cover `canonical.loads` (reports, ledger, configuration, manifests, plans, bundles, command-line JSON), the `package.json` reads in `detect/`, the numbers stored from CTRF and SARIF reports, and four skill scripts (`sarif_triage.py`, `perf_table.py`, `k6_script.py`, `mutmut_to_report.py`). Then remove the skip in `test_ingest.py` | GitHub's macOS jobs, R75 |
 | Guard hook | Its list of importable file types is fixed, and one comment is out of date | Task 8, N4, N6 |
 | Benchmark (frozen) | `d17.py` pools a held-out summary into a skill's trigger accuracy when it is given one by mistake. It did not happen | B-m4 |
 | | A run whose judge votes were never made, because the money ran out, keeps a result that is not graded again. It counts against the run. It did not happen | B-m5 |
@@ -365,3 +367,5 @@ Run on `<remote host>`, never on the controller's Mac. Saved outputs are in W.
 | `qa report check` on the Phase 4 report, after its two corrected references | `final-fix-report-check-phase-4.txt` | `ok: true`, 0 problems |
 | `check_repo`, `check_catalog`, `check_packaging` on the final text | `final-fix-check_repo.txt`, `final-fix-check_catalog.txt`, `final-fix-check_packaging.txt` | 0 problems each |
 | The tests that read these documents, the freeze and the packaging | `final-fix-doc-tests.txt` | 66 tests pass on Python 3.9 |
+| GitHub's checks on the pull request at `74cbcb0`, for the branch and for its merge with `main` | runs 51480571428 and 51480577892 | Linux jobs concluded `success` on 3.9 and 3.15, macOS jobs `failure` (4 tests on 3.15.3, 7 on 3.9.13). Four set a memory limit that macOS refuses (test only). Three rest on an interpreter limit that 3.9.13 lacks: a real gap, listed in README and carried to 6c (R75) |
+| The changed tests, both images | `ci-fix-tests.txt` | 339 tests pass on each image, none skipped |
