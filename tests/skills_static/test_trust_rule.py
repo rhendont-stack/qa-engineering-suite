@@ -62,6 +62,9 @@ AGREEING = [
     ("qa-test-generation", "| `project.trust` is `untrusted`", "as `unproven` (no run approved), or `blocked` with the words that "
                                                              "decided it, and ask for the approval. |"),
     ("qa-test-execution", "- The status word", "where safety rule 6 stopped the run and there is no execution, it is `blocked`."),
+    ("qa-test-execution", "- When you were given a list of suites",
+     "a suite that did not run has `Status: not_run` (`blocked` where safety rule 6 stopped it) and the reason."),
+    ("qa-test-execution", "- Every suite of a list", "has its own `EXE-` ID, or `not_run` or `blocked` with the reason."),
 ]
 
 

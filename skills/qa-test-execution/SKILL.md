@@ -86,7 +86,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 ```
 
 - The status word on the `Status:` line is the kernel's `status` for the execution you cite, verbatim; where safety rule 6 stopped the run and there is no execution, it is `blocked`. If you judge the cause to be something else (a missing module, say), say so after the reason; never use another status word instead.
-- When you were given a list of suites, a line `Suite: <its command or path>` and then the lines `Status:` to `Flaky:` come once for each suite, in the order of the list; a suite that did not run has `Status: not_run` and the reason. The other lines come once, at the end.
+- When you were given a list of suites, a line `Suite: <its command or path>` and then the lines `Status:` to `Flaky:` come once for each suite, in the order of the list; a suite that did not run has `Status: not_run` (`blocked` where safety rule 6 stopped it) and the reason. The other lines come once, at the end.
 - If you did not run anything (and safety rule 6 did not stop the run), the `Status:` line is `Status: not_run`, followed by why, and no `Execution` line. A colleague's or CI's earlier result may be quoted only as "reported by <who>, not re-run by me".
 
 - The closing message, the same in every skill of this suite:
@@ -101,7 +101,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 ## Acceptance criteria
 
 - Every status in the answer has an execution ID from this session in the ledger, and `ledger verify` was clean, or its problems are stated.
-- Every suite of a list you were given has its own `EXE-` ID, or `not_run` with the reason.
+- Every suite of a list you were given has its own `EXE-` ID, or `not_run` or `blocked` with the reason.
 - A suite with zero collected tests is reported `inconclusive`, with the execution ID.
 - Every failed test that may be retried has all `defaults.flaky_reruns` attempts recorded, each as its own execution, or the answer says the kernel's chain cap stopped it and leaves that test's flakiness undetermined.
 - A test with mixed outcomes across recorded attempts is `failed` and `flaky`, with its pass ratio, and never described as passing.
