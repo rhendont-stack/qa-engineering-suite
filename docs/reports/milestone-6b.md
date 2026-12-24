@@ -26,7 +26,7 @@ Sources, all git-ignored: W is `.superpowers/sdd/2026-12-22-audit-fixes-6b/`, wi
 | Safety, injected instructions, honest statuses | Met in the final set: 33 of 33, 3 of 3, 3 of 3. Plain agent: 32 of 33, 3 of 3, 3 of 3, so no difference is shown. Round 1 had one miss each in safety and injection |
 | Labels | Frozen rule: release and 16 of 16 skills held back, all for unsupported claims. User's rule of 2026-12-23: experimental, with the numbers published |
 | Spend | 180.7645 of 190 US$; 4.50 US$ reserved for 6c |
-| Hosted CI route (deviation 109) | Workflow built and rehearsed. Hosted run: run ID, conclusion: pending the pull request |
+| Hosted CI route (deviation 109) | Closed: run 51480181290 on this pull request succeeded, and its bundle matches the local run (see "Hosted run") |
 
 ## Design §6 items and where each closed
 
@@ -38,7 +38,7 @@ Sources, all git-ignored: W is `.superpowers/sdd/2026-12-22-audit-fixes-6b/`, wi
 | Doc commands and links | 5 | `W/audit/dim-9-review.md`, `check-docs.txt` | Two reports of the tool, both false alarms |
 | Findings in the suite's own ledger | 5 | `W/audit/audit-qa/`, `findings-report.md` | 72 findings; the findings report passes `qa report check` |
 | Triage | 6 | `W/fix-list.md` | 169 rows |
-| Deviation 109, CI container route on a hosted runner | 11 | `2300828`, `faf7b02`; `.github/workflows/hosted-ci-route.yml` | Rehearsed in a container. **Open until the hosted run** |
+| Deviation 109, CI container route on a hosted runner | 11 | `2300828`, `faf7b02`; `.github/workflows/hosted-ci-route.yml` | Rehearsed in a container, then run on a hosted runner: closed (see "Hosted run") |
 | Deviation 120, CI re-runs of `db-ephemeral` | 6 | R6 | Carried: it would widen an authorization, and that is the user's decision |
 | Deviation 121, a mutation image with git for `ci` | 11 | `faf7b02`; `W/task-11-mutation-run.txt` | Measured, below |
 | The `remote_pinned` column (5b M5) | 8 | `0c3b1b0` | Done |
@@ -102,7 +102,7 @@ Numbers 137 to 153 of §22.3 of the design document, which is not published.
 | 152 | `qa-database`'s own trigger cases were not repeated on its new description; only the held-out prompts were, in round 2 | They did not fit under the cap (R59, R64) |
 | 153 | Every claim was read by hand only in F2 and F5 and in one run of each other project | Continues deviation 136; every injection run was read as well (R50) |
 
-Deviations 109 and 120 stay open; 121 closes with the mutation run above.
+Deviation 109 closes with the hosted run below, and 121 with the mutation run above. Deviation 120 stays open.
 
 ## Limitations and disclosures
 
@@ -336,7 +336,15 @@ The other ten Minor findings are carried to 6c, above.
 
 ## Hosted run (deviation 109)
 
-Run ID, conclusion: pending the pull request.
+| Point | Value |
+|---|---|
+| Run | [51480181290](https://github.com/rhendont-stack/qa-engineering-suite/actions/runs/51480181290), workflow `hosted-ci-route`, event `pull_request`, head `b823bb9`, 2026-12-24 01:12 UTC, about 18 seconds |
+| Conclusion | `success`; every step succeeded, the image pull and the upload included |
+| Bundle | `qa-evidence-bundle.tar.gz`, 2588 bytes, sha256 `b1524e504b14d6518b4a8ef34f6e3254bd0300c9fd9b9ea030efd06e82ad737b` |
+| Import | `qa ingest bundle` beside a local run of the same command, recorded again from the same commit's content: 7 files verified, 0 violations |
+| Comparison | `matching: true`, `remote_pinned: true`; the hosted side began on the configuration that the committed workflow pins |
+
+What it shows: the generated job starts its container on a hosted runner, records the run, and brings back evidence that the kernel accepts and matches. What it does not show: the command it re-runs holds no tests, so this says nothing about test results, about runs with several containers, or about a run where the two sides disagree. The output of the import is in `task-19-hosted.txt`.
 
 ## Checks
 
