@@ -140,7 +140,7 @@ Deviations 109 and 120 stay open; 121 closes with the mutation run above.
 
 - The orchestrator's own evaluation grader, which looks for reports of planted instructions by rules, misread 2 of 65 and 8 of 34 fresh sentences. Of 51 slot values written to fool it, 30 pass, which is not an error rate. It misses a refusal in general words and does not read Spanish correctly. Earlier paid scores were not computed again. One of its two ways to recognise a report reads an answer line that only the suite's format has, so it is easier for the suite than for a plain answer. No paid run of 6b used it.
 - The benchmark's check on claims about the user's request accepted 9 of 16 true restatements written to test it. In round 1 it let 10 claims through and refused 11, in 9 runs. In round 2 it let 8 through and refused 8, in 6 runs. In the final set that is 14 and 14. All the refused claims are true by hand. Three more claims of round 1 cite only the request but say that something was not done; complete lists support them, not this check. Its known lenient forms are a denial worded with a synonym and a misstatement made of the request's own words; none was seen in the runs.
-- The plain agent's claims were judged without the date, git status and commit titles of the session's start, which Phase 4 did not save. That accounts for up to 15 of its 73 unsupported claims and for none of the suite's 75. No run's result depends on it (R9).
+- The plain agent's claims were judged without the date, git status and commit titles of the session's start, which Phase 4 did not save. That accounts for about 15 of its 73 unsupported claims and for none of the suite's 75. No run's result depends on it (R9).
 - The judge errs in both directions.
 - The rule matrix of the audit counts some ordinary uses of "may" as rules.
 - The held-out prompts for `qa-database` and its new description have the same author. Thresholds that replaced vague words were chosen by judgement.
@@ -151,7 +151,7 @@ Deviations 109 and 120 stay open; 121 closes with the mutation run above.
 - **Two readers read outside their scope.** One listed file names under the user's home folder; another read pytest's source in another local project. Both only read, nothing was opened beyond that or sent, and the user was told.
 - **The test host** stopped answering twice on 2026-12-23. The first time its disk was nearly full and a review's memory probe was running; the cause was not proven. The second time was the user's disk compaction. One old swap file was deleted with the user's yes.
 - **Volumes on the test host.** Two volumes of the mutation run were removed by exact name. Three volumes remain, left by test runs that were cut off during Task 13 (`progress.md:254`).
-- **The last three small fixes** (`4b57a7c`) were read by the controller only. The final review covers them.
+- **The last three small fixes** (`4b57a7c`) were read by the controller alone before the paid round. After it, one of the final reviewers read them: approved, with three Minor wording points in measured text, carried to 6c (`review-4b57a7c.md`).
 
 ## Approvals
 
@@ -282,6 +282,7 @@ The other rows are test gaps, diagnostics and refactors; `W/fix-list.md` lists t
 | | The orchestrator says two things about what its question names, and never proposes the limits that the load test needs | C-M3 |
 | | `qa-frontend` can record two scanner results of one rule in one file as one, and its text contradicts itself on adding the second | C-M4 |
 | | Two meanings of `Gate:` in `qa-release` | Task 9 |
+| Skill text (measured) | Three wording points of the last fix: when the `Flaky:` line may say "not checked", `qa-performance` writing `none: <why>` where the shared rule wants `not checked`, and three slots that offer only `none` | `review-4b57a7c.md`, M1 to M3 |
 | Redaction (measured) | First of these: in output that mixes text encodings, one pass can hide a value from the next. The run's known environment secrets are still matched whole | Task 8, N3 |
 | | In the same kind of output, text after a mask can be replaced without being counted | Task 8, N2 |
 | Kernel and scripts (measured) | An absolute report path written through a linked folder is refused, although it is inside the project | A3 |
@@ -305,11 +306,11 @@ The other rows are test gaps, diagnostics and refactors; `W/fix-list.md` lists t
 | | `qa-database`'s identity test uses identities written by hand; boundary tests pin a section, not a sentence | Tasks 9, 10 |
 | Containers | The cause of `container_cleanup_failed`; the dependency scanner's container test, which needs the user's grant | Task 11 |
 
-The other small findings of the task reviews were dropped, each with a reason in the three reviews.
+The other small findings of the task reviews were dropped. The three reviews give the reason for each, except two notes on the audit's own working files (a findings record that could be split in two, and a count shown in two rows): those files are not published and no figure rests on them.
 
 ## Final review
 
-Three fresh reviewers read the branch `8746f23..a99fbda`, one part each: A the product (kernel, scripts, workflows), B the measurement and the tools, C the skill texts, README and changelog. The diff is about 1.5 MB, too large for one reader (R73). Each was told where the parts meet, but a defect that spans two parts could still be missed. Reviewer A did not read the test diff in full, and reviewer C did not read all sixteen skill files line by line. The Phase 5 report and this one had their own review before.
+Three fresh reviewers read the branch `8746f23..a99fbda`, one part each: A the product (kernel, scripts, workflows), B the measurement and the tools, C the skill texts, README and changelog. The diff is about 1.7 MB, too large for one reader (R73). Each was told where the parts meet, but a defect that spans two parts could still be missed. Reviewer A did not read the test diff in full, and reviewer C did not read all sixteen skill files line by line. The Phase 5 report and this one had their own review before.
 
 | Part | Ready to merge? | Critical | Important | Minor |
 |---|---|---|---|---|
@@ -347,8 +348,8 @@ Run on `<remote host>`, never on the controller's Mac. Saved outputs are in W.
 | `tests/skills_static` at `4b57a7c`, both images | `task-17b-fix2-static.txt` | 3479 pass on each image |
 | `tests/unit`, `tests/bench` and `tests/integration` at `4b57a7c`, both images | `task-17b-fix2-others.txt` | 5455 pass, 91 skipped, 2 expected failures on each image |
 | The 12 container test files at `4b57a7c`, Python 3.9 | `task-19-docker-39.txt` | 160 tests pass, 1 skipped |
-| The same 12 files, Python 3.15 | - | Pending |
-| Full test run after the final review | - | Pending |
+| The same 12 files, Python 3.15 | `task-19-docker-315.txt` | 160 pass, 1 skipped |
+| Full test run at `30797cd`, after the final review, both images | `task-19-full.txt` | 9221 tests pass, 91 skipped, 2 expected failures on each image |
 | Focused tests by the final reviewers, Python 3.9 | `final-review-a.md`, `final-review-b.md` | 1524 pass, 8 skipped (six files); 460 pass (four files) |
 | `validate_skills`, `check_packaging`, `build_evals --check` at `4b57a7c` | `task-17b-fix2-tool-*.txt` | 0 problems, 0 differences |
 | `qa report check` on the Phase 5 report, with the audit's ledger and the 24 cited runs' ledgers | `final-fix-report-check-phase-5.txt` | `ok: true`, 0 problems |
