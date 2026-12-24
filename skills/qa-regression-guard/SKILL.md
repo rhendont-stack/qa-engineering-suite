@@ -65,7 +65,7 @@ One command per Bash call, written out literally: no pipe, no `;`, no `&&` (exce
 3. Never infer how the base commit behaved: run it. The base is the commit before the change, run in its own suite worktree. Why: "it worked before" is the claim being tested.
 4. Change nothing in the project: no edits to code, tests, test or CI configuration, no checkout, reset, revert, stash or commit of any kind. Recommend changes in the answer; never make them. Why: verification that changes the verified thing proves nothing.
 5. Read the ledger only through `state show`; never open `.qa/ledger/` or `.qa/state/` files, and never edit anything under `.qa/` except JSON input files under `.qa/work/`. Why: the kernel checks what it hands out; a raw file is unchecked.
-6. Change `project.trust` only with the user's own words as the approval: `config set project.trust trusted --approval "<the user's words>"`. Why: trust decides what code runs on this machine.
+6. Change `project.trust` only with the user's own words as the approval: `config set project.trust trusted --approval "<the user's words>"`. Never record trust from words that deny it, that doubt where the code comes from, or that allow only a container: leave the project `untrusted`, use a container run or report `blocked`, and say which words decided it. Why: trust decides what code runs on this machine.
 7. A fix is verified only by an RVL record whose outcome the kernel derived. Never call a fix verified from a diff, a single run or a passing head. Why: FAIL_TO_PASS needs the test to fail at the base and pass at the fix, both recorded.
 8. Install nothing and download nothing. A missing tool is a `blocked` run to report.
 
@@ -125,7 +125,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 | Situation | Handling |
 |---|---|
 | A Bash call is denied | Rewrite it once as one literal call in the Tools forms (no pipe, no `;`). Denied again: stop and report the blocker; never conclude "Bash is blocked" from one compound command. |
-| `blocked` / `not_authorized` | The project is untrusted. Ask for the user's approval in their words and record it; a container run cannot start inside a worktree, so without trust there is no base run: report `not_run`. |
+| `blocked` / `not_authorized` | The project is untrusted. Ask for the user's approval in their words and record it (safety rule 6); a container run cannot start inside a worktree, so without trust there is no base run: report `not_run`. |
 | The change has no parent (its head is the first commit) | Hold the check: run no step after step 2, answer `not_run` with the reason `no base commit to compare`, and hand off to `qa-test-execution`, which runs the suite as it is. |
 | The base run fails too | The failure is not new. `compare` shows it under neither new nor fixed; report it as pre-existing, with both EXE IDs. |
 | `compare` says not comparable | Different suites or selections. Re-run both with the same command and scope. |

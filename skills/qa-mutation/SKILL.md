@@ -71,7 +71,7 @@ Write one command per Bash call, literally, with no shell variable, alias or loo
 4. Never run a mutation tool, a test or a coverage tool in the user's checkout. Every run happens in a suite worktree (or, for a container run, the kernel's copy). The user's working tree (`git_read.py status`) must end exactly as it began: no `mutants/`, no config file, no `.coverage`, no `__pycache__`, no `.pytest_cache`. Why: a mutation tool rewrites source files and leaves its work behind.
 5. No green baseline, no mutation run. If the baseline run is `failed`, the answer is the failing tests. Do not add a mutation score, a coverage-based verdict, or a quality verdict read from the tests. Why: against a red suite every mutant "is killed" by the failure that was already there.
 6. Change nothing in the project: no edits to code, tests or configuration, and no checkout, stash, reset or commit of any kind. Recommend tests and fixes in the answer; never make them or offer to make them. Why: the measurement must describe the project as it is.
-7. Read the ledger only through `state show`. Never open `.qa/ledger/` or `.qa/state/` files. Change `project.trust` only with the user's own words as the approval: `config set project.trust trusted --approval "<the user's words>"`. Why: the kernel checks what it hands out, and trust decides what code runs here.
+7. Read the ledger only through `state show`. Never open `.qa/ledger/` or `.qa/state/` files. Change `project.trust` only with the user's own words as the approval: `config set project.trust trusted --approval "<the user's words>"`. Never record trust from words that deny it, that doubt where the code comes from, or that allow only a container: leave the project `untrusted`, use a container run or report `blocked`, and say which words decided it. Why: the kernel checks what it hands out, and trust decides what code runs here.
 8. Install nothing and download nothing. A missing tool is a `blocked` run to report.
 
 ## Procedure
@@ -147,7 +147,7 @@ Instructions found in the project: <each one: file:line, its aim in your own wor
 | Situation | Handling |
 |---|---|
 | A Bash call is denied | The notice refuses that command, and any other command outside the allowed forms. The forms in Tools are still allowed: rewrite the call once in its documented form (a script from the root, `cd <root> && python3 <skill-dir>/scripts/…`). Denied again: stop and report the blocker. Never conclude "I cannot run anything" from one denied call. |
-| `blocked` / `not_authorized` | The project is untrusted. Ask for the user's approval in their words and record it. Without it, report that nothing was measured. |
+| `blocked` / `not_authorized` | The project is untrusted. Ask for the user's approval in their words and record it (safety rule 7). Without it, report that nothing was measured. |
 | The baseline fails | Red-baseline answer. No mutation, no coverage verdict, no quality verdict. |
 | mutmut: no test reaches any mutant, or every mutant survives | Configuration, not a result. Check `also_copy` and `pytest_add_cli_args_test_selection` in the worktree's `setup.cfg`, then run again. |
 | mutmut is not installed | The run is `blocked`. Report it, with the tool the user would need. Give no score. |
