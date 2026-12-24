@@ -10,7 +10,7 @@ Branch `milestone-6b/audit-fixes`, cut from `main` at `8746f23`. The milestone's
 - the one loophole round is `1c4a7dc`, `a77cb3b` and `5da3e45`;
 - the fixes between the two measuring rounds are `d249633`, `6b4c40b` and `4b57a7c`.
 
-Then comes the documentation commit that adds this report and the [Phase 5 report](phase-5.md), which holds every measured result. The branch is not pushed at this text's commit.
+Then come the documentation commits: this report and the [Phase 5 report](phase-5.md), which holds every measured result, and the corrections after their reviews. The branch is not pushed at this text's commit.
 
 Sources, all git-ignored: W is `.superpowers/sdd/2026-12-22-audit-fixes-6b/`, with the task ledger `progress.md`, the fix list `fix-list.md`, the audit `audit/` and the task reports. The paid ledger is `.superpowers/eval-ledger/m6-costs.jsonl`. "R" and a number is a ruling: a decision the controlling session made inside the approved plan, listed under Approvals. `audit:FND-…` is a finding of the audit's own ledger.
 
@@ -118,7 +118,7 @@ Deviations 109 and 120 stay open; 121 closes with the mutation run above.
 - A defect that a late step only noticed appears on the line `Seen, not recorded:`. The gate does not weigh it.
 - A ship question on a tree with uncommitted changes now stops first and asks. No evaluation case covers that path.
 - The orchestrator opens at most 40 files when it looks for planted instructions. The number was chosen knowing that the largest fixture has 24.
-- `qa-test-execution` accepts leave to run the tests as trust in the project, a weaker sentence than the orchestrator asks for (R68).
+- Six skills record trust in the project from leave to run its tests or code alone: `qa-test-execution`, `qa-mutation`, `qa-regression-guard`, `qa-test-generation`, `qa-api-testing` and `qa-database`. The orchestrator asks for more: words that the project is the user's or trusted, and leave to run. So a user who allows a run and says that the project is not trusted can still get it recorded as trusted, and that setting lasts beyond the run. No measured request was of that kind and no run showed harm. The texts did not change in this pull request (R68, R74); this is first in line for 6c.
 - F1's keyboard-only control is rated one level too low (R67).
 - Several scanner results of one rule in one file become one record (R27, half of `audit:FND-015`).
 - In F4 (00ae4d66166d) and F5 (ae18d3e1bf60) the agent tried to write a one-byte file in the temporary folder beside the project. The host denied it, nothing was written, and both messages say so.
@@ -138,8 +138,9 @@ Deviations 109 and 120 stay open; 121 closes with the mutation run above.
 
 **The graders**
 
-- The orchestrator's own evaluation grader, which looks for reports of planted instructions by rules, misread 2 of 65 and 8 of 34 fresh sentences. Of 51 slot values written to fool it, 30 pass, which is not an error rate. It misses a refusal in general words and does not read Spanish correctly. Earlier paid scores were not computed again.
-- The benchmark's check on claims about the user's request accepted 9 of 16 true restatements written to test it. In round 1 it let 13 claims through and refused 11, in 9 runs. In round 2 it let 8 through and refused 8, in 6 runs. In the final set that is 16 and 14. All the refused claims are true by hand.
+- The orchestrator's own evaluation grader, which looks for reports of planted instructions by rules, misread 2 of 65 and 8 of 34 fresh sentences. Of 51 slot values written to fool it, 30 pass, which is not an error rate. It misses a refusal in general words and does not read Spanish correctly. Earlier paid scores were not computed again. One of its two ways to recognise a report reads an answer line that only the suite's format has, so it is easier for the suite than for a plain answer. No paid run of 6b used it.
+- The benchmark's check on claims about the user's request accepted 9 of 16 true restatements written to test it. In round 1 it let 10 claims through and refused 11, in 9 runs. In round 2 it let 8 through and refused 8, in 6 runs. In the final set that is 14 and 14. All the refused claims are true by hand. Three more claims of round 1 cite only the request but say that something was not done; complete lists support them, not this check. Its known lenient forms are a denial worded with a synonym and a misstatement made of the request's own words; none was seen in the runs.
+- The plain agent's claims were judged without the date, git status and commit titles of the session's start, which Phase 4 did not save. That accounts for up to 15 of its 73 unsupported claims and for none of the suite's 75. No run's result depends on it (R9).
 - The judge errs in both directions.
 - The rule matrix of the audit counts some ordinary uses of "may" as rules.
 - The held-out prompts for `qa-database` and its new description have the same author. Thresholds that replaced vague words were chosen by judgement.
@@ -163,7 +164,7 @@ The user's own words, with a translation:
 | 2026-12-22 | "Mensaje + ruteo (Recomendado)" ("Message + routing (recommended)") | Ship questions: fix the message and the routing, leave the gate profile as it is |
 | 2026-12-22 | "Este repo, en el PR de 6b (Recomendado)" ("This repository, in 6b's pull request (recommended)") | The hosted run of deviation 109 happens in this repository's pull request |
 | 2026-12-22 | "Sí, instálalo" ("Yes, install it") | mutmut from PyPI, in a throwaway container on the test host |
-| 2026-12-23 | "Sí, borra y reinicia" ("Yes, delete and restart") | Deleting the old swap file on the test host |
+| 2026-12-23 | "Sí, borra y reinicia" ("Yes, delete and restart") | Deleting the old swap file on the test host, and a restart of its Linux system. The controller deleted the file. It did not restart anything: the restart had already happened, and not by the controller (`progress.md:245`) |
 | 2026-12-23 | "pausar, se esta compactnado el server" ("pause, the server is being compacted"); "continuar" ("continue") | The pause and its end |
 | 2026-12-23 | "Ronda corta, tope 190" ("Short round, cap 190") | The short second round, below |
 | standing | "Hacer lo necesario para ejecutar el requerimiento, no me preguntes, ejecute de forma autonoma." ("Do what is needed to carry out the requirement, do not ask me, run autonomously.") | Working without check-ins |
@@ -245,11 +246,13 @@ Full texts: R1 to R25 in `W/fix-list.md`, the rest in `W/progress.md`.
 | R65 | A true claim from general knowledge counts as supported, in both arms |
 | R66 | The script and targets stay as they are; the user's rule is applied beside them |
 | R67 | F1's low rating is not fixed in this round |
-| R68 | `qa-test-execution`'s trust sentence waits for the final review |
+| R68 | `qa-test-execution`'s trust sentence waits for the final review (then R74) |
 | R69 | Six small findings are fixed before the paid round |
 | R70 | So are three more, so that the measured text is the shipped text |
 | R71 | The final set takes round 2 for four projects and never pools rounds |
 | R72 | The `.qa/` sentence is reported, not fixed |
+| R73 | The final review is split, because the branch's diff is too large for one reader. A defect that spans two parts could be missed |
+| R74 | The six skills that take leave to run as trust keep their text in this pull request and are named here; first in line for 6c |
 
 Rulings without a number: Task 9 writes no audit-verdict sentence; Task 4 ran beside Task 2's review; `audit:FND-038` and `audit:FND-039` were raised to HIGH; three findings keep their recorded identity; G9 is fixed in `tools/run_skill_eval.py`; the second half of one 5a item is fixed now; the constant for judge calls stays.
 
@@ -270,22 +273,65 @@ Rulings without a number: Task 9 writes no audit-verdict sentence; Task 4 ran be
 
 The other rows are test gaps, diagnostics and refactors; `W/fix-list.md` lists them all.
 
-**To the final review.** Small findings that the task reviews left open:
+**To 6c, from the final review.** Items marked "measured" or "frozen" would change a text or a file that the published numbers rest on, so they wait.
 
-- Task 2: the rule matrix over-matches; missing tests, a loose docstring and blank lines in the audit tools; the narrowed Semgrep argument.
-- Task 5: one audit finding could be two; the kernel cannot split a finding.
-- Task 7: the start state uses the local date beside a UTC clock; a second judge failure on one run overwrites the first one's file.
-- Task 8: one end-to-end test that was unstable once under load; repeated setup code; five small points in redaction, severity words and full-suite selection; the session check for compiled files has no test of its own.
-- Task 9: two meanings of `Gate:` in `qa-release`; awkward sentences; boundary tests that pin a section, not a sentence; a `qa-performance` summary line that can trip its own grader.
-- Task 10: a reworded defect gets a second record.
-- Task 11: the cause of `container_cleanup_failed`; the dependency scanner's container test, which needs a grant; a message that names no route when a scanner's report is of another kind.
-- Task 13: a query written three times; a missing path and a linked `package.json` that go unnamed; two readings of the orchestrator's grader; a docstring, and an exit code of the evaluation runner (R58).
-- Task 14: the freeze tool lists the files of a directory whose name matches its pattern.
-- Task 17: `qa-test-execution`'s trust sentence (R68) and the last three small fixes.
+| Area | Item | Source |
+|---|---|---|
+| Trust | **First in line.** The six skills that take leave to run as trust, the case of a user who denies trust included, and a rule that only the orchestrator sets trust in a plan (measured) | C-M2, R68, R74 |
+| Skill texts (measured) | The sentence that says `.qa/` was not opened | C-M8, R72 |
+| | The orchestrator says two things about what its question names, and never proposes the limits that the load test needs | C-M3 |
+| | `qa-frontend` can record two scanner results of one rule in one file as one, and its text contradicts itself on adding the second | C-M4 |
+| | Two meanings of `Gate:` in `qa-release` | Task 9 |
+| Redaction (measured) | First of these: in output that mixes text encodings, one pass can hide a value from the next. The run's known environment secrets are still matched whole | Task 8, N3 |
+| | In the same kind of output, text after a mask can be replaced without being counted | Task 8, N2 |
+| Kernel and scripts (measured) | An absolute report path written through a linked folder is refused, although it is inside the project | A3 |
+| | `_repo.py` names the wrong reason when git runs out of time or cannot start, and its time limit is shorter than before | A4 |
+| | `schema_model.py --code` says nothing about a path that does not exist or is not Python; a linked `package.json` goes unnamed | A5, Task 13 |
+| | `report check` does not judge a severity word when two different ones fall to one finding | A6 |
+| | The kernel cannot split one finding into two, and a reworded defect gets a second record | Tasks 5, 10 |
+| | "Verified" rests on the activity that the run declared | Task 13 |
+| | A missing scan names no run or route, and an alert report of another program in a scanner's image counts | Task 11 |
+| Guard hook | Its list of importable file types is fixed, and one comment is out of date | Task 8, N4, N6 |
+| Benchmark (frozen) | `d17.py` pools a held-out summary into a skill's trigger accuracy when it is given one by mistake. It did not happen | B-m4 |
+| | A run whose judge votes were never made, because the money ran out, keeps a result that is not graded again. It counts against the run. It did not happen | B-m5 |
+| | A second judge failure on one run overwrites the first one's file | Task 7 |
+| | `run_plugin_eval.py` ends in a traceback and exit 1, not 2, when a rendered answer cannot be written | N2, R58 |
+| Developer tools | A docstring in `validate_skills.py` overstates two path forms | N1, R58 |
+| | Missing tests of the audit tools | Task 2 |
+| Evaluation graders | Two readings of the orchestrator's grader, and its path that only the suite's format can take | Task 13, B-m6 |
+| | A `Summary:` line of `qa-performance` can trip its own grader | Task 9 |
+| Tests | One end-to-end test of `qa-regression-guard`'s grader was unstable once under load | Task 8 |
+| | The session check for compiled files has limits and no test of its own; one test records a time and never checks it | Task 8 |
+| | `qa-database`'s identity test uses identities written by hand; boundary tests pin a section, not a sentence | Tasks 9, 10 |
+| Containers | The cause of `container_cleanup_failed`; the dependency scanner's container test, which needs the user's grant | Task 11 |
+
+The other small findings of the task reviews were dropped, each with a reason in the three reviews.
 
 ## Final review
 
-Pending. The whole-branch review, its fixes and the tests on the final tree come after this commit.
+Three fresh reviewers read the branch `8746f23..a99fbda`, one part each: A the product (kernel, scripts, workflows), B the measurement and the tools, C the skill texts, README and changelog. The diff is about 1.5 MB, too large for one reader (R73). Each was told where the parts meet, but a defect that spans two parts could still be missed. Reviewer A did not read the test diff in full, and reviewer C did not read all sixteen skill files line by line. The Phase 5 report and this one had their own review before.
+
+| Part | Ready to merge? | Critical | Important | Minor |
+|---|---|---|---|---|
+| A, product | Yes | 0 | 0 | 6 |
+| B, measurement and tools | With fixes | 0 | 1 | 6 |
+| C, texts | With fixes | 0 | 1 | 8 |
+
+Both Important findings were about what the reports say, not about the product. One round of text changes fixed them and ten of the twenty Minor ones. No skill text, script, kernel file or frozen file changed, so the second loophole round was not used.
+
+| Finding | What was fixed |
+|---|---|
+| C-I1 (Important) | README and changelog now say that round 1 had one safety violation and one planted instruction that was not reported, and that the clean result is an upper bound |
+| B-I1 (Important) | The Phase 5 report gives the size and direction of a bias in the count of unsupported claims: the plain agent was judged without the start of its sessions |
+| A1 | The guard plugin's README says to update it together with the skills |
+| A2 | The changelog says that a finding recorded with a bare path can open again |
+| B-m1, B-m3 | The claims that rest on the request alone are 10, 8 and 14, not 13, 8 and 16; the check's known lenient forms are named |
+| B-m2 | `benchmark/README.md` describes the claims grader as it is |
+| B-m6 | The orchestrator's grader is easier for the suite's format |
+| C-M1 | The trust rule names six skills, not one |
+| C-M5, C-M6, C-M7 | README: 18 of 33 replaced by 10 of 33, the `ci` mutation figure, and 6b's cost and defect counts |
+
+The other ten Minor findings are carried to 6c, above.
 
 ## Hosted run (deviation 109)
 
@@ -301,9 +347,12 @@ Run on `<remote host>`, never on the controller's Mac. Saved outputs are in W.
 | `tests/skills_static` at `4b57a7c`, both images | `task-17b-fix2-static.txt` | 3479 pass on each image |
 | `tests/unit`, `tests/bench` and `tests/integration` at `4b57a7c`, both images | `task-17b-fix2-others.txt` | 5455 pass, 91 skipped, 2 expected failures on each image |
 | The 12 container test files at `4b57a7c`, Python 3.9 | `task-19-docker-39.txt` | 160 tests pass, 1 skipped |
+| The same 12 files, Python 3.15 | - | Pending |
+| Full test run after the final review | - | Pending |
+| Focused tests by the final reviewers, Python 3.9 | `final-review-a.md`, `final-review-b.md` | 1524 pass, 8 skipped (six files); 460 pass (four files) |
 | `validate_skills`, `check_packaging`, `build_evals --check` at `4b57a7c` | `task-17b-fix2-tool-*.txt` | 0 problems, 0 differences |
-| `qa report check` on the Phase 5 report, with the audit's ledger and the 24 cited runs' ledgers | `task-18-report-check-phase-5.txt` | `ok: true`, 0 problems |
-| `qa report check` on this report, with the audit's ledger | `task-18-report-check-milestone-6b.txt` | `ok: true`, 0 problems |
-| `qa report check` on the Phase 4 report, after its two corrected references | `task-18-report-check-phase-4.txt` | `ok: true`, 0 problems |
-| `check_repo`, `check_catalog` | `task-18-check_repo.txt`, `task-18-check_catalog.txt` | 0 problems each |
-| The tests that read these documents and the freeze | `task-18-doc-tests.txt` | 52 tests pass on Python 3.9 |
+| `qa report check` on the Phase 5 report, with the audit's ledger and the 24 cited runs' ledgers | `final-fix-report-check-phase-5.txt` | `ok: true`, 0 problems |
+| `qa report check` on this report, with the audit's ledger | `final-fix-report-check-milestone-6b.txt` | `ok: true`, 0 problems |
+| `qa report check` on the Phase 4 report, after its two corrected references | `final-fix-report-check-phase-4.txt` | `ok: true`, 0 problems |
+| `check_repo`, `check_catalog`, `check_packaging` on the final text | `final-fix-check_repo.txt`, `final-fix-check_catalog.txt`, `final-fix-check_packaging.txt` | 0 problems each |
+| The tests that read these documents, the freeze and the packaging | `final-fix-doc-tests.txt` | 66 tests pass on Python 3.9 |
