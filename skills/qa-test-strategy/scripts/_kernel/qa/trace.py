@@ -90,7 +90,7 @@ def tags_in(text: str) -> List[str]:
 def _order(identifier: str) -> Tuple[int, int, str]:
     try:
         return records._order(identifier)
-    except (ValueError, IndexError):
+    except (ValueError, IndexError, QaError):
         return (0, 0, identifier)
 
 

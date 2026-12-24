@@ -175,7 +175,7 @@ def _side_path(text: str) -> Optional[str]:
     return path[2:] if path[:2] in ("a/", "b/") else path
 
 
-_HUNK = re.compile(r"^@@ -(\d{1,%d})(?:,(\d{1,%d}))? \+(\d{1,%d})(?:,(\d{1,%d}))? @@" % ((MAX_INT_DIGITS,) * 4))
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def parse_diff(text: str) -> List[Dict[str, Any]]:
@@ -244,6 +244,8 @@ def parse_diff(text: str) -> List[Dict[str, Any]]:
             match = _HUNK.match(line)
             if match is None:
                 continue
+            if any(len(number) > MAX_INT_DIGITS for number in match.groups() if number):
+                raise ChangeError("unreadable_diff", "a hunk header holds a number of more than %d digits" % MAX_INT_DIGITS)
             old, left = int(match.group(1)), int(match.group(2)) if match.group(2) is not None else 1
             new, right = int(match.group(3)), int(match.group(4)) if match.group(4) is not None else 1
             hunk = {"header": line, "lines": []}

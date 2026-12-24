@@ -64,7 +64,7 @@
       "skill": "qa-mobile",
       "name": "mobile_static.py",
       "files": {
-        "mobile_static.py": "sha256:86aefa3bfb959a2c56045bd14e67fda121336c8ba5743331b54311fdbf07875e"
+        "mobile_static.py": "sha256:2e4be353a46952fca8954c78ac6f249be6d7726dc3a264a37d1099efd809bb98"
       },
       "path_options": [
         "--root"

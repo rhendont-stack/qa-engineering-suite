@@ -7,9 +7,9 @@ import stat
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import gitinfo, ledger, schema
+from . import gitinfo, ids, ledger, schema
 from .authority import key_status
-from .canonical import bounded_int, loads, sha256_bytes, sha256_file
+from .canonical import loads, sha256_bytes, sha256_file
 from .errors import QaError
 from .ledger import Problem
 from .workspace import Workspace, read_limited, write_atomic
@@ -178,7 +178,7 @@ def _latest_anchors(st: dict) -> Optional[Dict[str, dict]]:
     gates = st["gates"]
     if not gates:
         return None
-    return gates[max(gates, key=lambda gate_id: bounded_int(gate_id[len("GATE-"):]))].get("heads")
+    return gates[max(gates, key=lambda gate_id: ids.ledger_number(gate_id[len("GATE-"):], "GATE"))].get("heads")
 
 
 def _event_problems(ws: Workspace) -> List[Problem]:

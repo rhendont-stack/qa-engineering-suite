@@ -3,16 +3,18 @@ them, so every test here runs with the interpreter's own limit switched off: wha
 from __future__ import annotations
 
 import ast
+import collections
 import importlib.util
 import json
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 
 import pytest
 
-from helpers import LAUNCHER, REPO
-from qa import canonical, gitinfo, ids, ingest, ledger, trace, workspace
+from helpers import LAUNCHER, REPO, write_event_at
+from qa import authz, canonical, changes, config, gitinfo, ids, ingest, integrity, ledger, records, state, trace, workspace
 from qa.errors import QaError
 
 BOUND = 4300
@@ -20,7 +22,7 @@ PAST = "9" * (BOUND + 1)
 UNLIMITED = ["-X", "int_max_str_digits=0"]      # for a child interpreter; one without the limit ignores the option
 MIB = 1024 * 1024
 
-# (file, the line's text) -> why this parse needs no bound.
+# (file, the line's text) -> why this parse needs no bound. One entry stands for one parse: a second with the same text fails.
 REVIEWED = {
     ("shared/kernel/qa/redact.py", 'place[-1] = json.loads(source[start:end])'):
         "a key of an object in the kernel's own serialisation: a JSON string token, never a number",
@@ -41,6 +43,7 @@ REVIEWED = {
 }
 LOCAL_COPIES = {   # scripts that do not import the kernel and keep the bound themselves
     "skills/qa-frontend/scripts/static_ui_scan.py",
+    "skills/qa-mobile/scripts/mobile_static.py",
     "skills/qa-frontend/scripts/wcag_table.py",
     "skills/qa-security/scripts/sarif_triage.py",
 }
@@ -128,7 +131,7 @@ def test_reading_stays_fast_at_the_size_cap(tmp_path, kind):
 # --------------------------------------------------------------------------- every other parse
 
 def test_every_json_parse_of_project_data_is_bounded():
-    unbounded, seen = [], set()
+    unbounded, seen = [], collections.Counter()
     for path in sources():
         relative = path.relative_to(REPO).as_posix()
         text = path.read_text(encoding="utf-8")
@@ -153,14 +156,14 @@ def test_every_json_parse_of_project_data_is_bounded():
                 if any(k.arg == "parse_int" and isinstance(k.value, ast.Name) and k.value.id == "bounded_int" for k in node.keywords):
                     continue
                 key = (relative, lines[node.lineno - 1].strip())
-                seen.add(key)
+                seen[key] += 1
                 if key not in REVIEWED:
                     unbounded.append("%s:%d: %s" % (relative, node.lineno, key[1]))
         for node in ast.walk(tree):
             if parser(node) and id(node) not in bounded:       # handed on as a value: no call to read a keyword from
                 unbounded.append("%s:%d: %s" % (relative, node.lineno, lines[node.lineno - 1].strip()))
     assert not unbounded, "\n".join(unbounded)
-    assert set(REVIEWED) == seen, "a reviewed line that no parse has any more"
+    assert seen == collections.Counter(REVIEWED.keys()), "a reviewed line that now holds no parse, or more than one"
 
 
 def test_every_local_copy_of_the_bound_is_the_kernels():
@@ -235,9 +238,68 @@ def test_a_git_value_past_the_bound_is_not_read_as_false():
     assert not gitinfo._explicitly_false(b"0" * (BOUND + 1))
 
 
-def test_an_id_past_the_bound_is_refused(ws, actor, monkeypatch):
-    with pytest.raises(ValueError):
-        ids.split_ac_id("AC-001." + PAST)
-    monkeypatch.setattr(ledger, "iter_all_events", lambda _ws: [{"data": {"id": "FND-" + PAST}}])
-    with pytest.raises(ValueError):
-        ledger.next_human_id(ws, "FND")
+def refused_as_corrupt(prefix, call):
+    with pytest.raises(QaError) as refused:
+        call()
+    assert (refused.value.code, refused.value.details) == ("ledger_corrupt", {"prefix": prefix})
+    assert "9" * 100 not in str(refused.value)
+
+
+def test_an_id_past_the_bound_is_refused(trusted, monkeypatch):
+    """Every place that turns an id of the ledger into a number answers with the ledger's own refusal, never a bare error."""
+    st = state.load(trusted)
+    st["authorizations"] = {"a": {"id": "AUTH-" + PAST}}
+    refused_as_corrupt("AC", lambda: ids.split_ac_id("AC-001." + PAST))
+    refused_as_corrupt("AC", lambda: ids.split_ac_id("AC-%s.1" % PAST))
+    refused_as_corrupt("REQ", lambda: records._number("REQ-" + PAST))
+    refused_as_corrupt("AUTH", lambda: authz.check(st, config.load_config(trusted), activity="load-test",
+                                                   environment={"id": "local", "class": "local"}, now=datetime.now(timezone.utc)))
+    refused_as_corrupt("AUTH", lambda: changes._granting(st, "a.py"))
+    refused_as_corrupt("GATE", lambda: integrity._latest_anchors({"gates": {"GATE-" + PAST: {}}}))
+    assert trace._order("REQ-" + PAST) == (0, 0, "REQ-" + PAST)      # the matrix still orders it, last resort
+    for held in ("9" * BOUND, PAST):                                   # one at the bound leaves no room for the next
+        monkeypatch.setattr(ledger, "iter_all_events", lambda _ws, held=held: [{"data": {"id": "FND-" + held}}])
+        refused_as_corrupt("FND", lambda: ledger.next_human_id(trusted, "FND"))
+    monkeypatch.setattr(ledger, "iter_all_events", lambda _ws: [{"data": {"id": "FND-" + "9" * (BOUND - 1)}}])
+    assert ledger.next_human_id(trusted, "FND") == "FND-1" + "0" * (BOUND - 1)
+
+
+def test_a_command_over_a_ledger_with_such_an_id_is_refused_cleanly(trusted, actor, qa_cli):
+    write_event_at(trusted, actor, datetime.now(timezone.utc), "report.rendered",
+                   {"id": "RPT-" + PAST, "state_hash": "sha256:" + "0" * 64, "gate": None, "files": {}})
+    code, out = qa_cli("report", "render", env={"PYTHONINTMAXSTRDIGITS": "0"})
+    assert code not in (0, 70) and out["error"]["code"] == "ledger_corrupt", out
+    assert out["error"]["details"] == {"prefix": "RPT"} and "crash_log" not in out["error"]
+    assert not list(trusted.path("work").glob("crash-*"))
+
+
+# --------------------------------------------------------------------------- parsers that convert integers themselves
+
+APPLE_PLIST = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+               '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n<key>a</key>\n%s\n</dict>\n</plist>\n')
+
+
+@pytest.mark.parametrize("value", ["<integer>%s</integer>" % PAST, "<integer> -%s </integer>" % PAST,
+                                   "<integer><x>%s</x></integer>" % PAST], ids=["plain", "signed", "nested"])
+def test_a_property_list_integer_past_the_bound_is_unreadable(tmp_path, value):
+    path = tmp_path / "ios" / "App" / "Info.plist"
+    path.parent.mkdir(parents=True)
+    path.write_text(APPLE_PLIST % value)
+    done = run_script("skills/qa-mobile/scripts/mobile_static.py", tmp_path, "--root", ".", "--out", ".qa/work/mobile/m.sarif")
+    assert done.returncode == 0 and done.stderr == b"", done.stderr
+    assert json.loads(done.stdout)["unreadable"] == [{"path": "ios/App/Info.plist", "reason": "an integer of more than 4300 digits"}]
+
+
+def test_a_property_list_integer_at_the_bound_is_read(tmp_path):
+    path = tmp_path / "ios" / "App" / "Info.plist"
+    path.parent.mkdir(parents=True)
+    path.write_text(APPLE_PLIST % ("<integer>%s</integer>" % ("9" * BOUND)))
+    done = run_script("skills/qa-mobile/scripts/mobile_static.py", tmp_path, "--root", ".", "--out", ".qa/work/mobile/m.sarif")
+    assert done.returncode == 0 and json.loads(done.stdout)["unreadable"] == [], done.stdout
+
+
+def test_a_hunk_header_past_the_bound_is_refused(tmp_path):
+    (tmp_path / "d.diff").write_text("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +%s @@\n-a\n+b\n" % PAST)
+    done = run_script("skills/qa-regression-guard/scripts/test_weakening_scan.py", tmp_path, "--diff", "d.diff")
+    assert done.returncode == 2 and done.stderr == b"", done.stderr
+    assert json.loads(done.stdout)["error"]["code"] == "unreadable_diff"

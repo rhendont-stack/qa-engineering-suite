@@ -81,6 +81,7 @@ WORK_DIR = ".qa/work/mobile"
 EVIDENCE_DIR = "/qa-evidence"
 MAX_BYTES = 1024 * 1024
 MAX_DEPTH = 256
+MAX_INT_DIGITS = 4300  # the kernel's bound (canonical.py), kept here: this script does not import the kernel
 KEY_DEPTH = 4  # the deepest key path a rule reads: NSAppTransportSecurity, NSExceptionDomains, a domain, its key
 APPLE_PUBLIC_ID = "-//Apple//DTD PLIST 1.0//EN"
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
@@ -351,12 +352,35 @@ def plist_key_lines(root: Node) -> Dict[Tuple[Any, ...], int]:
     return found
 
 
+def long_integer(root: Node) -> bool:
+    """Whether an ``integer`` element holds more than ``MAX_INT_DIGITS`` digits, which ``plistlib`` would convert itself. The
+    text of any element inside it can be part of the number, so it is counted too; walked without recursion."""
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.tag != "integer":
+            stack.extend(node.children)
+            continue
+        parts: List[str] = []
+        inside = [node]
+        while inside:
+            here = inside.pop()
+            parts += here.text
+            inside.extend(here.children)
+        if len("".join(parts).strip().lstrip("+-")) > MAX_INT_DIGITS:
+            return True
+    return False
+
+
 def read_plist(data: bytes) -> Tuple[Dict[str, Any], Dict[Tuple[Any, ...], int], bool]:
     """``(values, key lines, binary)`` of a property list; ``Unreadable`` when it is refused or not a dictionary list."""
     binary = data.startswith(b"bplist00")
     lines: Dict[Tuple[Any, ...], int] = {}
     if not binary:
-        lines = plist_key_lines(parse_xml(data, plist=True))
+        tree = parse_xml(data, plist=True)
+        if long_integer(tree):
+            raise Unreadable("an integer of more than %d digits" % MAX_INT_DIGITS)
+        lines = plist_key_lines(tree)
     try:
         values = plistlib.loads(data)
     except Exception as exc:  # plistlib raises several types for a malformed list

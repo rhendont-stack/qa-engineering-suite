@@ -491,6 +491,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             repo = _change.Repo(os.getcwd())
             base, head = repo.resolve(args.base), repo.resolve(args.head or "HEAD")
             text = repo.diff(base, head)
+        hits = scan_diff(text)
     except ChangeError as error:
         return _change.refuse(error)
     except _change.workspace.FileTooLarge:
@@ -499,7 +500,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _change.refuse(ChangeError("unreadable_diff", "the diff file is not a regular file"))
     except OSError as exc:
         return _change.refuse(ChangeError("unreadable_diff", "the diff file could not be read: %s" % exc.strerror))
-    hits = scan_diff(text)
     counts: Dict[str, int] = {}
     for hit in hits:
         counts[hit["rule"]] = counts.get(hit["rule"], 0) + 1
