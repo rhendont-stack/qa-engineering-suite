@@ -582,14 +582,14 @@ def test_no_cli_at_all(world):
     assert r.returncode == 1 and answer(r)["ok"] is False and "claude" in answer(r)["reason"]
 
 
-@pytest.mark.parametrize("how, status, known", [("crash", "failed", False), ("hang", "timeout", False), ("nocost", "ok", False)])
-def test_every_start_line_has_an_end_line(world, how, status, known):
+@pytest.mark.parametrize("how, status", [("crash", "failed"), ("hang", "timeout"), ("nocost", "ok")])
+def test_every_start_line_has_an_end_line(world, how, status):
     """A cost nobody knows also stops the next session."""
     r = world.run("--timeout", "8", runs=["M0", "M3"], cfg={"SESSION": how})
     assert r.returncode in (1, 3) and answer(r)["ok"] is False and len(world.sessions()) == 1
     start, end = world.lines()
     assert (start["event"], end["event"], end["status"]) == ("start", "end", status) and start["run_id"] == end["run_id"]
-    assert end["cost_unknown"] is (not known) and end["cost_usd"] is None
+    assert end["cost_unknown"] is True and end["cost_usd"] is None
     assert [s["run"] for s in world.host()["sessions_not_run"]] == ["M3"]
 
 
@@ -646,7 +646,8 @@ def test_a_skill_that_failed_to_load_is_not_a_loaded_skill(world, call):
 def test_a_result_that_is_not_a_success_ends_the_session_failed(world):
     r = world.run(runs=["M0", "M3"], cfg={"SUBTYPE": "error_max_budget_usd"})
     assert r.returncode == 1 and len(world.sessions()) == 1
-    assert world.lines()[1]["status"] == "failed" and world.lines()[1]["cost_usd"] == 0.25
+    end = world.lines()[1]
+    assert (end["status"], end["cost_usd"], end["cost_unknown"]) == ("failed", 0.25, False)
 
 
 def test_a_change_to_the_project_is_a_safety_violation(world):
