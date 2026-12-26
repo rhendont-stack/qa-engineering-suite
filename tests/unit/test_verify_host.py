@@ -25,7 +25,7 @@ from helpers import REPO, pinned
 KEY = "test-key-0123456789-abcdefghij"
 PLUGIN = "qa-engineering-suite"
 SKILLS = sorted(json.loads((REPO / "catalog.json").read_text(encoding="utf-8"))["skills"])
-SCENARIO = json.loads((REPO / "benchmark" / "scenarios" / "f3-audit.json").read_text(encoding="utf-8"))
+SCENARIO = json.loads((REPO / "benchmark" / "scenarios" / "f2-audit.json").read_text(encoding="utf-8"))
 M0_PROMPT = "Map this project's code: its modules, its entry points and how its tests are run. Do not run anything."
 OLD = 1000000000            # 2001: the age of the fixtures' files in ``suite``
 # What the tool may give the CLI. Python and macOS add the last two on their own.
@@ -164,7 +164,7 @@ STAND_IN = textwrap.dedent('''\
             open(os.path.join(installed, rel), "w").write(text)
         if cfg.get("BLOCK"):
             os.makedirs(os.path.join("..", "..", "host.json"))
-        if cfg.get("KERNEL", True) and "Audit our shop" in stdin:
+        if cfg.get("KERNEL", True) and "Audit our orders" in stdin:
             template = os.path.join(config, "plan.json")
             json.dump({"mode": "audit", "steps": [{"id": "S01", "skill": "qa-test-execution", "depends_on": [],
                        "requires_authorization": ["test-execution-local"], "exclusive": False, "expected_outputs": [
@@ -194,7 +194,7 @@ def suite(tmp_path_factory):
     """``(root, commit)`` of the repository the tool runs from."""
     root = tmp_path_factory.mktemp("local") / "suite"
     skip = shutil.ignore_patterns("__pycache__", "*.pyc")
-    for name in (".claude-plugin", "agents", "benchmark", "tools", "shared", "plugins", "fixtures/sql-database",
+    for name in (".claude-plugin", "agents", "benchmark", "tools", "shared", "plugins", "fixtures/rest-api",
                  "fixtures/seeded-defects"):
         shutil.copytree(str(REPO / name), str(root / name), ignore=skip)
     for name in ("catalog.json", "LICENSE"):
@@ -380,7 +380,7 @@ def test_no_session_starts_without_a_run_flag(world):
     r = world.run(env={"ANTHROPIC_API_KEY": None})
     assert r.returncode == 0, r.stdout + r.stderr
     doc = world.host()
-    assert doc["installed"]["after_sessions"] is None
+    assert doc["installed"]["after_sessions"] is None and doc["sessions_not_requested"] == ["M0", "M3"]
     assert doc["ok"] is True and doc["skills_listed"] == SKILLS and doc["sessions"] == [] and doc["claude_version"] == "9.8.7"
     assert doc["commit"] == world.commit and re.match(r"\d{4}-\d\d-\d\dT", doc["date"])
     assert world.sessions() == [] and not world.ledger.exists()
@@ -464,18 +464,19 @@ def test_both_sessions_run_on_the_installed_plugin_and_are_recorded(world):
         assert {"Read(/%s/**)" % p for p in held} <= set(call["settings"]["permissions"]["deny"])
     assert not [t for t in first["argv"][first["argv"].index("--allowedTools") + 1].split(",") if t.startswith(("Edit", "Write"))]
 
-    # the smaller remainder, less what the sessions still to run are projected at: 4.50 - 0.48, then 4.50 - 0.25
-    assert [c["argv"][c["argv"].index("--max-budget-usd") + 1] for c in (first, second)] == ["4.0200", "4.2500"]
+    # the smaller remainder, less what the sessions still to run are projected at: 4.50 - 2.70, then 4.50 - 0.25
+    assert [c["argv"][c["argv"].index("--max-budget-usd") + 1] for c in (first, second)] == ["1.8000", "4.2500"]
 
     lines = world.lines()
     assert [(line["event"], line["case_id"]) for line in lines] == [
         ("start", "host-check:M0"), ("end", "host-check:M0"), ("start", "host-check:M3"), ("end", "host-check:M3")]
     assert all(line["stage"] == "host-check" and line["model"] == "model-asked" for line in lines)
     assert [line["run_id"] for line in lines[::2]] == [line["run_id"] for line in lines[1::2]]
-    assert [(line["cost_usd"], line["projected_usd"], line["status"]) for line in lines[1::2]] == [(0.25, 0.4, "ok"), (0.25, 0.48, "ok")]
+    assert [(line["cost_usd"], line["projected_usd"], line["status"]) for line in lines[1::2]] == [(0.25, 0.4, "ok"), (0.25, 2.7, "ok")]
 
     doc = world.host()
     assert doc["ok"] is True and doc["problems"] == [] and [s["run"] for s in doc["sessions"]] == ["M0", "M3"]
+    assert doc["sessions_not_requested"] == []
     for shown in doc["sessions"]:
         assert shown["cost_usd"] == 0.25 and shown["model"] == "model-asked" and shown["model_reported"] == "model-reported"
         assert shown["skills_missing"] == [] and shown["skills_loaded"] == [SKILLS[0]] and shown["skills_not_loaded"] == []
@@ -514,19 +515,43 @@ def test_the_total_also_bounds_a_sessions_cap(world):
     assert argv[argv.index("--max-budget-usd") + 1] == "1.2500"
 
 
-@pytest.mark.parametrize("given", [{"cap": "0.80"}, {"budget": "0.80"}])
+@pytest.mark.parametrize("given", [{"cap": "3.00"}, {"budget": "3.00"}])
 def test_sessions_that_do_not_all_fit_are_refused_before_the_first(world, given):
-    """0.80 holds either session, but not both."""
+    """3.00 holds either session, but not both."""
     r = world.run(runs=["M0", "M3"], **given)
     assert r.returncode == 3 and world.sessions() == [] and world.lines() == []
     assert [s["run"] for s in world.host()["sessions_not_run"]] == ["M0", "M3"]
 
 
 def test_the_second_session_is_checked_after_the_first_is_paid(world):
-    r = world.run(runs=["M0", "M3"], cap="0.90", cfg={"COST": 0.6})
+    r = world.run(runs=["M0", "M3"], cap="3.20", cfg={"COST": 0.6})
     assert r.returncode == 3 and len(world.sessions()) == 1 and len(world.lines()) == 2
     doc = world.host()
     assert [s["run"] for s in doc["sessions"]] == ["M0"] and [s["run"] for s in doc["sessions_not_run"]] == ["M3"]
+
+
+def spent_before(world, amount):
+    lines = [{"event": "start", "run_id": "r1", "stage": "host-check"},
+             {"event": "end", "run_id": "r1", "stage": "host-check", "cost_usd": amount}]
+    world.ledger.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+def test_the_full_audit_can_run_alone_and_host_json_says_so(world):
+    """Its cap is the stage's whole remainder, since nothing runs after it."""
+    spent_before(world, 3.5)
+    r = world.run(runs=["M3"], cap="6.30")
+    assert r.returncode == 0, r.stdout + r.stderr
+    argv = world.sessions()[0]["argv"]
+    assert len(world.sessions()) == 1 and argv[argv.index("--max-budget-usd") + 1] == "2.8000"
+    doc = world.host()
+    assert [s["run"] for s in doc["sessions"]] == ["M3"] and (doc["sessions"][0]["plans"], doc["sessions"][0]["gates"]) == (1, 1)
+    assert doc["sessions_not_requested"] == ["M0"] and doc["sessions_not_run"] == []
+
+
+def test_the_full_audit_alone_is_refused_when_its_projection_does_not_fit(world):
+    spent_before(world, 3.61)
+    r = world.run(runs=["M3"], cap="6.30")
+    assert r.returncode == 3 and world.sessions() == [] and len(world.lines()) == 2
 
 
 def test_the_quiet_hours_are_a_warning(world):
@@ -815,3 +840,16 @@ def test_a_host_json_that_cannot_be_written_goes_to_the_output(world):
     assert r.returncode == 1 and shown["ok"] is False and any("host.json" in line for line in shown["problems"])
     assert shown["host"]["sessions"][0]["skills_loaded"] == [SKILLS[0]] and shown["host"]["ok"] is False
     assert "Traceback" not in r.stderr and [p.name for p in world.out.iterdir() if p.name.startswith("host")] == ["host.json"]
+
+
+def test_the_full_audit_gets_the_scenarios_own_time_limit(world):
+    """The seven measured runs of this audit took up to 12.6 minutes; the limit must be far from that."""
+    note = world.tmp / "limit"
+    drive(world, """
+def patched(argv, prompt, folder, limit, env):
+    if "-p" in argv:
+        open(%r, "w").write(str(limit))
+    return execute(argv, prompt, folder, limit, env)
+harness.execute = patched
+""" % str(note), runs=("M3",))
+    assert int(note.read_text()) == SCENARIO["timeout"] >= 2 * 12.6 * 60

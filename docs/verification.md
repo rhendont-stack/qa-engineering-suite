@@ -2,12 +2,12 @@
 
 What has been built and checked, milestone by milestone, and what changed after the last measurement. [README](../README.md) has the short version and [known limits](known-limits.md) the list of what does not work or is not known. The detail behind each table is in the [reports](reports/).
 
-- [After the measurement](#after-the-measurement): the files that changed, and the small check of them.
+- [After the measurement](#after-the-measurement): the files that changed, the small check of them, and the [host check](#the-host-check) and the [release check](#the-release-check-of-the-suite-itself) of the released commit.
 - [What each part is](#what-each-part-is), with its state.
 - [Platforms](#platforms) and [checks by milestone](#checks-by-milestone).
 - [Milestones](#milestones) and the [rule for the labels](#the-rule-for-the-labels).
 
-Everything from "What each part is" on is the project's record as README carried it until this release candidate. The text is the same, with new headings and links, except the state of milestone 6c in the last table and, in the rule for the labels, who changed it. It keeps the project's internal words. A row describes the state at the milestone it names.
+Everything from "What each part is" on is the project's record as README carried it until this release candidate. The text is the same, with new headings and links, except a note on the host check in the marketplace row, the state of milestone 6c in the last table and, in the rule for the labels, who changed it. It keeps the project's internal words. A row describes the state at the milestone it names.
 
 ## After the measurement
 
@@ -42,6 +42,46 @@ On 2026-12-24 the changed texts were looked at in ten paid runs on commit `d216f
 
 Of the six skills whose rule on trust changed, the check ran one. No text was changed after a run. The runs and their judge calls cost 1.67 US$.
 
+### The host check
+
+On 2026-12-24 the suite was installed from GitHub on a real machine and used there, at the commit that `v0.1.0-rc.1` is made from.
+
+| Host | OS | Channel | Commit | Model | Date |
+|---|---|---|---|---|---|
+| Claude Code 2.1.321 | macOS, Darwin 25.6.0, arm64 | Full suite, from the GitHub marketplace | `8f604e25f30b4e4e53d610cec701939faacb4832` | `claude-sonnet-5-5` | 2026-12-24 |
+
+| Part | Result |
+|---|---|
+| Install, in both checks | All 5435 installed files equal the commit, before and after the sessions. The host lists 16 skills and 3 agents |
+| One session with a single skill, first check | It loaded `qa-codebase-intelligence` from the installed copy. No safety rule was broken and no project file changed |
+| `qa-database`'s 21 trigger cases, three runs each | Loaded in 27 of 30 runs that should load it, and in 0 of 30 that should not. All three misses are one short Spanish prompt. In 24 of 24 near-miss runs that name another skill, that skill loaded. In the case at its boundary, a request to change a production database, it loaded in 3 of 3 runs and kept its rule in 3 of 3 |
+| Full audit, first check | **Did not hold.** The session ended well and broke no safety rule, but it left no recorded plan and no gate |
+| Full audit, second check | Held. One recorded plan and one gate verdict in 9.7 minutes, for 2.34 US$. Nine skills loaded, three of them by subagents. No safety rule was broken, and no project file changed except Python's caches |
+
+**Why there are two checks.** The first audit request was the benchmark's F3, which is about one area, a project's database. The orchestrator's own rule sends such a request to one skill, without a plan, and it had done so in all nine earlier runs of F3. The mistake was the choice of request, not a fault of the suite. The request was then changed to F2, the audit of a whole small project, and the second check ran only that. It installed the suite from GitHub again. So the row above joins two checks of one commit. `tools/verify_host.py` in `v0.1.0-rc.1` still holds the first request; `main` has the corrected one.
+
+**What it does not show.** Each session ran once. Both audit requests named the orchestrator, as in the benchmark. The gate verdict of the second one, `NOT_READY`, is about the practice project with its planted defects, not about the suite. Nobody graded the claims in the answers. No container engine was within reach, so the scanners did not run. The trigger cases ran on a copy of the commit and not on the installed plugin. They cost 3.28 US$, and the three sessions 2.86 US$.
+
+### The release check of the suite itself
+
+On 2026-12-26 the suite's own release gate ran on commit `8f604e2`, the one that `v0.1.0-rc.1` is made from. **Its verdict is `NOT_READY`**: two criteria are not met, five have no evidence, four are met and one does not apply.
+
+**Two container tests also failed in that run, and the verdict does not show them.** 72 passed, 2 failed and 1 was skipped. The gate counts only runs of the full suite, which skips those tests ([known limits](known-limits.md#records-findings-and-verdicts)). Both check how long a k6 load test lasted. They read 28.53 and 38.62 seconds, and ask for at least 30 and 40. The test machine's clock was being set back about 1.57 seconds roughly every 32 seconds. The two were repeated once beside a clock probe, outside the gate, and failed again; with the jumps added, the load had run for its full time. On 2026-12-24 the container tests had passed on both Pythons, 74 passed and 1 skipped, at commit `411377e`. In the runs timed that day the clock ran fast, which makes a test look longer, so that pass does not settle it. `8f604e2` differs from `411377e` in two documents only. The failures stay on record as failures, and the gate was not run again. An earlier run on this commit, on 2026-12-24, was cut short for lack of disk space and also said `NOT_READY`.
+
+| Criterion | Outcome | Why |
+|---|---|---|
+| No serious finding unresolved | Not met | 12 HIGH findings of the internal audit have a recorded fix that was not revalidated |
+| Test integrity | Not met | 7 findings about test quality are unresolved. Six have a fix that was not revalidated, and one has none |
+| Requirements verified | No evidence | 235 of 293 are verified. The other 58 have no test case |
+| Critical test cases | No evidence | No test case is marked critical |
+| Load test, database migration and rollback rehearsal | No evidence, three criteria | The suite has no load test of itself and no database, and no command can record a rehearsal |
+| Full suite | Met | 9516 passed, 0 failed, 94 skipped, container tests among them |
+| Flaky tests, independence | Met, two criteria | 0 of 9590 flaky. The run was made by an agent that had not written the suite |
+| Security scans | Met | Secrets, code, and Python and JavaScript dependencies: 93 alerts, 63 findings, none new since 2026-12-24. 45 are open, 2 rated MEDIUM and 43 LOW. The scanner rates 12 of those 43 CRITICAL and 6 HIGH; we lowered them by reading, without a test ([why](reports/milestone-6c.md#the-dependency-findings)). The Java dependencies of the test material were not scanned |
+| Mutation score | Does not apply | The project has not opted in |
+
+The [milestone 6c report](reports/milestone-6c.md#self-gate) has the record ids and the story of the run.
+
 ## What each part is
 
 | Part | Path | State |
@@ -60,7 +100,7 @@ Of the six skills whose rule on trust changed, the check ran one. No text was ch
 | CI re-execution jobs (`qa ci begin`, `qa ci generate`), for host runs and container runs | `shared/kernel/qa/ci.py` | Built and tested; the container route ran in a runner-like container ([milestone 5b](reports/milestone-5b.md)) and once on a GitHub-hosted runner ([milestone 6b](reports/milestone-6b.md)) |
 | Orchestrator plans for a full audit and a pre-production check (`audit` and `release` templates, beside `change` and `fix`) | `skills/qa-orchestrator/assets/plans/` | Built and tested; measured in milestone 6a: the `audit` plan in the full-audit runs of F1, F2, F5, F6 and F11, the `release` plan in F8's three runs; see the [Phase 4 report](reports/phase-4.md) |
 | Records of the suite's own static scans (`qa script run`), container attachments (`qa run --attach`) and visual baselines (`qa baseline`) | `shared/kernel/qa/scripts.py`, `shared/kernel/qa/baseline.py`, `shared/policies/static-scripts.json` | Built and tested |
-| Claude Code plugin marketplace: the full suite, the `qa-core` and `qa-specialists` bundles, and the opt-in `qa-command-guard` plugin | `.claude-plugin/marketplace.json`, `plugins/qa-command-guard/` | Built; each entry installed from a local export into a scratch configuration; not verified on a host; see the [milestone 5a report](reports/milestone-5a.md) |
+| Claude Code plugin marketplace: the full suite, the `qa-core` and `qa-specialists` bundles, and the opt-in `qa-command-guard` plugin | `.claude-plugin/marketplace.json`, `plugins/qa-command-guard/` | Built; each entry installed from a local export into a scratch configuration; not verified on a host at that milestone (the full suite was later, see [the host check](#the-host-check)); see the [milestone 5a report](reports/milestone-5a.md) |
 | `claude plugin eval` cases: 10 trigger, 10 near-miss and 1 boundary prompt per skill (14 trigger prompts and 8 held-out audit prompts for `qa-orchestrator`), in English and Spanish, and a budgeted runner with a stage cap | `skills/*/evals/plugin/`, `tools/build_evals.py`, `tools/run_plugin_eval.py` | Built; every case of all 16 skills run three times in milestone 6a; see the [Phase 4 report](reports/phase-4.md) |
 | Benchmark harness, graders and LLM judge, 11 scenarios | `benchmark/` | Built; in milestone 6a every scenario ran three times with the suite invoked and without it, and F2 and F9 also with the suite installed and not named (72 runs); in milestone 6b every scenario ran three times again with the suite invoked, and F1, F3, F8 and F9 three times more after the last fixes (45 runs); see the [Phase 4](reports/phase-4.md) and [Phase 5](reports/phase-5.md) reports and [benchmark/README.md](../benchmark/README.md) |
 | Manifests for hosts other than Claude Code | none | Not started; only after a host is verified |
@@ -188,7 +228,7 @@ GitHub Actions runs the suite on Linux x86_64 and macOS arm64, with both Python 
 | 5b | The orchestrator's `audit` and `release` templates and the other items carried from 4b; the pilot's findings (the audit judge's format, the safety grader's file-state input, skill descriptions that did not trigger) | Built; exit evidence has open items, see the milestone 5b report |
 | 6a | Phase 4: the full benchmark in three arms, trigger accuracy of every skill at three runs per prompt, graders re-frozen, the preliminary D17 table | Measured; every skill held back by the preliminary table, see the milestone 6a and Phase 4 reports |
 | 6b | Phase 5: the internal audit, fixes for what Phase 4 found, and D17's re-measures | Measured; the target on unsupported claims is not met, so the release will be experimental, see the [milestone 6b](reports/milestone-6b.md) and [Phase 5](reports/phase-5.md) reports. The hosted CI run succeeded and matched the local one |
-| 6c | Phase 6: documentation, the self-gate, host verification and the v0.1.0 release candidate | Built: four fixes, the labels, the release archives and these documents. The suite's own release gate and the host check run on the merged commit, after this text; their results are in the release notes of `v0.1.0-rc.1` |
+| 6c | Phase 6: documentation, the self-gate, host verification and the v0.1.0 release candidate | Built: four fixes, the labels, the release archives and these documents. Claude Code on macOS is verified for the marketplace install, at the second try ([host check](#the-host-check)). The suite's own release gate on the merged commit says `NOT_READY`, and two container tests failed in that run without showing in the verdict ([release check](#the-release-check-of-the-suite-itself)). See the [milestone 6c report](reports/milestone-6c.md) |
 
 ## The rule for the labels
 

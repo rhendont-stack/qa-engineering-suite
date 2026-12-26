@@ -4,7 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0-rc.1]
+## [Unreleased]
+
+### Changed
+
+- README, the install guide, the known limits and the verification record give the result of the host check of `0.1.0-rc.1`: Claude Code on macOS, with the suite installed from the GitHub marketplace. They also give the verdict of the suite's own release check, `NOT_READY`, the two container tests that failed in that run, and the defect that keeps such failures out of a verdict.
+
+### Fixed
+
+- `tools/verify_host.py --run M3` asks for the audit of a whole project, the benchmark's F2. In `0.1.0-rc.1` it asks for F3, an audit of one area, which the suite answers with one skill and no plan, so that check could not hold. `host.json` now names the sessions that were not asked for.
+
+## [0.1.0-rc.1] - 2026-12-26
 
 ### Added
 
