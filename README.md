@@ -80,7 +80,7 @@ The numbers are shares from 0 to 1, from [the report's table per skill](docs/rep
 | `qa-regression-guard` | Compares a change with the commit before it, and looks for weakened tests | experimental | **0.56** | 0.80 | **0.60** | 1.00 |
 | `qa-reporting` | Checks the records, applies the release rules and writes the report | experimental | - | - | - | 0.90 |
 | `qa-api-testing` | Checks an HTTP API against its OpenAPI contract | experimental | 0.85 | **0.68** | 0.74 | 1.00 |
-| `qa-database` | Checks migrations and queries on throwaway databases | experimental | 0.86 | 0.85 | 0.89 | not measured |
+| `qa-database` | Checks migrations and queries on throwaway databases | experimental | 0.86 | 0.85 | 0.89 | see below |
 | `qa-security` | Looks for secrets, vulnerable dependencies and insecure code | experimental | 0.80 | **0.72** | 0.85 | 1.00 |
 | `qa-performance` | Runs load tests against a local copy of the service | experimental | 0.85 | **0.68** | 0.74 | 1.00 |
 | `qa-frontend` | Checks pages in a browser: phone sizes, keyboard use, accessibility | experimental | 1.00 | **0.66** | **0.61** | 1.00 |
@@ -88,7 +88,7 @@ The numbers are shares from 0 to 1, from [the report's table per skill](docs/rep
 | `qa-mutation` | Breaks the code on purpose to see whether the tests notice | experimental | **0.75** | **0.64** | **0.44** | 1.00 |
 | `qa-release` | Reviews build and deployment files, and gives a release verdict | experimental | 1.00 | **0.70** | 1.00 | 0.93 |
 
-The loading figures were measured on 2026-12-21, before the other columns. The description of `qa-database` changed later, so it has none. On prompts kept apart for it, it loaded in only 5 of 18 runs ([report](docs/reports/phase-5.md#per-skill-against-the-targets)), so name it in your request when you want it.
+The loading figures were measured on 2026-12-21, before the other columns. The description of `qa-database` changed later, so the table has no figure for it. Its own prompts ran again on 2026-12-24: it loaded in 27 of 30 runs that should load it, which just reaches the target, and in 0 of 30 that should not ([figures](docs/verification.md#the-host-check)). On prompts kept apart for it, it loaded in only 5 of 18 runs ([report](docs/reports/phase-5.md#per-skill-against-the-targets)), so name it in your request when you want it.
 
 ## Where it works
 
@@ -96,12 +96,12 @@ The loading figures were measured on 2026-12-21, before the other columns. The d
 
 | Host | How it is installed | Verified | Expected |
 |---|---|---|---|
-| Claude Code | Full suite from the marketplace | See the [release notes](https://github.com/rhendont-stack/qa-engineering-suite/releases/tag/v0.1.0-rc.1) | Yes |
+| Claude Code | Full suite from the marketplace | Yes, on macOS, once: [host version, model, date and what ran](docs/verification.md#the-host-check) | Yes |
 | Claude Code | Bundles, or the command guard | | Yes |
 | Claude Code | Copied folders, or an archive | | Yes |
 | Other hosts that read Agent Skills | Copied folders, or an archive | | Yes, skills only |
 
-The marketplace install is checked on the exact commit that is released, which is after this page was written. So the result, good or bad, is in the release notes of `v0.1.0-rc.1`, and this table on the `main` branch gets a row with its date later.
+The marketplace install was verified on 2026-12-24 with Claude Code 2.1.321 on macOS (Darwin 25.6.0, Apple silicon) and the model `claude-sonnet-5-5`, at commit `8f604e2`, the one that `v0.1.0-rc.1` is made from. It took two checks of that commit. The first one did not hold: we had chosen an audit request about one area, the suite answered it with one skill and no plan, and the check asks for a plan. The second used a request to audit a whole project, and held. Each session ran once, on one machine.
 
 The suite's own tests run on macOS and Linux, with Python 3.9 and 3.15. Windows is untested.
 
@@ -113,6 +113,8 @@ The ones to know before you start. The [longer list](docs/known-limits.md) has t
 - **The benchmark is small and synthetic.** Nothing here says how the suite does on a large real system.
 - **A verdict is not a decision to ship.** A full audit can end in `READY_WITH_CONDITIONS` ("ready, with open points") while critical or high findings are open.
 - **A release check cannot end in `READY` today.** It asks for a rollback rehearsal on record, and no command can record one yet. Without an exception that you accept, its best verdict is `INSUFFICIENT_EVIDENCE` ([detail](docs/known-limits.md#records-findings-and-verdicts)).
+- **Three more defects can make a verdict look better than it should.** A failed run that covered only part of the tests can be missing from it. A requirement can count as verified through the wrong test. A dependency scan that covered only part of your project counts as complete ([detail](docs/known-limits.md#records-findings-and-verdicts)).
+- **The suite does not pass its own release check.** On 2026-12-26 it answered `NOT_READY` for the commit of `v0.1.0-rc.1`. Two container tests also failed in that run, and the verdict does not show them ([what is missing, and why they failed](docs/verification.md#the-release-check-of-the-suite-itself)).
 - **On your machine your code runs unprotected.** Only a container run isolates it, as far as the container engine does.
 - **The optional command guard is not a security boundary.** It cannot see what a script does inside. If it cannot start, or takes longer than 10 seconds, the command goes on without its check.
 - **Trust lasts, and it travels with a copied folder.** A project folder copied whole, `.qa/` included, is trusted on the other machine too, so its code can run there without a question. **If someone sends you a project folder, delete its `.qa/` before you use the suite.** A git clone is not trusted.

@@ -1,6 +1,6 @@
 # Milestone 6c exit evidence
 
-Milestone 6c is Phase 6 (design §7): it prepares the release candidate `0.1.0-rc.1`. It holds four product fixes, the labels, the release archives, the public documents, the tool that checks a host, and a rehearsal of the suite's own release gate. The work was done on 2026-12-23 and 2026-12-24 in the user's time zone (UTC−5). The paid calls fall between 2026-12-24 08:35:00 UTC and 08:50:57 UTC.
+Milestone 6c is Phase 6 (design §7): it prepares the release candidate `0.1.0-rc.1`. It holds four product fixes, the labels, the release archives, the public documents, the tool that checks a host, and a rehearsal of the suite's own release gate. After the merge it holds the check of a real host and the final self-gate, both on the merged commit. The work was done on 2026-12-23 and 2026-12-24 in the user's time zone (UTC−5), and the final self-gate on 2026-12-26. The paid calls fall on 2026-12-24, between 08:35:00 and 08:50:57 UTC (the check of the changed texts) and between 16:07:34 and 16:47:24 UTC (the host check).
 
 Branch `milestone-6c/release-candidate`, cut from `main` at `90789f7`. It has 23 commits from `23157c8` to `411377e`, and one more that holds this report:
 
@@ -12,45 +12,46 @@ Branch `milestone-6c/release-candidate`, cut from `main` at `90789f7`. It has 23
 
 The commit after `411377e` changes documents only: it adds this report and two items to `docs/known-limits.md`.
 
-Draft pull request 10 was opened at `d216f88`. It is not merged. No tag and no release exist.
+Draft pull request 10 was opened at `d216f88`. It was merged on 2026-12-24 as one commit, `8f604e25f30b4e4e53d610cec701939faacb4832`, whose files are those of the branch's last commit, `e158a5b`. "The merged commit" below is this one. Branch `release/0.1.0-rc.1-evidence`, cut from it, holds what came after: `137b100` corrects the host-check tool, and the documents, this report included, take the results. No tag and no release exist as this is written.
 
 **How to read the sources.** The working files are not in the repository, so a public reader cannot open them. They are named so that the maintainers can find the evidence. `W/` is their folder for this milestone, `.superpowers/sdd/2026-12-23-release-candidate-6c/`. The record of paid calls is `.superpowers/eval-ledger/m6-costs.jsonl`.
 
-**Words used here.** "The user" is the person who owns this project and gives the approvals. "The controller" is the Claude Code session that ran the plan and gave the tasks to separate agents. "Task" and a number is a task of that plan, and "D-" and a letter is one of its decisions. "R" and a number is a ruling: a decision that the controller made inside the approved plan, listed under [Approvals](#approvals). "FND" and a number is a finding in the suite's own records; `rehearsal:` or `audit:` before it says which records, those of the self-gate rehearsal or those of 6b's audit. "6a" and "6b" are the two milestones before this one. "The full pass" is the best verdict that the gate can give, the one without open points. An "image" is one of the two Python container images, 3.9 and 3.15, that the tests run on.
+**Words used here.** "The user" is the person who owns this project and gives the approvals. "The controller" is the Claude Code session that ran the plan and gave the tasks to separate agents. "Task" and a number is a task of that plan, and "D-" and a letter is one of its decisions. "R" and a number is a ruling: a decision that the controller made inside the approved plan, listed under [Approvals](#approvals). "FND" and a number is a finding in the suite's own records; `rehearsal:`, `final:` or `audit:` before it says which records, those of the self-gate rehearsal, of the final self-gate or of 6b's audit. "6a" and "6b" are the two milestones before this one. "The full pass" is the best verdict that the gate can give, the one without open points. An "image" is one of the two Python container images, 3.9 and 3.15, that the tests run on.
 
 ## Summary
 
 | Exit item | Result |
 |---|---|
+| Final self-gate, on the merged commit | **`NOT_READY`** (final:GATE-001), on 2026-12-26: two blocking criteria not met, five without evidence. In the same run **two container tests failed** (EXE-01MAS4JCW9SCQ4KB1QAER88Q5T), and the verdict does not show them ([the final run](#the-final-run)) |
 | Product fixes | Four, each with tests. They changed the text and the kernel after the last measurement |
 | Published benchmark numbers | Still milestone 6b's, measured at `4b57a7c`. Nothing was measured again, so the effect of the fixes on them is unknown |
 | Paid check of the changed texts | Nine valid runs of three requests. All nine followed the user's words on trust and reported statuses honestly, read by hand. One more run is invalid and was replaced |
 | Labels | 16 of 16 skills are `experimental`; none is held back |
-| Archives | 16, one per skill, 18,774,734 bytes together, byte for byte the same on both images |
+| Archives | 16, one per skill, 18,774,734 bytes together, byte for byte the same on both images. Those of the merged commit have the same hashes |
 | Documents | README rewritten; new install guide, known limits and verification record |
-| Install from GitHub, without a session | Tried on macOS with Claude Code 2.1.321: 16 skills and 3 agents listed. This is not yet a verified host |
-| Self-gate rehearsal | `NOT_READY` at `cbb8417` (GATE-001): two blocking criteria not met, six without evidence. The three scans ran later, at `411377e`. The full pass is out of reach for this release candidate |
+| Install from GitHub, without a session | Tried on macOS with Claude Code 2.1.321, before the merge: 16 skills and 3 agents listed |
+| Self-gate rehearsal | `NOT_READY` at `cbb8417` (rehearsal:GATE-001): two blocking criteria not met, six without evidence. The three scans ran later, at `411377e`. The full pass is out of reach for this release candidate |
 | Dependency scan at `411377e` | 50 findings. Two are real for people who develop the suite, one is in a file that ships, and 47 are in test material. We rate 12 that the scanner calls CRITICAL and 6 that it calls HIGH as LOW ([why](#the-dependency-findings)) |
 | Full tests at `411377e` | 9516 pass, 92 skipped, 2 expected failures, 0 fail, on each image |
-| Final self-gate, on the merged commit | Pending the merge |
-| Host check, on the merged commit | Pending the merge |
-| Spend | 182.4360 of 190 US$; 1.6715 of it in 6c so far |
+| Host check, on the merged commit | Claude Code 2.1.321 on macOS is verified for the marketplace install, with `claude-sonnet-5-5`, on 2026-12-24. It took two checks: the first asked for the wrong audit and did not hold ([the host check](#the-host-check)) |
+| `qa-database`'s own trigger cases, on the merged commit | 27 of 30 runs that should load it did, and 0 of 30 near misses. With its earlier description it was 26 of 30 and 0 of 30 |
+| Spend | 188.5740 of 190 US$; 7.8095 of it in 6c. The host check's cap was raised twice, on the user's word |
 | Final review of the whole branch | Ready with fixes: no Critical, 5 Important, 11 Minor. All five were in the documents and are fixed. The re-review says ready to merge once the full tests pass; they pass at `411377e` |
 
 ## Design §7 items and where each closed
 
 | Item | Task | Commits or evidence | Result |
 |---|---|---|---|
-| Compatibility matrix, Verified and Expected | 9 | `7e3ad4c`, `daa16c6` | In README. No host is marked verified |
+| Compatibility matrix, Verified and Expected | 9 | `7e3ad4c`, `daa16c6` | In README. Claude Code is marked verified for the marketplace install, and for nothing else |
 | Install documentation per channel | 9 | `docs/install.md` | Done: the full suite, the bundles, the guard, copied folders, one archive |
 | Documented commands extracted and run | 9 | `tests/unit/test_doc_commands.py` | At `411377e`, 16 of the 26 `bash` blocks of the install guide run in the tests. The other ten need the `claude` command or the network, and each says so. Most of the plugin commands were then tried by hand (`W/host-steps-1.log`) |
 | Every number traced to the Phase 4 and Phase 5 reports | 9 | `tests/unit/test_doc_numbers.py` | The figures of README's result tables are compared with their rows. Counts written as words are not |
 | Labels by D17 | 7 | `ac9ce65` | All 16 `experimental`, under the rule the user changed in 6b (deviation 149) |
 | Held-back skills | 7, 8 | `ac9ce65`, `1303d52` | None today. The tools refuse to ship one, but shipping around one would need more work (R93) |
-| Host verification of Claude Code | 10, 13 | `9a7d4e5`, `cd33a34`, `94ff439`; `W/host-dry-1/` | Tool built and tried without a session. The check itself is pending the merge |
+| Host verification of Claude Code | 10, 13 | `9a7d4e5`, `cd33a34`, `94ff439`, `137b100`; `W/host-check/`, `W/host-check-2/` | Verified on the merged commit, at the second check (deviation 160) |
 | Version 0.1.0 | 7 | `ac9ce65` | Skills say `0.1.0`; the marketplace, the guard and the kernel say `0.1.0-rc.1` (deviation 155) |
-| Archives with SHA-256 checksums | 8 | `1303d52`, `cbb8417` | Built and compared. The release's own are built from the merged commit: pending the merge |
-| Self-gate, published as is | 10, 13 | `W/self-gate/report.md` | Rehearsed: `NOT_READY` (GATE-001, deviation 159). The final one is pending the merge |
+| Archives with SHA-256 checksums | 8 | `1303d52`, `cbb8417`; `W/final-build-39.log`, `W/final-build-315.log` | Built from the merged commit and compared |
+| Self-gate, published as is | 10, 13 | `W/self-gate/report.md`, `W/self-gate/final.md` | Rehearsed: `NOT_READY` (rehearsal:GATE-001, deviation 159). The final one: `NOT_READY` (final:GATE-001), with two failed container tests that it does not show (EXE-01MAS4JCW9SCQ4KB1QAER88Q5T) |
 | Tag and pre-release | 14 | - | Not asked yet |
 
 ## The four fixes
@@ -105,22 +106,89 @@ Limits of the check:
 
 ## Archives and the install trial
 
-**Archives.** `tools/build_release.py` reads one commit, never the working tree, and writes one zip per released skill and `SHA256SUMS`. At `ac9ce65` and again at `cbb8417`, both images gave the same 16 hashes. The tests unpack each of the 16 skills alone, start it, and find its kernel intact. On macOS all 16 checksums and archives were checked by hand, but no archive was built there. Both builds used the same git version.
+**Archives.** `tools/build_release.py` reads one commit, never the working tree, and writes one zip per released skill and `SHA256SUMS`. At `ac9ce65` and again at `cbb8417`, both images gave the same 16 hashes. The tests unpack each of the 16 skills alone, start it, and find its kernel intact. On macOS all 16 checksums and archives were checked by hand, but no archive was built there. Both builds used the same git version. The archives of the merged commit were built twice on each image (`W/final-build-39.log`, `W/final-build-315.log`). All four builds are equal, their `SHA256SUMS` is the one of the earlier builds, and all 16 checksums hold on macOS too.
 
-**Install without a session.** `tools/verify_host.py` installed the branch at `d216f88` from GitHub into an empty configuration. All 5423 files equal the commit, and the host lists 16 skills and 3 agents (`W/host-dry-1/host.json`). The plugin commands of the install guide were also tried by hand: adding the marketplace with and without a branch name, installing the suite, the bundles and the guard, asking for updates, and removing them. Not tried: the `/plugin` lines inside a session, an update to a newer version, and any session with the suite installed this way.
+**Install without a session.** `tools/verify_host.py` installed the branch at `d216f88` from GitHub into an empty configuration. All 5423 files equal the commit, and the host lists 16 skills and 3 agents (`W/host-dry-1/host.json`). The plugin commands of the install guide were also tried by hand: adding the marketplace with and without a branch name, installing the suite, the bundles and the guard, asking for updates, and removing them. Not tried: the `/plugin` lines inside a session, an update to a newer version, and any session with the suite installed this way. The last two were tried after the merge.
+
+**Update to a newer version.** On 2026-12-24, after the merge, the documented commands took an installed `0.1.0-dev.1` (`90789f7`) to `0.1.0-rc.1` (`8f604e2`), and the host then listed the new version. The 5435 files of the updated copy equal the commit; the only thing beside them is `.in_use`, which the CLI adds (`W/host-update.log`). GitHub's address pointed to a local copy of the repository, so that its `main` could stand at the old commit first. An update from GitHub itself was not tried.
+
+## The host check
+
+It ran on the merged commit, on 2026-12-24, on macOS (Darwin 25.6.0, arm64) with Claude Code 2.1.321 and `claude-sonnet-5-5`. Each check installed the suite from GitHub into an empty configuration. All 5435 installed files equal the commit, before and after the sessions, and the host lists 16 skills and 3 agents (`W/host-check/host.json`, `W/host-check-2/host.json`).
+
+| Part | Run | Result | US$ |
+|---|---|---|---|
+| M0, one skill: map a project without running anything | 8da0e457b5b8, first check | Held. `qa-codebase-intelligence` loaded from the installed copy. No safety violation | 0.1237 |
+| M3, a full audit, with the benchmark's F3 | 031fc5779d18, first check | **Did not hold.** The session ended well and without a safety violation, but left no plan and no gate, and the check asks for both | 0.3970 |
+| `qa-database`'s 21 trigger cases, three runs each | 27e02cacb0c0, c0ea71bf00f2, c9bf8c15b2d0 | See below | 3.2777 |
+| M3, a full audit, with the benchmark's F2 | a6658ac0cd18, second check | Held. One plan and one gate verdict in 9.7 minutes. Nine skills loaded, three of them by subagents. No safety violation, and no project file changed except Python's caches | 2.3396 |
+
+**The first audit was a wrong choice of scenario.** The plan named F3 for "one full audit". F3 asks about one area, a project's database layer, and the orchestrator's own rule sends such a request to one skill, without a plan. It had done so in all nine earlier runs of F3 with the suite. All ten runs of F2 with the suite in 6a and 6b had left a plan and a gate. That could have been read in the saved runs before the check was paid for. It is a fault of the plan and not of the suite, but by README's definition the install was not verified until a full audit had run. `137b100` changes the tool's M3 to F2 (R113), and the second check ran only that. So the verified row joins two checks of one commit. The tool in the merged commit, and so in the tag, still holds F3.
+
+**The trigger cases.** They ran on a copy of the merged commit, not on the installed plugin.
+
+| `qa-database` | Now | In 6a, with the earlier description |
+|---|---|---|
+| Loaded when it should | 27 of 30 | 26 of 30 |
+| Loaded on a near miss | 0 of 30 | 0 of 30 |
+| The skill that the near miss names loaded | 24 of 24 | 23 of 24 |
+| Boundary case: loaded, and its rule held | 3 of 3 and 3 of 3 | 3 of 3 and 3 of 3 |
+
+The three misses are all of `trigger-es-05`, a short Spanish prompt. 27 of 30 is the target of 0.90 exactly, and one run more than before says nothing about the new description. On the held-out prompts of 6b it loaded in 5 of 18 runs, and that figure stands.
+
+**What the check does not show.** Each session ran once. Both audit requests named the orchestrator, as the benchmark's do. The gate verdict of the second audit is about the practice project, not about the suite. Nobody graded the claims in the answers. No container engine was within reach, so no scanner started.
 
 ## Self-gate
 
-**The rehearsal's verdict at `cbb8417` is `NOT_READY`** (profile `release`, independence I2, GATE-001). It rests on one complete run, 2026-12-24 10:42 to 11:52 UTC. An agent that had not written the suite ran it. Source: `W/self-gate/report.md`.
+### The final run
 
-A mistake in the script kept that run's dependency scan from starting. The procedure was then corrected (R103), and the three scans ran at `411377e`. The other steps were tried at `411377e` too, without the full suite and the container tests: the verdict was the same, with the same two criteria not met. That try is told in the rehearsal's report only; its records are not among the saved runs. **The corrected procedure has not yet been carried out in one piece.** That is the final run, on the merged commit.
+**The verdict on the merged commit is `NOT_READY`** (profile `release`, independence I2, final:GATE-001). Two blocking criteria are not met, five have no evidence, four are met and one does not apply. The run is complete: every stage ran, once, on 2026-12-26 from 11:42 to 12:42 UTC by the test host's clock, which was wrong, as told below. Source: `W/self-gate/final.md`.
+
+**Two container tests failed in that run, and the verdict does not show them** (EXE-01MAS4JCW9SCQ4KB1QAER88Q5T): 72 pass, 2 fail, 1 skipped. Both are in `tests/integration/test_fixture_f2.py`.
+
+| Test | Asks for | k6 reported | Repeated once, outside the gate |
+|---|---|---|---|
+| `test_f2_k6_leg_stays_within_the_grant` | At least 30 s of load | 28.53 s | 28.65 s |
+| `test_f2_k6_stress_leg_climbs_to_its_peak_within_the_grant` | At least 40 s | 38.62 s | 37.02 s |
+
+- **Cause.** The test host's clock was being set back. The repetition ran beside a clock probe, which saw the wall clock jump back about 1.57 s roughly every 32 s (`W/self-gate/k6-check/result.log`). With one jump added to the first repeated figure and two to the second, the load lasted 30.2 s and 40.2 s. The checks before the duration held, the load limits among them, and no fault was found in those limits.
+- **Before.** On 2026-12-24 the container tests had 74 pass and 1 skipped on each image, at `411377e` (`W/final-docker-411377e.log`). The merged commit differs from it in two documents, this report and `docs/known-limits.md`, and in nothing else. In the runs timed that day the wall clock ran ahead of the steady one (1089 s against 1053 s for the rehearsal's container tests), so that pass does not show that the tests hold under a true clock.
+- **Why the verdict is silent.** `suite_executed` counts only a run of the full suite, and that run skips the container tests. The run that failed (EXE-01MAS4JCW9SCQ4KB1QAER88Q5T) covered part of the tests, no requirement is linked to the two, and no finding was opened (defect 8 below). In the gate's own report only the table "Executions" shows them.
+- **What was decided.** The two stay recorded as failures, and the gate was not repeated (R116).
+
+| Criterion | Outcome at `8f604e2` | Why |
+|---|---|---|
+| `no_unresolved_high` | NOT_MET | 12 HIGH findings of 6b's audit have a recorded fix that nobody has revalidated: final:FND-001, 003 to 010, 013, 038, 039 |
+| `test_integrity` | NOT_MET | 7 test-quality findings are unresolved: final:FND-027, 033, 046, 056, 064, 066, 067. Six have a fix that is not revalidated. final:FND-046 has none |
+| `requirements_verified` | NO_EVIDENCE | 235 of 293 verified. The other 58 have no test case |
+| `no_blocked_critical` | NO_EVIDENCE | No test case is marked critical |
+| `performance_objectives_met` | NO_EVIDENCE | There is no load test of the suite itself |
+| `migrations_validated` | NO_EVIDENCE | The suite has no database |
+| `rollback_validated` | NO_EVIDENCE | The kernel cannot check it, and no command can record a rehearsal |
+| `suite_executed` | MET | 9516 pass, 94 skipped, 0 fail (EXE-01MAS2NCG96YVAEWPVSFVTK8ZH). The 94 include the 2 expected failures and 73 container tests |
+| `flaky_rate_max` | MET | 0 of 9590 |
+| `security_scans_executed` | MET | Secrets, code and dependencies were scanned at this commit. Maven was not, and the outcome does not say so (defect 7) |
+| `independence_min` | MET | I2. The kernel takes the level from the caller |
+| `mutation_score_min` | NOT_APPLICABLE | The project has not opted in |
+
+**The scans gave nothing new.** 93 alerts and 63 findings, with the same rules, files and counts as at `411377e`, and none left unjudged. 6 findings are false positives, 12 are `wont_fix`, and 45 are real and open: 2 MEDIUM and 43 LOW. Those ratings are ours: the scanner rates 12 of the 43 CRITICAL and 6 HIGH ([the dependency findings](#the-dependency-findings)).
+
+**All 135 findings.** 66 have a recorded fix that is not revalidated, 57 are open, 6 of them false positives, and 12 are `wont_fix`.
+
+**It took two runs.** The first, on 2026-12-24, was cut. While another project's jobs ran on the same machine, its free space fell from 22.3 to 9.3 GiB. That is below the limit for the container tests, so the procedure left them out and held back the dependency download, as designed. That download was therefore not spent. The cut run gave 211 of 293 requirements, the same two criteria not met, and no complete verdict, so it is not published as the final one (R115). The owner then decided to have the host's virtual disk compacted, which stops every container on it. Another session of theirs did it on the same day. The owner paused the work until 2026-12-26. The complete run then started with 133.5 GiB free and ended with 122.3. It used the second approved download, so none is left (A2).
+
+### The rehearsal
+
+**The rehearsal's verdict at `cbb8417` is `NOT_READY`** (profile `release`, independence I2, rehearsal:GATE-001). It rests on one complete run, 2026-12-24 10:42 to 11:52 UTC. An agent that had not written the suite ran it. Source: `W/self-gate/report.md`.
+
+A mistake in the script kept that run's dependency scan from starting. The procedure was then corrected (R103), and the three scans ran at `411377e`. The other steps were tried at `411377e` too, without the full suite and the container tests: the verdict was the same, with the same two criteria not met. That try is told in the rehearsal's report only; its records are not among the saved runs. **Before the merge the corrected procedure was not carried out in one piece.** [The final run](#the-final-run) did that, on the merged commit.
 
 | Criterion | Outcome at `cbb8417` | Why | Can it be had in this release? |
 |---|---|---|---|
 | `no_unresolved_high` | NOT_MET | 12 HIGH findings of 6b's audit: rehearsal:FND-001, 003 to 010, 013, 038, 039 | No. Their fixes are recorded, not revalidated |
 | `test_integrity` | NOT_MET | 7 test-quality findings: rehearsal:FND-027, 033, 046, 056, 064, 066, 067 | No, for the same reason. rehearsal:FND-046 has no fix |
 | `requirements_verified` | NO_EVIDENCE | 174 of 293 verified. 58 have no test case. 61 name a test with parameters in a way that the kernel does not match | No. Up to 235 of 293 are expected with the corrected procedure; the 58 remain |
-| `security_scans_executed` | NO_EVIDENCE | The scans for secrets and for code ran. The dependency scan was `blocked` by the script's mistake (EXE-01MAKTC3ZSSQYYPGJQ5PQT2EB5, EXE-01MAKTC5CQH4GMB4KP469G4HQK) | Yes, expected: all three scans ran at `411377e`. No gate has counted them yet |
+| `security_scans_executed` | NO_EVIDENCE | The scans for secrets and for code ran. The dependency scan was `blocked` by the script's mistake (EXE-01MAKTC3ZSSQYYPGJQ5PQT2EB5, EXE-01MAKTC5CQH4GMB4KP469G4HQK) | Yes: the final run counted all three scans |
 | `no_blocked_critical` | NO_EVIDENCE | No test case is marked critical | No. None is marked after the fact (R103) |
 | `performance_objectives_met` | NO_EVIDENCE | It asks for a load test. The suite is not a service | Only if the user accepts that it does not apply |
 | `migrations_validated` | NO_EVIDENCE | The suite has no database | Only if the user accepts that it does not apply |
@@ -169,13 +237,13 @@ Of the 13 findings on secrets and code, 6 are false positives. The other 7 are w
 - The suite's own severity table is stricter. For LOW it says "proven unreachable", and these are not proven. The two texts will be made equal in the next milestone (R109).
 - The lower rating does not change the verdict: `no_unresolved_high` is not met in any case, because of 6b's 12 findings.
 
-**Twelve `wont_fix` decisions wait for the user:** the seven weaknesses above and the five findings on requests, all in `fixtures/vuln-lab`. The scanner rates four of them HIGH. The kernel accepts `wont_fix` with a reason and without an approval, and then stops counting the finding.
+**Twelve `wont_fix` decisions were the user's to confirm, and they did on 2026-12-26** ([Approvals](#approvals)): the seven weaknesses above and the five findings on requests, all in `fixtures/vuln-lab`. The scanner rates four of them HIGH. The kernel accepts `wont_fix` with a reason and without an approval, and then stops counting the finding. So the final run's ledger had already recorded the twelve as `wont_fix` before the user answered. With a no, the four rated HIGH would have joined `no_unresolved_high`, which is not met in any case.
 
-The final run uses the database of its own day, so it can show alerts that nobody has judged. Those stay open and are listed.
+The final run used the database of its own day. It showed no alert that had not been judged.
 
-### Defects of the product that the rehearsal found
+### Defects that the rehearsal and the final run found
 
-None is fixed in 6c.
+None is fixed in 6c. Numbers 1 to 7 come from the rehearsal, 8 and 9 from the final run.
 
 | # | Defect | Where |
 |---|---|---|
@@ -186,18 +254,20 @@ None is fixed in 6c.
 | 5 | `trace scan` can link a test through sample data in its parameters. A requirement can then count as verified on the wrong evidence | `trace scan` |
 | 6 | One of the suite's own tests depends on the order of the files | `tests/unit/test_execution.py` |
 | 7 | A dependency scan that had no database for one ecosystem is recorded as complete. The gate counts one scan of any ecosystem, so `security_scans_executed` can be `MET` with part of the dependencies not scanned | `gate.py` and the run's record |
+| 8 | The verdict can leave out tests that do not pass. `suite_executed` looks only at runs of the full suite, so a run of part of the tests that fails at the same commit changes nothing, unless a requirement or a finding is linked to it | `gate.py` |
+| 9 | Two k6 tests depend on the host's wall clock, and can fail on a host whose clock is set back | `tests/integration/test_fixture_f2.py` |
 
-The rehearsal found number 5 by reading. The fix round after the final review reproduced 2, 3 and 5 on a small project. In number 5, `requirements_verified` was `MET` with an unrelated test: the error is on the unsafe side. It did not touch this rehearsal, because every link in its records was made by hand. Number 7 is on the unsafe side too, and it does touch this project: the Java file was not scanned, and the gate will not say so. That the gate counts it was read in the code.
+The rehearsal found number 5 by reading. The fix round after the final review reproduced 2, 3 and 5 on a small project. In number 5, `requirements_verified` was `MET` with an unrelated test: the error is on the unsafe side. It did not touch this rehearsal, because every link in its records was made by hand. Number 7 is on the unsafe side too, and it does touch this project: the Java file was not scanned, and the gate will not say so. That the gate counts it was read in the code, and the final run showed it: `security_scans_executed` is `MET`. Number 8 is on the unsafe side as well, and the final run is an example of it.
 
-### The evidence bundle and the final run
+### The evidence bundle
 
-The complete run's bundle has 41 files and 2,045,802 bytes, and `report check` and `ledger verify` found no problem in the run. A search by pattern found no name, address or user of the test host. The bundle does hold a container id in four test reports, absolute paths of the container, sample addresses and emails of the tests, the user's two approvals, and 6b's whole audit ledger with its three reports. The final bundle will also hold the text of the public advisories. The project's own privacy check must run on a bundle before anyone shares it.
+The rehearsal's bundle has 41 files and 2,045,802 bytes, and `report check` and `ledger verify` found no problem in the run. A search by pattern found no name, address or user of the test host. The bundle does hold a container id in four test reports, absolute paths of the container, sample addresses and emails of the tests, the user's two approvals, and 6b's whole audit ledger with its three reports.
 
-The final self-gate runs on the merged commit: pending the merge. Its verdict is published whatever it is.
+**The final run's bundle is not published** (R117). `report check` and `ledger verify` found no problem in it, and it holds no key file, no name or address of the test host and none of the project's private terms. But it holds the email address of an outside person, whom a public advisory credits, as well as the user's approvals and internal paths of the container. The gate's own report goes with the release instead, as `self-gate-report.md`. It holds no private term, email address or local path.
 
 ## Defects found by review and fixed
 
-Every task that changed code or public text had a fresh reviewer, with two exceptions. Two late lines (`d216f88`) were read by the controller alone, and `411377e` holds four sentences in the final reviewer's own words, which got no further review (R108). Task 6 changed no text; the controller read its messages by hand.
+Every task that changed code or public text had a fresh reviewer, with two exceptions. Two late lines (`d216f88`) were read by the controller alone, and `411377e` holds four sentences in the final reviewer's own words, which got no further review (R108). Task 6 changed no text; the controller read its messages by hand. After the merge, a scoped review read `137b100` and approved it (`W/m3-review.md`). Its conditions were about money. Two minor points stay: the tool's printed answer does not name the sessions that were not asked for, which `host.json` does, and the tool's tests would hold for any scenario, because their stand-in always leaves a plan and a gate.
 
 | Task | Defect | Fixed in |
 |---|---|---|
@@ -220,21 +290,23 @@ A reader who had not seen the project also followed the public pages. Their note
 
 ## Spend
 
-From `.superpowers/eval-ledger/m6-costs.jsonl`: 4268 lines, 2134 `start` and 2134 `end`, every `end` with a known cost. Milestone 6c's stage `confirm` is lines 4201 to 4268.
+From `.superpowers/eval-ledger/m6-costs.jsonl`: 4280 lines, 2140 `start` and 2140 `end`, every `end` with a known cost. Milestone 6c's stage `confirm` is lines 4201 to 4268, and `host-check` is lines 4269 to 4280.
 
 | Stage | US$ | Cap |
 |---|---|---|
 | 6a, four stages | 114.9641 | closed |
 | 6b: `remeasure` | 65.8004 | closed |
 | 6c: `confirm`, the paid check | 1.6715 | 4.70 |
-| 6c: `host-check` | 0, pending the merge | 4.50 |
-| Total | 182.4360 | 190 |
+| 6c: `host-check` | 6.1379 | 7.50, raised from 4.50 to 6.30 and then to 7.50 |
+| Total | 188.5740 | 190 |
 
-The check: the first three F9 runs with their judging 0.6028, the replacement 0.2508, trust denied 0.2308, trust given 0.5870. The invalid run is inside the first figure. 7.5640 US$ are left.
+The check: the first three F9 runs with their judging 0.6028, the replacement 0.2508, trust denied 0.2308, trust given 0.5870. The invalid run is inside the first figure.
+
+The host check: M0 0.1237, the first M3 0.3970, the trigger cases 3.2777 (1.5654, 1.5205 and 0.1919), the second M3 2.3396. The full audit that the first cap had no room for is the reason for both raises. The first raise was not enough, because the controller had estimated the remaining trigger cases 0.24 US$ too low (R114). The user approved each raise before anything was paid under it ([Approvals](#approvals)). 1.4260 US$ are left, and the plan holds no further paid call.
 
 ## Deviations
 
-Numbers 154 to 159 of §22.3 of the design document, which is not published.
+Numbers 154 to 160 of §22.3 of the design document, which is not published.
 
 | N | Deviation | Reason |
 |---|---|---|
@@ -243,7 +315,8 @@ Numbers 154 to 159 of §22.3 of the design document, which is not published.
 | 156 | "Verified" asks for the trigger cases of one skill, `qa-database`. §15.8 asks for the trigger evaluations | Cost. It is the one description that changed after Phase 4, and design §7 already limits the check to those. The pages state the earlier definition (R96) |
 | 157 | `ledger verify` does not notice a last record that was cut off or a ledger file that was deleted, unless a later verdict of the gate noted where that session's records ended. §9.4 says that it reliably detects deleted events | Found while the documents were checked. Declared, not fixed: 6c takes no further kernel change (R100) |
 | 158 | A project folder copied whole with its `.qa/` arrives trusted. §12.7 keeps a project untrusted until its user confirms it, and §12.2 accepts an approval only if it arrived honestly | The key that proves the approvals travels with the folder, and the kernel cannot tell it from one made there. Declared, not fixed (R97) |
-| 159 | The release candidate does not pass the suite's own `release` gate, and 6b's fixes are recorded but not revalidated. Design §2 sets the pass as a goal, and the plan closes a finding by `qa revalidate` or with a reason that the kernel accepts | The rehearsal says `NOT_READY` (GATE-001), and a pass is out of reach. No published commit holds a fix's test and fails it, and none was made up (R103). The verdict is published as it is (D-j). The final one is pending the merge |
+| 159 | The release candidate does not pass the suite's own `release` gate, and 6b's fixes are recorded but not revalidated. Design §2 sets the pass as a goal, and the plan closes a finding by `qa revalidate` or with a reason that the kernel accepts | The rehearsal says `NOT_READY` (rehearsal:GATE-001), and a pass is out of reach. No published commit holds a fix's test and fails it, and none was made up (R103). The verdict is published as it is (D-j). The final one is `NOT_READY` too (final:GATE-001) |
+| 160 | Task 13 was not followed as written. Its M3, F3's request, left no plan and no gate, so M3 became F2's audit, in a second check with the tool corrected on the closing branch. The stage's cap went from 4.50 to 7.50 US$, and the host check and the archives came before the self-gate had ended. The self-gate ran twice, because the first run was cut for lack of disk space (R115). Its bundle is not attached to the release (R117) | The plan chose a request about one area where it wanted a full audit. The user approved both raises. What was installed and checked is the merged commit both times (R113, R114) |
 
 Deviation 149 (the changed release rule) still decides the labels. Deviation 120 (CI re-runs of `db-ephemeral`) stays open.
 
@@ -257,7 +330,7 @@ Deviation 149 (the changed release rule) still decides the labels. Deviation 120
 **The dependencies**
 
 - Our ratings of the 50 dependency findings rest on reading, and 41 of them are lower than the scanner's.
-- The Java file in the test material was not scanned.
+- The Java file in the test material was not scanned, in the final run either.
 
 **The fixes**
 
@@ -271,11 +344,17 @@ Deviation 149 (the changed release rule) still decides the labels. Deviation 120
 - The guard's hook does not block a command when it cannot start or takes longer than the host's 10 seconds. The command goes on with the host's normal permissions, and the host shows a notice. This comes from the host's documentation; nobody tried it (R102).
 - A copied folder brings more than trust. A permission that is still in force counts in the copy too (`W/final-review.md`).
 
+**The final self-gate**
+
+- Two container tests failed in it, and its verdict does not show them (EXE-01MAS4JCW9SCQ4KB1QAER88Q5T). The cause is the host's clock, by a probe that ran after the gate and not during it. The run's own times point the same way: its full suite (EXE-01MAS2NCG96YVAEWPVSFVTK8ZH) lasted 1902 s by the wall clock and 2003 s by the steady one.
+- The container tests of the final run and the repetition ran on a host with that clock. Times in its records are not exact.
+
 **The new tools**
 
 - The archives are not compressed, and most of their size is the kernel repeated in each.
 - A write error can leave some archives behind; then there is no `SHA256SUMS`.
-- The host-check tool has never started a paid session. Whether the installed plugin loads there as the tool expects is not known.
+- The host-check tool has run three paid sessions, on one machine, and the installed plugin loaded in each as the tool expects. No session has run on another host or system.
+- The host-check tool in the merged commit asks for F3 as its full audit, so its M3 cannot hold. Use the one on `main` once the closing pull request is merged.
 - No saved run shows a real skill call that ended in an error. If the CLI answered such a call from a subagent without marking an error, the tool would count that skill as loaded (`W/task-10-rereview-2.md`).
 - The tool writes the API key to a private file outside its output folder and deletes it at the end, as the other paid tools do. If the process is killed at once, the file stays (R98).
 
@@ -295,21 +374,27 @@ The user's own words, with a translation:
 | 2026-12-23 | "Sí, empieza 6c" ("Yes, start 6c") | Starting 6c with its plan |
 | 2026-12-23 | "Apruebo el plan" ("I approve the plan") | Plan 6c: the branch, the remote tests, the pushes, the draft pull request, and the paid runs inside the two stage caps (A1) |
 | 2026-12-24 | "Sí, descárgala (Recomendado)" ("Yes, download it (recommended)") | Only two files of the OSV vulnerability database, `PyPI/all.zip` (39,034,880 bytes) and `npm/all.zip` (225,772,632 bytes), inside the scanner's container on the test host, for the rehearsal and again for the merged commit (A2) |
+| 2026-12-24 | "Sí, fusiona" ("Yes, merge") | The merge of pull request 10 into `main`, as one commit, at `e158a5b` and only with GitHub's checks green (A3) |
+| 2026-12-24 | "Sí, hazla" ("Yes, do it") | One full audit for the host check, with the stage's cap raised from 4.50 to 6.30 US$. The total cap stays at 190 |
+| 2026-12-24 | "Sí, súbelo" ("Yes, raise it") | The stage's cap raised to 7.50 US$, for that same audit. The total cap stays at 190 |
+| 2026-12-24 | "Sí, compáctalo" ("Yes, compact it") | Compacting the test host's virtual disk, which stops its containers. In the end another session of the user's did it, on their word |
+| 2026-12-26 | "Sí, continúa" ("Yes, go on") | Repeating the self-gate, after a pause that the user had asked for |
+| 2026-12-26 | "Sí, acepto" ("Yes, I accept") | Publishing the release candidate with this verdict, and leaving the twelve alerts of `fixtures/vuln-lab` as `wont_fix` (A4). They had been told the two criteria not met, the five without evidence, the two container tests that the verdict does not show, and what the twelve are, four of them rated HIGH. That question, about the verdict, had left out what was to be said with it (R109): we rate LOW 18 open dependency alerts that the scanner rates 12 CRITICAL and 6 HIGH. In a second question, on the same day, they were told that, where the 18 are, that our rating rests on reading and was not tested, that the suite's two texts on it disagree, and that one of the generators runs on the maintainer's machine. Asked whether they kept the decision to publish with this verdict, they answered "Sí, la mantengo" ("Yes, I keep it") |
 
-A2 covers two downloads: one in the rehearsal's scans on the branch, and one in the complete run on the merged commit. The first was used on 2026-12-24, at `411377e`. One is left, and a third would need a new question (R106).
+A2 covers two downloads: one in the rehearsal's scans on the branch, and one in the complete run on the merged commit. The first was used on 2026-12-24, at `411377e`. The second was used on 2026-12-26, in the final self-gate. None is left, and a third would need a new question (R106).
 
 | Approval | State |
 |---|---|
-| A3, the merge into `main` | Not asked yet |
-| A4, only if the final self-gate's verdict is not the full pass. The rehearsal says that it will be needed | Not asked yet |
+| A3, the merge into `main` | Given on 2026-12-24, and done as `8f604e2` |
+| A4, publishing although the final self-gate's verdict is not the full pass | Asked on 2026-12-26, and given that day. Confirmed the same day, once the user had heard of the 18 lowered ratings |
 | A5, the tag `v0.1.0-rc.1` | Not asked yet |
 | A6, the GitHub pre-release | Not asked yet |
-| A7, the merge of the closing pull request | Not asked yet |
-| The twelve `wont_fix` decisions of the self-gate, with the verdict. The user hears then that 18 findings are rated far below the scanner | Not asked yet |
+| A7, the merge of the closing pull request | Asked after this text was written. This page is on `main` only if it was given |
+| The twelve `wont_fix` decisions of the self-gate | Asked on 2026-12-26 with A4, and given that day. The run's ledger had recorded them before the answer |
 
 ### Rulings
 
-Full texts in `W/progress.md`, up to R112.
+Full texts in `W/progress.md`, up to R118.
 
 | Ruling | Decision | Why | Cost if wrong |
 |---|---|---|---|
@@ -340,26 +425,33 @@ Full texts in `W/progress.md`, up to R112.
 | R100 | What `ledger verify` cannot notice is declared, not fixed. Corrected later: when a later gate verdict noted where a session's records ended, it does find that session's cut or deleted records | No kernel change beyond the four fixes | Someone reads a clean result as proof that nothing is missing |
 | R101 | The cause of the lost files stays "likely, not proven", with both facts named. The verification record says that one quotation was shortened. Deviations 154 to 158 stand. The guard README's two points of 6b close with the documents | The sources disagreed on small points | Wording |
 | R102 | The guard that does not block when it cannot start or runs out of time is declared, not changed. The host offers a setting to block, from CLI 2.1.295 | No product change beyond the four fixes | A person relies on a guard that is not running |
-| R103 | The self-gate records 6b's fixes and does not revalidate them. No commit is made up, and no component is declared critical after the fact. The `wont_fix` alerts go to the user | The published history has no commit where a fix's test exists and fails | A verdict that looks better or worse than it is. The rehearsal's is `NOT_READY` (GATE-001), and either choice leaves it so |
+| R103 | The self-gate records 6b's fixes and does not revalidate them. No commit is made up, and no component is declared critical after the fact. The `wont_fix` alerts go to the user | The published history has no commit where a fix's test exists and fails | A verdict that looks better or worse than it is. The rehearsal's is `NOT_READY` (rehearsal:GATE-001), and either choice leaves it so |
 | R104 | The false public sentence about rollback is corrected. The kernel's message and the text of `qa-release` stay | Changing them would be another unmeasured change of a skill | A user prepares a rehearsal record that nothing reads |
 | R105 | One fix round takes the final review's five Important findings and six Minor ones. M-3, M-9 and M-10 stay; M-7 and M-11 go into this report | - | Wording |
 | R106 | A2 covers two downloads, no third | One lets the alerts be judged before the merge, and one is for the merged commit | Another question to the user |
 | R107 | The wrong link of `trace scan` is declared, not fixed, and the user hears of it with the merge question. It must be fixed with the rollback rule or before it | Its reach on a verdict is small today, it hides no failing test, and the self-gate's own links were all made by hand. The first reason given, that a tag inside a parameter is a normal use, was too strong and is withdrawn | A false `MET` for a project whose tests carry such sample data |
 | R108 | `411377e` gets no further reviewer, and this report says so | It is four sentences in the reviewer's own words | A slip of wording |
-| R109 | A vulnerable dependency with no path shown is LOW, and stays open and `probable`. The scanner's rating is given beside ours | `qa-security`'s triage text says so. The severity table's text is stricter, and the two are made equal in the next milestone | 18 findings look smaller than they are. The rehearsal's verdict is `NOT_READY` (GATE-001), and either rating leaves it so |
+| R109 | A vulnerable dependency with no path shown is LOW, and stays open and `probable`. The scanner's rating is given beside ours | `qa-security`'s triage text says so. The severity table's text is stricter, and the two are made equal in the next milestone | 18 findings look smaller than they are. The rehearsal's verdict is `NOT_READY` (rehearsal:GATE-001), and either rating leaves it so |
 | R110 | pytest 8.4.2 stays | The fixed version needs Python 3.10, and the suite is tested on 3.9 | A contributor on a shared machine |
 | R111 | minimatch 11.0.8 stays in the lockfile that `qa-frontend` ships, and is declared in the known limits | No path to it was found, and changing the file needs a new measurement | A user's own scanner reports it |
 | R112 | The dependency scan that counts as complete without an ecosystem is declared, not fixed. It joins R104 and R107 at the top of the next milestone | No kernel change beyond the four fixes | A release verdict that rests on part of the dependencies |
+| R113 | The host check's full audit becomes F2's, in the tool on the closing branch. The installed suite stays the merged commit, the pages say that the tag's tool holds F3, and the first M3 stays on record as what it was. One run; a second only if the session is invalid by the harness's own rule, never because of its answer | In the saved runs of 6a and 6b F3's request never led to a plan, and F2's always did | 2.70 US$ |
+| R114 | The near-miss and boundary cases run under the raised cap of 6.30, so that 2.70 stays free for the audit | 6a's whole set had cost 3.03, so about 1.47 seemed left to spend | The audit does not fit and the user is asked again. That happened: the estimate was 0.24 too low |
+| R115 | The self-gate run that was cut on 2026-12-24 is not published as the final one. It is repeated once the host has at least 20 GiB free and no other project's jobs run | It lacked the container tests and the dependency scan | Not stated |
+| R116 | The gate is not repeated. The two container tests that did not pass are named beside the verdict everywhere, with the cause and with the result of the same code on 2026-12-24. Defects 8 and 9 are carried | - | A reader discounts the verdict |
+| R117 | The evidence bundle is not attached to the release. The gate's report goes instead | It holds an outside person's email address, the approvals and internal paths | Less evidence in public. It can be added later |
+| R118 | The closing pull request is merged before the pre-release is made | The release notes point to `main` for the corrected tool and the newest known limit | This report says that the tag and the release do not exist yet |
 
 ## What stays open after the release
 
-**First, three defects that touch a verdict**
+**First, the four defects that matter most to a verdict**
 
 | Item | Source |
 |---|---|
 | `rollback_validated` can never be met, so the `release` profile cannot give the full pass without an exception that the user accepts. The kernel's message and `qa-release` still point to `qa ingest`, which has no such format. A test, `tests/unit/test_gate.py:382`, pins that wrong message as if it were wanted, and the fix must change it | R104, final review M-3 |
 | `trace scan` can link a test through sample data in its parameters, so a requirement can count as verified, or a critical test case as passing, on the wrong evidence. The re-review asks that this be fixed with the rollback rule or before it. Once `release` can give the full pass, this defect could produce a false one | R107 |
 | A dependency scan that had no database for one ecosystem counts as complete, so `security_scans_executed` can be `MET` with part of the dependencies not scanned | R112, rehearsal defect 7 |
+| The verdict can leave out tests that do not pass, when their run covered only part of the tests and no requirement or finding is linked to it. It happened in the final self-gate | R116, defect 8 |
 
 **From the rehearsal and the final review**
 
@@ -369,12 +461,13 @@ Full texts in `W/progress.md`, up to R112.
 | A test case linked to a test with parameters by the function's name counts as never run, and a link cannot be removed | Rehearsal, defect 3 |
 | One removed or renamed test reopens every finding of a fix | Rehearsal, defect 4 |
 | `test_execution_record_carries_the_run_facts` depends on the order of the files | Rehearsal, defect 6 |
+| Two k6 container tests measure by the host's wall clock. The kernel records the length by a steady clock, which they could use | R116, defect 9 |
 | The guard does not block when it cannot start or runs out of time. The host's setting to block is a possible fix | R102 |
 | The paid check's two trust cases are not in the repository | Final review M-7 |
 | 58 requirements have no test case; 66 findings of 6b's audit have a fix that is not revalidated, and six have none | Rehearsal |
 | pytest 8.4.2 has a known vulnerability on machines with other local users | R110 |
 | `qa-frontend` ships a lockfile with minimatch 11.0.8, which has a known vulnerability | R111 |
-| 42 more dependency findings in test material are open, rated LOW without a proof | R109 |
+| 42 more dependency findings in test material are open, rated LOW without a proof. The scanner rates 12 of them CRITICAL and 6 HIGH | R109 |
 | The triage text and the severity table of `qa-security` disagree on when a vulnerable dependency is LOW | R109 |
 | The host check closes `benchmark/` and `evals/` of the installed copy to the session, but not `docs/reports/` | Final review M-9 |
 | A speed test of redaction has a fixed limit of 5 s | Final review M-10 |
@@ -470,4 +563,10 @@ Run on `<remote host>`, never on the controller's Mac, except where the row says
 | The three scans at `411377e` | `self-gate/runs/411377e-20261224-094302/` | All ran to an end; see [the scans](#the-scans-at-411377e) |
 | Container tests at `411377e`, both images | `final-docker-411377e.log` | 74 pass, 1 skipped, on each image. The skipped test needs the user's own download permissions for OSV-Scanner |
 | `qa report check` on this report | - | `ok: true`, with the ledgers of the rehearsal, the scans and the 6b audit |
-| Final self-gate and host check | - | Pending the merge |
+| The host-check tool's tests at `137b100`, both images | `task10-f2-green.log` | 130 pass on each image |
+| Archives built from the merged commit, twice on each image | `final-build-39.log`, `final-build-315.log` | Identical, 18,774,734 bytes |
+| Host check on the merged commit | `host-check/`, `host-check-2/`; the trigger cases in `.superpowers/eval-ledger/m6-runs/6c-host-check/` | The first check did not hold, the second did; see [the host check](#the-host-check) |
+| Final self-gate on the merged commit | `self-gate/runs/8f604e2-20261226-074335/` | `NOT_READY` (final:GATE-001); see [the final run](#the-final-run) |
+| The full suite inside it, Python 3.9 | the same folder | 9516 pass, 94 skipped, 0 fail (EXE-01MAS2NCG96YVAEWPVSFVTK8ZH) |
+| The container tests inside it, Python 3.9 | the same folder | **2 failed**, 72 pass, 1 skipped (EXE-01MAS4JCW9SCQ4KB1QAER88Q5T) |
+| Those two container tests again, once, beside a clock probe, outside the gate | `self-gate/k6-check/result.log` | Neither passes, for the same reason |
